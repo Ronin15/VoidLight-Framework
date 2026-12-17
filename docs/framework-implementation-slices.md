@@ -645,7 +645,7 @@ Residual notes (ship / Branch-PR watch — not open design):
 
 - Mid-band civilians with Hostile standing but no fear/damage can ignore the player (intentional scoring; Low from review).
 - `TestSelectorHoldsTemporaryChaseUnderHostileEngage` relies on Chase catch/min-range dead zone — brittle if those knobs move.
-- `ForageRejectedCommitsAreBounded` timing flake watch under ASan/TSan at Branch/PR (observed once; passed alone and on full-suite rerun).
+- High loyalty used to home-restore a live Forage episode before its own exit (`ForageRejectedCommitsAreBounded`, `ForageScarcityReturnsToRole`). The selector now holds that episode while its motive is above 0.
 
 Status: Complete — implemented and reviewed (Pass 2 clean; High/Medium review fixes folded: Chase combat hold, Chase lastAttacker bound, Attack hold through retaliation window). Docs aligned to landed code. Owner commit remaining.
 
@@ -825,7 +825,7 @@ Residual notes (ship — not open design):
 - The failed-load registries are untested. The constants are on the aggregates (`src/managers/EntityDataManager.cpp:4846`, `:4850`, `:4854`, `:4858`, `:5057`, `:5061`, `:5065`).
 - `adjustPlayerStanding` can still move factions 14 and 15 (`src/managers/AIManager.cpp:1449`). It has no Monster/Animal gate.
 - A settlement authored as faction 14 would share the monster row. Populate forwards `settlement.faction` (`src/world/WorldPopulation.cpp:136`). World generation writes 0 (`src/world/WorldGenerator.cpp:901`).
-- `ForageRejectedCommitsAreBounded` and `ForageScarcityReturnsToRole` timing flakes are unrelated. Villager faction 0 has no Hostile cell (`src/managers/AIManager.cpp:1355`).
+- The forage timing flakes were the selector home-restoring a live episode when loyalty outscored need. That hold is in `selectBehaviorIfNeeded`, not the faction row. Villager faction 0 still has no Hostile cell (`src/managers/AIManager.cpp:1355`).
 
 Status: Complete — implemented and reviewed (Pass 1 Medium failed-load registries and Low standing comment folded; Pass 2 clean). Docs aligned to landed code. Owner commit remaining. Landing gate: `ninja -C build`; `ai_manager_edm_integration_tests` (54 cases, 2646 assertions); `behavior_functionality_tests` (133 cases; assertion totals move with forage frame loops); `world_population_tests` (14 cases, 351 assertions). Review: `.grok/reports/slice11-faction-ids-review.md`.
 

@@ -430,7 +430,13 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
         // baseline on the next stagger tick.
         const bool holdCombat =
             (currentType == BehaviorType::Attack) && liveCombatHold;
-        if (!holdCombat && homeScore >= overrideScore + SELECTOR_HYSTERESIS) {
+        // A live Forage episode (motive still above 0) is not ended by loyalty.
+        // Scarcity, rejection, inventory abandon, and a successful harvest own
+        // that exit. Home may restore only after the motive has already dropped.
+        const bool holdForageEpisode =
+            (currentType == BehaviorType::Forage) && forageScore > 0.0f;
+        if (!holdCombat && !holdForageEpisode &&
+            homeScore >= overrideScore + SELECTOR_HYSTERESIS) {
             restoreHomeRole(ctx.edmIndex);
             armCooldown();
             return true;

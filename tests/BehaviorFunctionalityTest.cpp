@@ -708,6 +708,38 @@ BOOST_AUTO_TEST_CASE(ForageScarcityReturnsToRole) {
     BOOST_CHECK(!isDepleted(other));
 }
 
+BOOST_AUTO_TEST_CASE(ForageHighLoyaltyWaitsForScarcityExit) {
+    clearGeneratedHarvestables();
+    const Vector2D start(600.0f, 600.0f);
+    const EntityHandle target = createNode(start + Vector2D(150.0f, 0.0f));
+    const EntityHandle other = createNode(start + Vector2D(-300.0f, 0.0f));
+
+    const EntityHandle villager = createCivilian(start, "Villager");
+    EntityDataManager::Instance().getMemoryData(indexOf(villager)).personality.loyalty = 1.0f;
+    seedNeedBelowThreshold(villager);
+
+    step();
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Forage);
+
+    // Two stagger periods. Loyalty 1 used to home-restore here with failCount 0.
+    for (int i = 0; i < 16; ++i) {
+        step();
+    }
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Forage);
+    BOOST_CHECK_EQUAL(needOf(villager).failCount, 0u);
+
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(target, EntityHandle{}, 0).has_value());
+
+    for (int i = 0; i < 100 && behaviorOf(villager) == BehaviorType::Forage; ++i) {
+        step();
+    }
+
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
+    BOOST_CHECK_GT(needOf(villager).failCount, 0u);
+    BOOST_CHECK_GT(needOf(villager).retryCooldown, 0.0f);
+    BOOST_CHECK(!isDepleted(other));
+}
+
 BOOST_AUTO_TEST_CASE(ForageBackoffBoundsTransitions) {
     clearGeneratedHarvestables();
     const EntityHandle villager = createCivilian(Vector2D(600.0f, 600.0f), "Villager");
