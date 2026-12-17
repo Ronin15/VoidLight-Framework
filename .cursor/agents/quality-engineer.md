@@ -18,4 +18,4 @@ On failure: name the `BOOST_AUTO_TEST_CASE`, reproduce with `--run_test`, and cl
 
 Report the gate, exact commands, pass/fail counts, failing case names, key output, and anything skipped.
 
-Deep cause → **game-systems-architect**. Fixes → **game-engine-specialist**. Ownership redesign → **cpp-design-specialist**. Cross-system redundancy behind a perf problem → **systems-integrator**.
+A failing command → **cpp-debug-specialist**. Deep cause → **game-systems-architect**. Ownership redesign → **cpp-design-specialist**. Cross-system redundancy behind a perf problem → **systems-integrator**.

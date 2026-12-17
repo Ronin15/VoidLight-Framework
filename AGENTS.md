@@ -19,23 +19,19 @@ Performance-oriented and data-oriented: memory safety, cache efficiency, low lat
 - Read the path you will change and match the subsystem pattern. Trace ownership, hot paths, and participating managers in code first.
 - Targeted fixes. No compatibility overloads, ad-hoc safety layers, or new abstractions unless the task requires them.
 - When behavior changes, update production and tests together. Before finishing, run the most targeted build or test and state what you verified.
-- A numbered slice is a full feature: runtime, docs, tests, acceptance (`docs/framework-implementation-slices.md`). **game-systems-architect** reviews it before commit.
+- A numbered slice is a full feature: runtime, docs, tests, acceptance (`docs/framework-implementation-slices.md`). **game-systems-architect** reviews each landing before its commit.
 
 ## Routing
 
-Agents live in `.cursor/agents/`. Skills live in `.cursor/skills/`. Pipeline: design → implement → review.
+Core loop: design → implement → review. The main session coordinates. It does not design the change or walk the module. The spawn prompt is the handoff: the slice item, the source paths, and any finding. Agents live in `.cursor/agents/`. Skills live in `.cursor/skills/`.
 
-| Phase | Agent |
-| --- | --- |
-| Design | **cpp-design-specialist** — ownership, data flow, threading, lifecycle, tests. No edits. |
-| Integration | **systems-integrator** — optional map of existing cross-system flow. Not the design phase. No edits. |
-| Implement | **game-engine-specialist** — code and tests in the owning module. |
-| Review | **game-systems-architect** — severity-ordered `file:line` findings. No edits. |
-| Verify | **quality-engineer** — builds, tests, sanitizers, analyzers. Reports only. |
+The slice holds intent only: goal, foundation, constraints, checklist, acceptance. Design and review return their text. The main session saves it under `.grok/reports/` (gitignored). Implement writes `<topic>-landing.md` there. Write `.grok/reports/handoffs.md` only to resume a paused unit in a later session.
 
-Work inline when all hold: one or two files, no ownership / lifecycle / EDM-AI contract change, and the user did not ask for a specialist.
+Spawn **cpp-design-specialist** once per commit-sized unit whose ownership, lifecycle, or structure is open. Pass the files and the open questions. Save the plan, then spawn **game-engine-specialist** with that path, the overrides, and the test commands. A one- or two-file fix with no open design skips design. One implement agent at a time. Spawn **game-systems-architect** once on that landing before commit, and pass the files. Save the report. Fixes fold into that commit. A local fix goes back to implement. An open choice goes back to design. Use two review agents only when the diff splits across files that do not share a write.
 
-Delegate a numbered slice, a multi-system change, or a non-trivial feature through design → implement → review. Design first when ownership, EDM, or controller placement is unclear. Review risky or multi-file diffs, and hot-path, threading, GPU-frame, or transition changes. Do not run design and implement in parallel unless asked. Stop at the requested phase. If implement is red, fix before review.
+**cpp-debug-specialist** takes the failing command and the first error block. **docs-specialist** runs after the slice's code has landed. **systems-integrator** when existing systems already overlap. **quality-engineer** for a requested gate.
+
+Work inline for one or two files with no ownership, lifecycle, or EDM-AI contract change, unless a specialist was asked for. Do not run design and implement in parallel. Stop at the requested phase. If implement is red, fix before review. One commit per unit. The owner pushes.
 
 On request only: `voidlight-quality-check`, `voidlight-benchmark-regression`, `voidlight-build-validate`, `voidlight-memory-profiler`, `voidlight-dependency-analyzer`, `voidlight-benchmark-report`, `voidlight-changelog-generator`, `voidlight-test-suite-generator`.
 
@@ -63,7 +59,7 @@ Gates (`docs/framework-implementation-slices.md`):
 
 - **Per-change:** `ninja -C build` or `ninja -C build app`, plus the named Boost.Test executable.
 - **Slice complete:** `ninja -C build`, then the Boost.Test executables covering the slice.
-- **Slice review:** **game-systems-architect** before commit.
+- **Landing review:** **game-systems-architect** on that landing before its commit. Fixes fold into the commit.
 - **Branch/PR:** `./tests/test_scripts/run_all_tests.sh --core-only --errors-only`; cppcheck, clang-tidy, ASan, TSan.
 
 Boost.Test names are the `BOOST_AUTO_TEST_CASE` name. Confirm with `--list_content`. Docs: `tests/TESTING.md`.

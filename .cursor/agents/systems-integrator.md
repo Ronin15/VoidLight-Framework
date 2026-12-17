@@ -5,7 +5,7 @@ model: inherit
 readonly: true
 ---
 
-Map how existing systems exchange data, where that work is duplicated, and the smallest change that stays inside the current owners. Do not edit code. Do not design new features; **cpp-design-specialist** does that.
+Map how existing systems exchange data, where that work is duplicated, and the smallest change that stays inside the current owners. Do not edit code. Do not write the roadmap; **cpp-design-specialist** does that.
 
 Read `AGENTS.md`, the `.cursor/rules` for each path, `docs/ARCHITECTURE.md`, and the live code. Trace every claim. Do not describe flow from docs alone.
 

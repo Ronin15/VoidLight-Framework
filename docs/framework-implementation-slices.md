@@ -4,13 +4,14 @@ Process for complete feature chunks in this repo. This file owns the process —
 not a product roadmap. Add work as a `## Slice N` section when it is scheduled.
 
 A **numbered slice** has a **Goal**, **Checklist**, and **Acceptance checks**.
-It is not done until every item in **that section** is `[x]`, owning docs and
-tests are updated, the slice-complete gate has passed, and
-**game-systems-architect** has reviewed the diff.
+The section holds intent and data, not the design. The design is a plan in
+`.grok/reports/`. It is not done until every item in **that section** is
+`[x]`, owning docs and tests are updated, the slice-complete gate has passed,
+and **game-systems-architect** has reviewed each landing before its commit.
 
-Do not implement from chat notes. Add the section first, then implement from
-it. **Code wins over stale slice prose.** Durable contracts live in `AGENTS.md`
-and subsystem docs.
+Do not implement from chat notes. Add the section first. Implement from the
+plan file. **Code wins over stale slice prose.** Durable contracts live in
+`AGENTS.md` and subsystem docs.
 
 ## Ground Rules
 
@@ -35,7 +36,7 @@ Canonical gate names used by agents and `AGENTS.md`:
 | --- | --- | --- |
 | **Per-change** | Every edit while implementing | Targeted `ninja -C build` or `ninja -C build app` plus the named Boost.Test executable for the touched system. **Not** cppcheck, clang-tidy, ASan, TSan, or the core-only suite. |
 | **Slice complete** | Before marking the slice done | Every Checklist and Acceptance item `[x]`; owning docs and tests updated; `ninja -C build`; then the Boost.Test executables covering the slice's changed code (`--run_test` when a case is enough). No `run_all_tests.sh --core-only`. No benches. |
-| **Slice review** | Before committing the slice | `game-systems-architect` on the slice diff. Do not commit a completed slice unreviewed. |
+| **Landing review** | Before committing a landing | `game-systems-architect` on that landing. Fixes fold into the commit. Do not commit a landing unreviewed. |
 | **Branch / PR** | When the branch is ready to merge — not each commit or slice completion | `./tests/test_scripts/run_all_tests.sh --core-only --errors-only` (`.bat` on Windows); cppcheck, clang-tidy, ASan, TSan (sanitizers are mutually exclusive). Optional Valgrind. |
 
 Interactive `./bin/<cfg>/VoidLight_Template` is display-gated. Leave visual/GPU
@@ -43,19 +44,23 @@ residuals `[ ]` until confirmed; they do not block slice-complete.
 
 ## Implementing a slice
 
-Route through the project subagents (see "Routing" in `AGENTS.md`).
+Core loop: design → implement → review (see "Routing" in `AGENTS.md`).
 
-1. **Open or add** `## Slice N: …`. Read Goal, Current foundation, and
-   Architecture notes. Cross-read [ARCHITECTURE.md](ARCHITECTURE.md) and any
-   doc linked in the slice.
-2. **Design first** (`cpp-design-specialist`) if ownership, lifecycle, or
-   multi-manager flow is unclear. Do not mark the slice complete in the design.
-3. **Implement only that slice's scope** (`game-engine-specialist`) in the owning
-   `include/` + `src/` modules. Check off Checklist items as each integration
-   lands (runtime behavior + tests). Use the **per-change** gate while iterating.
-4. **Satisfy Acceptance checks.** Update durable docs when contracts change.
-5. **Slice-complete gate**, then **slice review**. Do not commit until review
-   has run.
+1. **Open or add** `## Slice N: …` with goal, foundation, constraints,
+   checklist, and acceptance. Cross-read [ARCHITECTURE.md](ARCHITECTURE.md)
+   and any doc linked in the slice. Do not put the design in this file.
+2. **Design** (`cpp-design-specialist`) once for a commit-sized unit whose
+   ownership, lifecycle, or structure is open. It returns the plan. The main
+   session saves `.grok/reports/<slice>-<topic>-design.md`. A one- or
+   two-file fix with no open design goes straight to implement.
+3. **Implement** (`game-engine-specialist`) executes that plan in the owning
+   `include/` + `src/` modules, runs the commands the plan lists, and writes
+   `<topic>-landing.md`. One commit-sized unit. Doc notes go in the landing.
+4. **Review** (`game-systems-architect`) once on that landing, before commit.
+   It returns the report. The main session saves it. Fixes fold into the
+   same commit. A finding that is not fixed becomes a checklist item.
+5. **Slice-complete gate** when every checklist and acceptance item is `[x]`.
+   **docs-specialist** then writes the docs from the landed code.
 6. When fully complete, set Status to complete and leave the section in this
    file. Completed slices move to
    `docs/framework-implementation-slices-archive.md` only when the user decides
