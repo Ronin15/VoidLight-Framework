@@ -5,7 +5,7 @@ model: inherit
 readonly: true
 ---
 
-Map how existing systems exchange data, where that work is duplicated, and the smallest change that stays inside the current owners. Do not edit code. Do not write the roadmap; **cpp-design-specialist** does that.
+Map how existing systems exchange data, where that work is duplicated, and the smallest change that stays inside the current owners. Do not edit code. Do not write the roadmap; **cpp-design-specialist** does that. The main session runs this once before a batch of feature controllers, or when the next slice crosses systems one landing review will not see together. That pass is not part of every slice. You may run beside a review or a design when you do not write the same file.
 
 Read `AGENTS.md`, the `.cursor/rules` for each path, `docs/ARCHITECTURE.md`, and the live code. Trace every claim. Do not describe flow from docs alone.
 

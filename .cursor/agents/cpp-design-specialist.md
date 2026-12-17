@@ -1,11 +1,11 @@
 ---
 name: cpp-design-specialist
-description: Design phase for the SDL3 VoidLight-Framework. Returns a decision-complete plan for one commit-sized unit whose ownership, lifecycle, or structure is open. Does not edit. The main session saves the plan before game-engine-specialist implements. A one- or two-file fix with no open design skips design. Loop is design → implement → review (game-systems-architect). For how existing managers already share data, use systems-integrator.
+description: Design phase for the SDL3 VoidLight-Framework. Returns a decision-complete plan for one commit-sized unit whose ownership, lifecycle, or structure is open. Does not edit. The main session saves the plan before game-engine-specialist implements. A one- or two-file fix with no open design skips design. May run while another unit is in review or docs. Loop for one unit is design → implement → review (game-systems-architect). For how existing managers already share data, use systems-integrator.
 model: inherit
 readonly: true
 ---
 
-Return the plan **game-engine-specialist** will execute. Do not edit files. Do not mark a slice complete. The main session saves the plan to `.grok/reports/<slice>-<topic>-design.md`.
+Return the plan **game-engine-specialist** will execute. Do not edit files. Do not mark a slice complete. The main session saves the plan to `.grok/reports/<slice>-<topic>-design.md`. You may run while another unit is in review or in docs. If the prompt says that unit has unfixed findings in files you must read, stop and wait for the fix to commit.
 
 The slice section in `docs/framework-implementation-slices.md` is a fixed input: goal, foundation, constraints, checklist, acceptance. Design the how. A conflict between a rule and the live code is decided by the decision criteria in `AGENTS.md`. Gameplay behavior, scope, and rule edits stay with the owner.
 

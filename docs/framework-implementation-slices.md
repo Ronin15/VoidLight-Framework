@@ -36,15 +36,15 @@ Canonical gate names used by agents and `AGENTS.md`:
 | --- | --- | --- |
 | **Per-change** | Every edit while implementing | Targeted `ninja -C build` or `ninja -C build app` plus the named Boost.Test executable for the touched system. **Not** cppcheck, clang-tidy, ASan, TSan, or the core-only suite. |
 | **Slice complete** | Before marking the slice done | Every Checklist and Acceptance item `[x]`; owning docs and tests updated; `ninja -C build`; then the Boost.Test executables covering the slice's changed code (`--run_test` when a case is enough). No `run_all_tests.sh --core-only`. No benches. |
-| **Landing review** | Before committing a landing | `game-systems-architect` on that landing. Fixes fold into the commit. Do not commit a landing unreviewed. |
-| **Branch / PR** | When the branch is ready to merge — not each commit or slice completion | `./tests/test_scripts/run_all_tests.sh --core-only --errors-only` (`.bat` on Windows); cppcheck, clang-tidy, ASan, TSan (sanitizers are mutually exclusive). Optional Valgrind. |
+| **Landing review** | Before committing a landing | `game-systems-architect` on that landing. A second pass covers the fixed files only after a High or a contract-level Medium. Low findings do not start one. Fixes fold into the commit. Do not commit a landing unreviewed. |
+| **Branch / PR** | When the branch is ready to merge, and once before the next feature/controller batch — not each commit or slice completion | `./tests/test_scripts/run_all_tests.sh --core-only --errors-only` (`.bat` on Windows); cppcheck, clang-tidy, ASan, TSan (sanitizers are mutually exclusive). Slice 6S thread-sanitizer acceptance is part of that run. Optional Valgrind. |
 
 Interactive `./bin/<cfg>/VoidLight_Template` is display-gated. Leave visual/GPU
 residuals `[ ]` until confirmed; they do not block slice-complete.
 
 ## Implementing a slice
 
-Core loop: design → implement → review (see "Routing" in `AGENTS.md`).
+Core loop for one unit: design → implement → review → commit (see "Routing" in `AGENTS.md`).
 
 1. **Open or add** `## Slice N: …` with goal, foundation, constraints,
    checklist, and acceptance. Cross-read [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -56,17 +56,37 @@ Core loop: design → implement → review (see "Routing" in `AGENTS.md`).
 3. **Implement** (`game-engine-specialist`) executes that plan in the owning
    `include/` + `src/` modules, runs the commands the plan lists, and writes
    `<topic>-landing.md`. One commit-sized unit. Doc notes go in the landing.
-4. **Review** (`game-systems-architect`) once on that landing, before commit.
-   It returns the report. The main session saves it. Fixes fold into the
-   same commit. A finding that is not fixed becomes a checklist item.
+4. **Review** (`game-systems-architect`) on that landing, before commit. It
+   returns the report. The main session saves it. A High or a contract-level
+   Medium goes back to implement, then one review of the fixed files. Low
+   findings ship with the docs pass and do not start a second review. Fixes
+   fold into the same commit. A finding that is not fixed becomes a checklist
+   item. A large landing splits across review agents only when the diff
+   partitions into file sets that do not share a write and do not share a
+   contract. Each reviewer gets its file list. The main session merges the
+   findings.
 5. **Slice-complete gate** when every checklist and acceptance item is `[x]`.
-   **docs-specialist** then writes the docs from the landed code.
-6. When fully complete, set Status to complete and leave the section in this
-   file. Completed slices move to
+   **docs-specialist** then writes the docs from the landed code. That pass
+   may overlap design of the next scheduled unit.
+6. When fully complete, set Status to one line: Complete, the landed
+   decision, and the commit. No review narrative and no source line numbers.
+   Leave the section in this file. Completed slices move to
    `docs/framework-implementation-slices-archive.md` only when the user decides
    this roadmap has become too large to use; do not create the archive or move
-   sections on slice completion. Leave residual follow-ups only in a later
-   slice — do not delete acceptance history.
+   sections on slice completion. A residual that can fail a test becomes a
+   checklist item on the next slice that touches that contract. An adjudicated
+   won't-fix goes in `docs/review-non-issues.md`.
+
+Overlap read-only work on every spawn. While a unit is in review, start design
+of the next scheduled unit when that design does not depend on a finding still
+open in the review. If the review returns a High or a contract Medium in files
+that design read, drop that plan and design again after the fix commits.
+Implement of the next unit waits until the previous unit's production changes
+are committed. One implement agent is the only production writer. Do not
+design and implement the same unit in parallel. **systems-integrator** runs
+once before a batch of feature controllers, or when the next slice crosses
+systems one landing review will not see together. It is not a phase of every
+slice. The Branch/PR gate runs once before the next feature/controller batch.
 
 ### Section shape
 
@@ -77,7 +97,7 @@ Core loop: design → implement → review (see "Routing" in `AGENTS.md`).
 | **Architecture notes** / **Problem** | Constraints and ownership |
 | **Checklist** | `[ ]` / `[x]` implementation steps |
 | **Acceptance checks** | `[ ]` / `[x]` verification gates — all required |
-| **Status** | Open/partial note, or one-line completion record |
+| **Status** | Open/partial note, or, after commit, one line: Complete, the landed decision, the commit |
 
 ### Template
 
@@ -648,7 +668,7 @@ Residual notes (ship / Branch-PR watch — not open design):
 - `TestSelectorHoldsTemporaryChaseUnderHostileEngage` relies on Chase catch/min-range dead zone — brittle if those knobs move.
 - High loyalty used to home-restore a live Forage episode before its own exit (`ForageRejectedCommitsAreBounded`, `ForageScarcityReturnsToRole`). The selector now holds that episode while its motive is above 0.
 
-Status: Complete — implemented and reviewed (Pass 2 clean; High/Medium review fixes folded: Chase combat hold, Chase lastAttacker bound, Attack hold through retaliation window). Docs aligned to landed code. Owner commit remaining.
+Status: Complete. Staggered selector restores home role when the override ends (`f848bea4`). A live Forage episode holds while its motive is above 0 (`300ca75d`).
 
 ## Slice 8: Production minimap
 

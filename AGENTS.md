@@ -27,15 +27,19 @@ Performance-oriented and data-oriented: memory safety, cache efficiency, low lat
 
 ## Routing
 
-Core loop: design → implement → review. The main session coordinates. It does not design the change or walk the module. The spawn prompt is the handoff: the slice item, the source paths, and any finding. Agents live in `.cursor/agents/`. Skills live in `.cursor/skills/`.
+Core loop for one unit: design → implement → review → commit. The main session coordinates. It does not design the change or walk the module. The spawn prompt is the handoff: the slice item, the source paths, and any finding. Agents live in `.cursor/agents/`. Skills live in `.cursor/skills/`.
 
-The slice holds intent only: goal, foundation, constraints, checklist, acceptance. Design and review return their text. The main session saves it under `.grok/reports/` (gitignored). Implement writes `<topic>-landing.md` there. Write `.grok/reports/handoffs.md` only to resume a paused unit in a later session.
+The slice holds intent only: goal, foundation, constraints, checklist, acceptance. Design and review return their text. The main session saves it under `.grok/reports/` (gitignored). Implement writes `<topic>-landing.md` there. Write `.grok/reports/handoffs.md` only to resume a paused unit in a later session. After the commit, the slice Status is one line: Complete, the landed decision, and the commit. A residual that can fail a test becomes a checklist item on the next slice that touches that contract. An adjudicated won't-fix goes in `docs/review-non-issues.md`.
 
-Spawn **cpp-design-specialist** once per commit-sized unit whose ownership, lifecycle, or structure is open. Pass the files and the open questions. Save the plan, then spawn **game-engine-specialist** with that path, the overrides, and the test commands. A one- or two-file fix with no open design skips design. One implement agent at a time. Spawn **game-systems-architect** once on that landing before commit, and pass the files. Save the report. Fixes fold into that commit. A local fix goes back to implement. An open choice goes back to design. Use two review agents only when the diff splits across files that do not share a write.
+Spawn **cpp-design-specialist** once per commit-sized unit whose ownership, lifecycle, or structure is open. Pass the files and the open questions. Save the plan, then spawn **game-engine-specialist** with that path, the overrides, and the test commands. A one- or two-file fix with no open design skips design. One implement agent, and it is the only production writer. Spawn **game-systems-architect** on that landing before commit, and pass the files. Save the report. A High or a contract-level Medium goes back to implement, then one review of the fixed files. Low findings ship with the docs pass and do not start a second review. An open choice goes back to design. A finding that is not fixed becomes a checklist item.
 
-**cpp-debug-specialist** takes the failing command and the first error block. **docs-specialist** runs after the slice's code has landed. **systems-integrator** when existing systems already overlap. **quality-engineer** for a requested gate.
+On every spawn, overlap read-only work. Review, design, **docs-specialist**, and **systems-integrator** do not write production code, so they may run together when they do not write the same file. While a unit is in review, start design of the next scheduled unit when that design does not depend on a finding still open in the review. If the review returns a High or a contract Medium in files that design read, drop that plan and design again after the fix commits. Implement of the next unit waits until the previous unit's production changes are committed. Do not design and implement the same unit in parallel. If implement is red, fix before review.
 
-Work inline for one or two files with no ownership, lifecycle, or EDM-AI contract change, unless a specialist was asked for. Do not run design and implement in parallel. Stop at the requested phase. If implement is red, fix before review. One commit per unit. The owner pushes.
+A large landing uses more than one review agent only when its diff partitions into file sets that do not share a write and do not share a contract (a type, cache, event, or lifecycle both sides change). Pass each reviewer its file list. The main session merges the findings. A shared contract stays with one reviewer.
+
+**cpp-debug-specialist** takes the failing command and the first error block. **docs-specialist** runs after the slice's code has landed and may overlap the next unit's design. **systems-integrator** runs once before a batch of feature controllers, or when the next slice crosses systems one landing review will not see together. It is not a phase of every slice. **quality-engineer** for a requested gate. Run the Branch/PR gate once before the next feature/controller batch.
+
+Work inline for one or two files with no ownership, lifecycle, or EDM-AI contract change, unless a specialist was asked for. Stop at the requested phase. One commit per unit. The owner pushes.
 
 On request only: `voidlight-quality-check`, `voidlight-benchmark-regression`, `voidlight-build-validate`, `voidlight-memory-profiler`, `voidlight-dependency-analyzer`, `voidlight-benchmark-report`, `voidlight-changelog-generator`, `voidlight-test-suite-generator`.
 
@@ -63,8 +67,8 @@ Gates (`docs/framework-implementation-slices.md`):
 
 - **Per-change:** `ninja -C build` or `ninja -C build app`, plus the named Boost.Test executable.
 - **Slice complete:** `ninja -C build`, then the Boost.Test executables covering the slice.
-- **Landing review:** **game-systems-architect** on that landing before its commit. Fixes fold into the commit.
-- **Branch/PR:** `./tests/test_scripts/run_all_tests.sh --core-only --errors-only`; cppcheck, clang-tidy, ASan, TSan.
+- **Landing review:** **game-systems-architect** on that landing before its commit. A second pass covers the fixed files only after a High or a contract-level Medium. Fixes fold into the commit.
+- **Branch/PR:** `./tests/test_scripts/run_all_tests.sh --core-only --errors-only`; cppcheck, clang-tidy, ASan, TSan. Run this once before the next feature/controller batch, not on each slice. Slice 6S thread-sanitizer acceptance is part of that run.
 
 Boost.Test names are the `BOOST_AUTO_TEST_CASE` name. Confirm with `--list_content`. Docs: `tests/TESTING.md`.
 

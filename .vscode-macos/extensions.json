@@ -5,9 +5,7 @@
         "twxs.cmake",
         "ms-vscode.cpptools-extension-pack",
         "vadimcn.vscode-lldb",
-        "llvm-vs-code-extensions.vscode-clangd",
-        "github.copilot",
-        "github.copilot-chat"
+        "llvm-vs-code-extensions.vscode-clangd"
     ],
     "unwantedRecommendations": [
         "ms-vscode.cpptools-themes"
