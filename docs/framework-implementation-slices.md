@@ -133,16 +133,15 @@ Status: Not started
 ## Slice Records
 
 Implement from these sections, not from chat notes. Implement only the open
-slice's scope. Slices 1–5 are implemented (Slice 1 visual confirm leftover).
+slice's scope. Slices 1–5 are implemented.
 Slice 6 (survival/forage) is implemented and reviewed. Slice 6R (cohesion
 corrections to Slices 2–6) is complete. Slice 6S is complete. Slice 6.1
 (harvestable respawn) is complete. Slice 7 (autonomous decision) is complete.
 Slices 9–11 (background-tier simulation, NPC inventory consumption, and
 monster and animal faction ids) are complete. That core-scale pass is done.
-Slice 8 (production minimap) is complete except interactive visual
+Slice 8 (production minimap) is complete, including interactive visual
 confirmation. Slice 12 (weather particle intensity) is complete. The
-scheduled slices are done. Slice 1 and Slice 8 still have interactive
-visual confirmation open.
+scheduled slices are done, including interactive visual confirmation.
 Do not pull a later slice forward. Do not rebuild the stance table, the need
 sidecar, the harvestable snapshot, or `HarvestCommit`.
 
@@ -211,9 +210,9 @@ Acceptance checks:
 - [x] `ninja -C build` passes
 - [x] Targeted Boost.Test: `hud_controller_tests`, plus any moved UIManager combat-HUD cases
 - [x] Slice reviewed (`game-systems-architect`) before commit
-- [ ] Interactive visual confirmation in `VoidLight_Template` (pause/resume HUD, harvest caption at 720p/1080p, target expiry)
+- [x] Interactive visual confirmation in `VoidLight_Template` (pause/resume HUD, harvest caption at 720p/1080p, target expiry)
 
-Status: Partial — action HUD ownership implemented and reviewed; visual/GPU confirmation remaining.
+Status: Complete. Action HUD ownership implemented and reviewed. Interactive visual confirmation recorded: pause/resume HUD, harvest caption at 720p/1080p, and target expiry.
 
 Landed (do not rebuild): `HudController::initializeActionHUD()`, `setVisible(bool)`, `setHarvestProgress(bool, float)`; `initializeHotbarUI()` optional; public `hud_*` ids; session chrome still on `GamePlayState`. Combat HUD helpers are gone from `UIManager`.
 
@@ -710,7 +709,7 @@ Acceptance checks:
 - [x] `ninja -C build` passes
 - [x] Targeted Boost.Test for the HUD/minimap controller and save coverage
 - [x] Slice reviewed (`game-systems-architect`) before commit
-- [ ] Interactive visual confirmation in `VoidLight_Template`
+- [x] Interactive visual confirmation in `VoidLight_Template`
 
 Residual notes (ship — not open design):
 
@@ -719,7 +718,7 @@ Residual notes (ship — not open design):
 - No production caller of the three-argument `save` / `saveToSlot` (`include/managers/SaveGameManager.hpp:79`, `:86`). The two-argument entry points write an empty blob (`src/managers/SaveGameManager.cpp:55`, `:179`). The round trip is `TestSaveLoadRestoresDiscoveryForMatchingWorld`.
 - Chunk size 8 is a private `kDiscoveryChunkTiles` in `src/world/WorldDiscovery.cpp:15` and `src/controllers/ui/HudController.cpp:63`.
 
-Status: Complete except interactive visual confirmation in `VoidLight_Template`. Implemented and reviewed (no High or Medium findings). Docs aligned to landed code. Review: `.grok/reports/slice8-minimap-review.md`.
+Status: Complete. Interactive visual confirmation in `VoidLight_Template` recorded. Implemented and reviewed (no High or Medium findings). Docs aligned to landed code. Review: `.grok/reports/slice8-minimap-review.md`.
 
 ## Slice 9: Background-tier simulation
 
