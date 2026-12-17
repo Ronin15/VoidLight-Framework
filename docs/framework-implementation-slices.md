@@ -117,12 +117,12 @@ slice's scope. Slices 1–5 are implemented (Slice 1 visual confirm leftover).
 Slice 6 (survival/forage) is implemented and reviewed. Slice 6R (cohesion
 corrections to Slices 2–6) is complete. Slice 6S is complete. Slice 6.1
 (harvestable respawn) is complete. Slice 7 (autonomous decision) is complete.
-Slice 9 (background-tier simulation) is complete. Slices 10–11 are the rest of
-the core-scale pass and come next, in that order. Slices 8 and 12 are the
-feature and controller pass and follow 11. Further feature controllers wait
-until 10–11 have landed. Do not pull a later slice forward. Do
-not rebuild the stance table, the need sidecar, the harvestable snapshot, or
-`HarvestCommit`.
+Slice 9 (background-tier simulation) is complete. Slice 10 (NPC inventory
+consumption) is complete. Slice 11 is the remaining core-scale slice and comes
+next. Slices 8 and 12 are the feature and controller pass and follow 11.
+Further feature controllers wait until 11 has landed. Do not pull a later
+slice forward. Do not rebuild the stance table, the need sidecar, the
+harvestable snapshot, or `HarvestCommit`.
 
 Scheduled order (do not skip ahead). Data deps may be narrower than schedule
 order; do not pull a later slice forward unless this file is updated first.
@@ -460,7 +460,7 @@ Acceptance checks:
 
 Status: Implemented and reviewed (two rounds). Round 1 Mediums (rejection/stall loop, same-frame need hitch + whole-world scans, preset loss on Forage return) fixed; round 2 found no production defects — follow-up tests pin the 512 px grid against the commit reserve rule across cell boundaries and the need-seed stagger. Slice-complete gate green. Need is an EDM `SparseSidecar<NpcNeedData>` for civilian (`CreatureCategory::NPC`) Idle/Wander roles assigned by base name with the default config (presets and explicit configs carry no need, so Forage's default-config return never discards them); new entries get a deterministic per-entity pressure stagger (up to 30 s) so co-spawned NPCs do not cross the threshold on one frame. Forage entry is decided inside `executeIdle`/`executeWander` with a candidate pre-check and exponential backoff (15 s doubling, 240 s cap); candidates must keep `NPC_HARVEST_RESERVE` other nodes within 512 px of themselves (the commit's own rule), and a Forage episode gives up after 3 rejected commits or far stalls, so neither empty areas nor rejection/stall loops cause Forage churn. The snapshot is grid-bucketed (512 px cells), so scans touch at most 3×3 cells; exit returns to the recorded Idle/Wander origin, not `homeRole` (Slice 7). Workers read an AIManager harvestable snapshot rebuilt only on WRM version change; harvests commit on the main thread through the world-layer `HarvestCommit::commit`, shared with `HarvestController`. `EventTypeId::Scarcity` fires on any depletion leaving fewer than 2 available nodes (any kind) within 512 px; GamePlayState logs player-relevant ones. **Decision (economy protection):** NPC commits enforce an area reserve `NPC_HARVEST_RESERVE = 1` per 512 px, so NPCs never take the last local node; the player may. There is no respawn until Slice 6.1. `BehaviorType::Forage = 8` shifts `Custom`/`COUNT` (raw `uint8_t` saves need remapping). Background-tier need growth is Slice 9.
 
-**Decision (Slice 6R, WP4):** merchant need entries carry a home anchor and a 384 px forage leash (other roles 0 = unleashed). NPC harvest commits pre-check inventory capacity and abandon without depleting the node when the yield would not fit; arbitration picks the lowest harvester EDM index.
+**Decision (Slice 6R, WP4):** merchant need entries carry a home anchor and a 384 px forage leash (other roles 0 = unleashed). NPC harvest commits pre-check inventory capacity. Slice 10 sheds Material when the yield would not fit and depletes when that shed frees it; a full rollback still abandons without depleting. Arbitration picks the lowest harvester EDM index.
 
 ## Slice 6R: emergent_play cohesion corrections
 
@@ -480,7 +480,7 @@ Architecture notes:
 - **Merchant leash (B3):** `NpcNeedData` stores `home` and `leashRadius`; merchants get `MERCHANT_FORAGE_LEASH_RADIUS` (384 px = `VILLAGE_RADIUS` 12 × 32), others 0. Forage target selection skips out-of-leash nodes.
 - **Factory auto-registration (B4):** keep the Slice 3 contract — `createNPCWithRaceClass`, `createMonster`, and `createAnimal` auto-register `suggestedBehavior` with fallback; docs name all three.
 - **Engage cost (B5):** faction-indexed `AIManager::scanHostileInRadius`; no per-frame stagger. Attack acquisition is range-bounded and scaled by detection. Accepted consequence: with the unlimited-range hostile-player fallback deleted, Attack acquisition is nearest-first across the player and hostile NPCs.
-- **Harvest (B6):** lowest harvester EDM index wins; NPC commits pre-check inventory capacity (`EDM::canAddToInventory`) and abandon without depleting.
+- **Harvest (B6):** lowest harvester EDM index wins; NPC commits pre-check inventory capacity (`EDM::canAddToInventory`). The 6R path abandoned without depleting. Slice 10 sheds Material first; abandon without depleting remains the full-rollback path.
 - **Populate opt-out:** `WorldGenerationConfig::populate` (default `true`). AIDemo/EventDemo and NPC-free fixtures set `false`; `GamePlayState` keeps the default.
 - Threading: all standing, stance, incident, and harvest commits stay on the main thread; workers read by-value context only.
 - Out of scope (non-goals): generic relations manager, save/load of standing, persistent Harvest handler for demos, engage-scan throttle.
@@ -506,7 +506,7 @@ Acceptance checks:
 - [x] Gifts de-escalate attackers
 - [x] `populate = false` spawns no NPCs
 - [x] Merchant forage stays within 384 px of home
-- [x] A full inventory never depletes a node
+- [x] A full inventory never depletes a node (6R). Slice 10 supersedes this for a Material shed that frees the yield (`src/managers/AIManager.cpp:1850`); a full rollback still does not deplete.
 - [x] Weather is identical whether the pooled event is fresh or reused
 - [x] `ninja -C build` passes (full incremental build: 0 errors, 0 warnings)
 - [x] Targeted Boost.Test executables for each work package pass (45 test executables pass; `ai_collision_integration_tests` had an intermittent fixture crash, pre-existing and made more likely by WP1, fixed in c3fb5047 by running the fixture transition in production order — AIManager → EventManager → CollisionManager → PathfinderManager — then 40/40 clean runs)
@@ -738,41 +738,53 @@ Residual notes (ship — not open design):
 - `include/entities/EntityHandle.hpp:63` still says Background is "position only, no collision".
 - `generateRandomWaypoint` (`src/ai/behaviors/PatrolBehavior.cpp:27`) multiplies `Behaviors::getCachedWorldBounds`, which `WorldManager::getWorldBounds` already returns in pixels (`src/managers/WorldManager.cpp:604`), by `TILE_SIZE`. Separate PatrolBehavior change.
 
-Status: Complete — implemented and reviewed (no High or Medium findings; the Low tier-diagram drift is folded into `docs/managers/BackgroundSimulationManager.md`). Docs aligned to landed code. Owner commit remaining.
+Status: Complete — implemented and reviewed (no High or Medium findings; the Low tier-diagram drift is folded into `docs/managers/BackgroundSimulationManager.md`). Docs aligned to landed code. Committed as `415089ef`.
 
 ## Slice 10: NPC inventory consumption
 
-Goal: Foraging NPCs consume or shed harvested items so a full inventory does not park the survival loop. Today a forager whose inventory cannot hold the yield abandons the episode without depleting the node (Slice 6R WP4) and backs off exponentially to the 240 s cap, so full-inventory NPCs retry every 240 s indefinitely.
+Goal: Foraging NPCs consume or shed harvested items so a full inventory does not park the survival loop. Before this slice, a forager whose inventory could not hold the yield abandoned the episode without depleting the node (Slice 6R WP4) and backed off to the 240 s cap.
 
 Current foundation:
 
-- `AIManager::commitQueuedHarvests` pre-checks `EDM::canAddToInventory` for the largest yield and calls `Behaviors::abandonForageInventoryFull` (backoff 15 s doubling, 240 s cap) without depleting the node.
-- NPC inventories are EDM storage (`CharacterData.inventoryIndex`); need is `NpcNeedData.pressure`, reset to 0 on a successful commit.
-- Slice 7 selector scores forage from need pressure plus a snapshot candidate; it does not look at inventory capacity.
+- `Behaviors::consumeForHarvest` (`src/ai/behaviors/ForageBehavior.cpp:287`) is the shed policy. `AIManager::commitQueuedHarvests` (`src/managers/AIManager.cpp:1795`) is the only caller and the `"consumed"` emitter. It runs on the main thread after the AI batches (`src/managers/AIManager.cpp:700`). No new EDM API. `NpcNeedData` stays 24 bytes (`include/managers/EntityDataTypes.hpp:129`).
+- After the stale-handle and `FORAGE_STALL_REACH` checks, `required = max(yieldMin, yieldMax)`. A non-positive `required` skips the commit (`src/managers/AIManager.cpp:1846`). When `canAddToInventory` accepts `required`, the commit is unchanged. On a miss, the shed runs.
+- Sheddable slots are `ResourceCategory::Material`. Unknown and invalid handles are Item (`src/managers/ResourceTemplateManager.cpp:933`, `:940`) and stay. A Material yield drops by `min(held, required)` first (`src/ai/behaviors/ForageBehavior.cpp:321`). Other Material slots then go whole: smallest quantity, lowest index on a tie (`:332`). `removeFromInventory` drains the earliest slot of a handle, so the chosen stack is swapped into that slot first (`:365`). Currency, equipment, consumables, ammunition, and quest items stay. Merchants use the same shed; gold is Currency and is not spent or credited.
+- When the yield fits and at least one unit was removed, the shed clears `pressure`, `failCount`, and `retryCooldown` if a need entry exists (`:378`). `AIManager` then dispatches each returned change as `ResourceChangeEvent` reason `"consumed"` (`src/managers/AIManager.cpp:1855`) and calls `HarvestCommit::commit` (`:1866`). Success adds the yield, dispatches `"harvested"`, clears need again, and `restoreHomeRole`.
+- A full rollback restores every removal, leaves need untouched, emits nothing, and `abandonForageInventoryFull` applies the 240 s cap without depleting (`:1858`). A failed `addToInventory` is logged (`src/ai/behaviors/ForageBehavior.cpp:399`); `"consumed"` is one change per handle for units that stayed removed, and the harvest runs only when the yield then fits. When it still does not, abandon runs and the node stays.
+- `m_consumptionChanges` is `reserve(8)` in `init` (`src/managers/AIManager.cpp:186`) and `clear()`ed per command (`:1815`), in `clean()` (`:317`), and in `prepareForStateTransition()` (`:375`). Capacity is kept. Workers do not shed. `BackgroundSimulationManager::simulateNPC` (`src/managers/BackgroundSimulationManager.cpp:427`) does not call the shed. The Slice 7 forage score is need pressure plus a candidate (`src/ai/BehaviorExecutors.cpp:382`); it does not read inventory. `HarvestController` still commits with no shed (`src/controllers/world/HarvestController.cpp:199`).
+- A pack full of harvested material returns to forage on the ~126 s pressure ramp (`FORAGE_ENTER_THRESHOLD` 0.7 / `NEED_PRESSURE_PER_SECOND` 1/180). A pack that cannot shed Material still abandons at the 240 s cap.
+- Reader contracts: `docs/ai/BehaviorModes.md` (full inventory), `docs/ai/AIManager.md` (`commitQueuedHarvests`), `docs/ai/BehaviorExecutionPipeline.md` (harvest command), `docs/managers/EntityDataManager.md` (storage APIs).
 
 Architecture notes:
 
-- Consumption policy (what an NPC consumes, when, and how it lowers need) is `Behaviors::` / AI policy; EDM stays storage (inventory mutation through existing EDM inventory APIs on the main thread, emitting `ResourceChangeEvent` like the harvest commit).
-- Decide in design whether consumption runs on need crossing, on forage abandon for a full inventory, or as a selector option (Slice 7), and whether merchants sell/stock instead of consume.
-- Slice 9 grows need on the Background tier while inventory can stay full. Design states whether consumption runs for a Background NPC on the main thread or only after that NPC returns to Active. Background consumption does not deplete a node and does not run a forage executor.
+- The trigger is a capacity miss on an Active harvest commit, not a need-crossing tick and not a selector term. Background NPCs do not consume; the next Active capacity miss does. That path does not run a forage executor and does not deplete from the background tier.
+- Policy stays in `Behaviors::consumeForHarvest`. `AIManager` emits the events. EDM stays storage (`canAddToInventory`, `removeFromInventory`, `addToInventory`, `getInventorySlot`, `getInventoryQuantity`, `swapInventorySlots`).
+- Merchants shed Material the same way. No sell or stock floor.
 - Out of scope: crafting, shop simulation, player economy HUD.
 
 Checklist:
 
-- [ ] Design: consumption trigger, owner, interaction with the Slice 7 forage score, and whether a Background NPC (Slice 9) consumes on the main thread or only after returning to Active
-- [ ] Main-thread consumption that frees inventory and lowers need; `ResourceChangeEvent` emitted
-- [ ] Full-inventory foragers resume foraging after consumption instead of retrying every 240 s
-- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/ai/AIManager.md`, `docs/managers/EntityDataManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: consumption trigger, owner, interaction with the Slice 7 forage score, and whether a Background NPC (Slice 9) consumes on the main thread or only after returning to Active
+- [x] Main-thread consumption that frees inventory and lowers need; `ResourceChangeEvent` emitted
+- [x] Full-inventory foragers resume foraging after consumption instead of retrying every 240 s
+- [x] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/ai/AIManager.md`, `docs/ai/BehaviorExecutionPipeline.md`, `docs/managers/EntityDataManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] A forager with a full inventory consumes, frees space, and completes a later forage
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `ai_manager_edm_integration_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] A forager with a full inventory consumes, frees space, and completes a later forage
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `behavior_functionality_tests`, `ai_manager_edm_integration_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slice 6; scheduled after Slice 9. Deferred from Slice 6R.
+Residual notes (ship — not open design):
+
+- `.cursor/rules/managers.mdc:39` still says a forager who cannot hold the yield abandons without depleting the node. That is now only the failed-shed path (`src/managers/AIManager.cpp:1858`). Rule edits stay with the owner. This docs pass did not edit the rule.
+- Two full packs can both shed the same node in one frame. The shed runs before `HarvestCommit::commit` (`src/managers/AIManager.cpp:1850`, `:1866`). The sort (`:1805`) gives the yield to the lower harvester index; the later command sees the node depleted (`:1868`) and does not restore its shed.
+- A rollback that fails `addToInventory` is untested (`src/ai/behaviors/ForageBehavior.cpp:399`).
+- `tests/BehaviorFunctionalityTest.cpp:1178` says the third node is outside the forager's search radius. The seed is `start + (-300, 400)` (`:1181`) from `(600, 600)`, 500 px away. The search radius is `SCARCITY_RADIUS` 512 px (`include/world/HarvestCommit.hpp:36`), so the node is inside that radius. The first trip still prefers `target` at 96 px.
+
+Status: Complete — implemented and reviewed (no High or Medium findings). Docs aligned to landed code. Owner commit remaining. Landing gate: `ninja -C build`; `behavior_functionality_tests` (132 cases, 6124 assertions); `ai_manager_edm_integration_tests` (53 cases, 1799 assertions). Review: `.grok/reports/slice10-inventory-consumption-review.md`.
 
 ## Slice 11: Monster and animal faction ids
 

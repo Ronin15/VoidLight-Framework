@@ -323,13 +323,17 @@ struct ForageTestFixture : WorldResourceScope, BehaviorTestFixture {
 
     ForageTestFixture() {
         oreHandle = ResourceTemplateManager::Instance().getHandleById("iron_ore");
+        goldHandle = ResourceTemplateManager::Instance().getHandleById("gold_coins");
+        breadHandle = ResourceTemplateManager::Instance().getHandleById("bread");
         BOOST_REQUIRE(oreHandle.isValid());
+        BOOST_REQUIRE(goldHandle.isValid());
+        BOOST_REQUIRE(breadHandle.isValid());
 
         auto& events = EventManager::Instance();
         events.registerHandler(EventTypeId::ResourceChange, [this](const EventData& data) {
             if (auto* e = dynamic_cast<const ResourceChangeEvent*>(data.event.get())) {
                 resourceEvents.push_back({e->getOwnerHandle(), e->getResourceHandle(),
-                    e->getQuantityChange()});
+                    e->getQuantityChange(), e->getChangeReason()});
             }
         });
         events.registerHandler(EventTypeId::Scarcity, [this](const EventData& data) {
@@ -408,9 +412,13 @@ struct ForageTestFixture : WorldResourceScope, BehaviorTestFixture {
     }
 
     int oreQuantity(EntityHandle npc) const {
+        return itemQuantity(npc, oreHandle);
+    }
+
+    int itemQuantity(EntityHandle npc, VoidLight::ResourceHandle handle) const {
         const auto& edm = EntityDataManager::Instance();
         return edm.getInventoryQuantity(edm.getCharacterDataByIndex(indexOf(npc)).inventoryIndex,
-            oreHandle);
+            handle);
     }
 
     void step(const Vector2D& referencePoint = Vector2D(500.0f, 500.0f)) {
@@ -422,6 +430,7 @@ struct ForageTestFixture : WorldResourceScope, BehaviorTestFixture {
         EntityHandle owner;
         VoidLight::ResourceHandle resource;
         int delta;
+        std::string reason;
     };
     struct ScarcityRecord {
         uint16_t availableCount;
@@ -429,6 +438,8 @@ struct ForageTestFixture : WorldResourceScope, BehaviorTestFixture {
     };
 
     VoidLight::ResourceHandle oreHandle;
+    VoidLight::ResourceHandle goldHandle;
+    VoidLight::ResourceHandle breadHandle;
     std::vector<ResourceRecord> resourceEvents;
     std::vector<ScarcityRecord> scarcityEvents;
 };
@@ -1135,24 +1146,115 @@ void fillInventoryWithOre(EntityHandle npc, VoidLight::ResourceHandle ore) {
     BOOST_REQUIRE(!edm.canAddToInventory(inventory, ore, 1));
 }
 
+// Occupies every slot a new ore stack could use. Currency stacks, so a full
+// gold stack is added whenever one still fits, then a remainder.
+void fillInventoryUntilOreRejected(EntityHandle npc, VoidLight::ResourceHandle filler,
+    VoidLight::ResourceHandle ore) {
+    auto& edm = EntityDataManager::Instance();
+    const uint32_t inventory =
+        edm.getCharacterDataByIndex(edm.getIndex(npc)).inventoryIndex;
+    BOOST_REQUIRE(inventory != INVALID_INVENTORY_INDEX);
+    const int maxStack = ResourceTemplateManager::Instance().getMaxStackSize(filler);
+    BOOST_REQUIRE(maxStack > 0);
+    for (int guard = 0; guard < 64 && edm.canAddToInventory(inventory, ore, 1); ++guard) {
+        if (edm.canAddToInventory(inventory, filler, maxStack)) {
+            BOOST_REQUIRE(edm.addToInventory(inventory, filler, maxStack));
+        } else if (edm.canAddToInventory(inventory, filler, 1)) {
+            BOOST_REQUIRE(edm.addToInventory(inventory, filler, 1));
+        } else {
+            break;
+        }
+    }
+    BOOST_REQUIRE(!edm.canAddToInventory(inventory, ore, 1));
+}
+
 } // namespace
 
-BOOST_AUTO_TEST_CASE(ForageFullInventoryDoesNotDepleteNode) {
+BOOST_AUTO_TEST_CASE(ForageOreFullInventoryConsumesAndHarvests) {
+    clearGeneratedHarvestables();
+    const Vector2D start(600.0f, 600.0f);
+    const EntityHandle target = createNode(start + Vector2D(96.0f, 0.0f));
+    const EntityHandle reserve = createNode(start + Vector2D(-300.0f, 0.0f));
+    // NPC_HARVEST_RESERVE is 1. The second commit can take `reserve` only while
+    // another node stays inside that node's scarcity radius, and outside the
+    // forager's search radius so the first trip still prefers `target`.
+    const EntityHandle seed = createNode(start + Vector2D(-300.0f, 400.0f));
+
+    const EntityHandle villager = createCivilian(start, "Villager");
+    BOOST_REQUIRE_EQUAL(itemQuantity(villager, goldHandle), 10);
+    BOOST_REQUIRE_EQUAL(itemQuantity(villager, breadHandle), 2);
+    fillInventoryWithOre(villager, oreHandle);
+    const int oreBefore = oreQuantity(villager);
+    const int goldBefore = itemQuantity(villager, goldHandle);
+    const int breadBefore = itemQuantity(villager, breadHandle);
+    seedNeedBelowThreshold(villager);
+
+    step();
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Forage);
+
+    bool sawHarvesting = false;
+    for (int i = 0; i < 300 && behaviorOf(villager) == BehaviorType::Forage; ++i) {
+        sawHarvesting = sawHarvesting ||
+            forageStateOf(villager).phase == VoidLight::ForagePhase::Harvesting;
+        step();
+    }
+
+    BOOST_REQUIRE(sawHarvesting);
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
+    BOOST_CHECK(isDepleted(target));
+    BOOST_CHECK(!isDepleted(reserve));
+    BOOST_CHECK(!isDepleted(seed));
+    BOOST_CHECK_EQUAL(oreQuantity(villager), oreBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, goldHandle), goldBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, breadHandle), breadBefore);
+
+    std::vector<ResourceRecord> oreEvents;
+    for (const auto& record : resourceEvents) {
+        if (record.owner == villager && record.resource == oreHandle) {
+            oreEvents.push_back(record);
+        }
+    }
+    BOOST_REQUIRE_EQUAL(oreEvents.size(), 2u);
+    BOOST_CHECK_EQUAL(oreEvents[0].reason, "consumed");
+    BOOST_CHECK_EQUAL(oreEvents[0].delta, -1);
+    BOOST_CHECK_EQUAL(oreEvents[1].reason, "harvested");
+    BOOST_CHECK_EQUAL(oreEvents[1].delta, 1);
+
+    BOOST_CHECK_EQUAL(needOf(villager).pressure, 0.0f);
+    BOOST_CHECK_EQUAL(needOf(villager).failCount, 0u);
+    BOOST_CHECK_EQUAL(needOf(villager).retryCooldown, 0.0f);
+
+    resourceEvents.clear();
+    seedNeedBelowThreshold(villager);
+    for (int i = 0; i < 300 && !isDepleted(reserve); ++i) {
+        step();
+        BOOST_CHECK_EQUAL(needOf(villager).retryCooldown, 0.0f);
+    }
+    BOOST_CHECK(isDepleted(reserve));
+    BOOST_CHECK(!isDepleted(seed));
+    BOOST_CHECK_EQUAL(needOf(villager).retryCooldown, 0.0f);
+    BOOST_CHECK_EQUAL(oreQuantity(villager), oreBefore);
+}
+
+BOOST_AUTO_TEST_CASE(ForageGoldFilledInventoryDoesNotDepleteNode) {
     clearGeneratedHarvestables();
     const Vector2D start(600.0f, 600.0f);
     const EntityHandle target = createNode(start + Vector2D(96.0f, 0.0f));
     const EntityHandle reserve = createNode(start + Vector2D(-300.0f, 0.0f));
 
     const EntityHandle villager = createCivilian(start, "Villager");
-    fillInventoryWithOre(villager, oreHandle);
+    BOOST_REQUIRE_EQUAL(itemQuantity(villager, breadHandle), 2);
+    fillInventoryUntilOreRejected(villager, goldHandle, oreHandle);
     const int oreBefore = oreQuantity(villager);
+    const int goldBefore = itemQuantity(villager, goldHandle);
+    const int breadBefore = itemQuantity(villager, breadHandle);
     seedNeedBelowThreshold(villager);
 
     step();
     BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Forage);
 
-    // The forager reaches the node and enqueues its harvest; the main-thread
-    // commit rejects it on capacity before HarvestCommit depletes anything.
+    // The forager reaches the node and enqueues its harvest. Gold is not
+    // Material, so the shed rolls back and the node stays.
     bool sawHarvesting = false;
     for (int i = 0; i < 300 && behaviorOf(villager) == BehaviorType::Forage; ++i) {
         sawHarvesting = sawHarvesting ||
@@ -1165,10 +1267,11 @@ BOOST_AUTO_TEST_CASE(ForageFullInventoryDoesNotDepleteNode) {
     BOOST_CHECK(!isDepleted(target));
     BOOST_CHECK(!isDepleted(reserve));
     BOOST_CHECK_EQUAL(oreQuantity(villager), oreBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, goldHandle), goldBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, breadHandle), breadBefore);
     BOOST_CHECK(std::none_of(resourceEvents.begin(), resourceEvents.end(),
         [&](const ResourceRecord& r) { return r.owner == villager; }));
 
-    // Abandon: backoff jumps to the cap, pressure is not reset.
     const NpcNeedData& need = needOf(villager);
     const float cappedCooldown = Behaviors::FORAGE_RETRY_COOLDOWN *
         static_cast<float>(1u << Behaviors::FORAGE_MAX_BACKOFF_SHIFT);
@@ -1176,6 +1279,47 @@ BOOST_AUTO_TEST_CASE(ForageFullInventoryDoesNotDepleteNode) {
     BOOST_CHECK_LE(need.retryCooldown, cappedCooldown);
     BOOST_CHECK_GT(need.failCount, 0u);
     BOOST_CHECK_GE(need.pressure, Behaviors::FORAGE_ENTER_THRESHOLD);
+}
+
+BOOST_AUTO_TEST_CASE(ForageMerchantOreFullConsumesAndHarvests) {
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "Blacksmith");
+    BOOST_REQUIRE(
+        EntityDataManager::Instance().getCharacterDataByIndex(indexOf(merchant)).isMerchant());
+    // classes.json Blacksmith starting gold is 200. The shed must not spend it.
+    BOOST_REQUIRE_EQUAL(itemQuantity(merchant, goldHandle), 200);
+
+    const EntityHandle target = createNode(home + Vector2D(96.0f, 0.0f));
+    const EntityHandle reserve = createNode(home + Vector2D(200.0f, 0.0f));
+    BOOST_REQUIRE_LT(Vector2D(200.0f, 0.0f).length(), Behaviors::MERCHANT_FORAGE_LEASH_RADIUS);
+
+    fillInventoryWithOre(merchant, oreHandle);
+    const int goldBefore = itemQuantity(merchant, goldHandle);
+    seedNeedBelowThreshold(merchant);
+
+    step();
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Forage);
+    for (int i = 0; i < 300 && behaviorOf(merchant) == BehaviorType::Forage; ++i) {
+        step();
+    }
+
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK(isDepleted(target));
+    BOOST_CHECK(!isDepleted(reserve));
+    BOOST_CHECK_EQUAL(itemQuantity(merchant, goldHandle), goldBefore);
+
+    std::vector<ResourceRecord> oreEvents;
+    for (const auto& record : resourceEvents) {
+        if (record.owner == merchant && record.resource == oreHandle) {
+            oreEvents.push_back(record);
+        }
+    }
+    BOOST_REQUIRE_EQUAL(oreEvents.size(), 2u);
+    BOOST_CHECK_EQUAL(oreEvents[0].reason, "consumed");
+    BOOST_CHECK_EQUAL(oreEvents[0].delta, -1);
+    BOOST_CHECK_EQUAL(oreEvents[1].reason, "harvested");
+    BOOST_CHECK_EQUAL(oreEvents[1].delta, 1);
 }
 
 BOOST_AUTO_TEST_CASE(HarvestArbitrationPrefersLowestHarvesterIndex) {

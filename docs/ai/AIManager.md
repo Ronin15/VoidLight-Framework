@@ -191,19 +191,30 @@ main-thread snapshot of the active world's harvestables:
   EDM index) so the lowest harvester index wins a contested node, and rejects
   stale harvester handles, harvesters without an inventory, stale harvestable
   handles, and harvesters farther than `Behaviors::FORAGE_STALL_REACH` from the
-  node. It then pre-checks capacity with
-  `EDM::canAddToInventory(inventory, yieldResource, max(yieldMin, yieldMax))`;
-  on failure it calls `Behaviors::abandonForageInventoryFull` (cooldown to the
-  240 s cap, `restoreHomeRole`, pressure kept) and the node is not
-  depleted. Otherwise it calls
+  node. `required` is `max(yieldMin, yieldMax)`; a non-positive required skips
+  the commit. It pre-checks
+  `EDM::canAddToInventory(inventory, yieldResource, required)`. On a miss,
+  `Behaviors::consumeForHarvest` sheds Material into the reusable
+  `m_consumptionChanges` buffer (`reserve(8)` in `init`, `clear()` per command
+  and in `clean()` / `prepareForStateTransition()`, capacity kept). Every
+  change left in that buffer is dispatched as `ResourceChangeEvent`
+  (`"consumed"`) before the branch. A false return calls
+  `Behaviors::abandonForageInventoryFull` (cooldown to the 240 s cap,
+  `restoreHomeRole`, pressure kept) and does not deplete. A full rollback
+  restored the inventory and left need untouched, so that dispatch is empty.
+  A true return calls
   `HarvestCommit::commit(node, harvester, NPC_HARVEST_RESERVE)`. On a yield it
-  adds to the NPC inventory, dispatches `ResourceChangeEvent` ("harvested"),
-  resets the need, and calls `Behaviors::restoreHomeRole` (assign-time home
-  config; `returnBehavior` is diagnostics/fallback only when `homeRole` is
-  None).
-- `prepareForStateTransition()` and `clean()` clear the snapshot, scratch, and
-  pending harvests and reset the cached version; `AICommandBus::clearAll()`
-  clears queued harvests. Commit-time generation checks cover leftovers.
+  adds to the NPC inventory, dispatches `"harvested"`, resets the need, and
+  calls `Behaviors::restoreHomeRole` (assign-time home config; `returnBehavior`
+  is diagnostics/fallback only when `homeRole` is None). A failed
+  `addToInventory` during rollback is logged inside `consumeForHarvest`; the
+  buffer then holds one change per handle for the units that stayed removed,
+  and the return is true only when the yield then fits. Workers and
+  `BackgroundSimulationManager` do not consume.
+- `prepareForStateTransition()` and `clean()` clear the snapshot, scratch,
+  pending harvests, and `m_consumptionChanges`, and reset the cached version;
+  `AICommandBus::clearAll()` clears queued harvests. Commit-time generation
+  checks cover leftovers.
 
 Need growth, the forage threshold, and backoff are `Behaviors::` policy; see
 [Behavior Modes](BehaviorModes.md#survival-need-and-forage).

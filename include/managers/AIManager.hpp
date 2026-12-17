@@ -462,6 +462,8 @@ private:
     std::vector<VoidLight::AICommandBus::EquipmentSwapCommand> m_pendingMeleeFallbackEquips;
     std::vector<VoidLight::AICommandBus::RangedAttackCommand> m_pendingRangedAttacks;
     std::vector<VoidLight::AICommandBus::HarvestCommand> m_pendingHarvests;
+    // Material shed deltas for one harvest command. clear() keeps capacity.
+    std::vector<InventoryResourceChange> m_consumptionChanges;
 
     // Harvestable snapshot for Forage workers. Main-thread rebuild only (before
     // batches, gated on WRM getHarvestableVersion()); read-only while batches run.

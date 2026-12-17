@@ -385,7 +385,7 @@ Inventory APIs are split by use case:
 
 - `getInventoryResources(...)` returns aggregate quantities by `ResourceHandle` for world/resource/social systems that do not care about layout.
 - `getInventorySlot(...)` and `getInventorySlots(...)` expose ordered physical slot contents. Prefer the span-based bulk read for UI refreshes so callers take one inventory lock and reuse caller-owned storage.
-- `canAddToInventory(...)` is a non-mutating query that returns exactly what `addToInventory(...)` would return now. Both share the private `inventoryAddCapacityLocked` capacity rule: all inline slots count regardless of `maxSlots` (see `docs/review-non-issues.md`), overflow slots are read with `find()`. AI harvest commits use it to reject a yield before depleting the node.
+- `canAddToInventory(...)` is a non-mutating query that returns exactly what `addToInventory(...)` would return now. Both share the private `inventoryAddCapacityLocked` capacity rule: all inline slots count regardless of `maxSlots` (see `docs/review-non-issues.md`), overflow slots are read with `find()`. AI harvest commits use it as the capacity oracle before depletion. Inventory consumption (`Behaviors::consumeForHarvest`) calls the existing add, remove, quantity, slot, and `swapInventorySlots` APIs on the main thread; EDM does not choose what to shed and does not grow `NpcNeedData`.
 - `swapInventorySlots(...)` is a storage primitive only. It validates the inventory and slot indices, works across inline and overflow slots, preserves `usedSlots`, and marks the inventory dirty only when slot contents actually change.
 
 Drag/drop, player policy, hotbar assignment, and UI feedback belong in `InventoryController`, not EDM.

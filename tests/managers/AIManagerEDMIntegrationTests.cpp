@@ -27,6 +27,7 @@
 #include "collisions/CollisionBody.hpp"
 #include "entities/Player.hpp"
 #include "events/EntityEvents.hpp"
+#include "events/ResourceChangeEvent.hpp"
 #include "events/StanceChangedEvent.hpp"
 #include "managers/AIManager.hpp"
 #include "managers/BackgroundSimulationManager.hpp"
@@ -37,9 +38,11 @@
 #include "managers/PathfinderManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
 #include "managers/WorldResourceManager.hpp"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -1532,6 +1535,19 @@ struct AIManagerHarvestFixture : AIManagerEDMFixture {
         AIManager::Instance().update(0.016f);
     }
 
+    void fillInventoryWithOre(EntityHandle npc) const {
+        auto& edm = EntityDataManager::Instance();
+        const uint32_t inventory =
+            edm.getCharacterDataByIndex(edm.getIndex(npc)).inventoryIndex;
+        BOOST_REQUIRE(inventory != INVALID_INVENTORY_INDEX);
+        for (int chunk = 4096; chunk > 0; chunk /= 2) {
+            while (edm.canAddToInventory(inventory, oreHandle, chunk)) {
+                BOOST_REQUIRE(edm.addToInventory(inventory, oreHandle, chunk));
+            }
+        }
+        BOOST_REQUIRE(!edm.canAddToInventory(inventory, oreHandle, 1));
+    }
+
     VoidLight::ResourceHandle oreHandle{};
 };
 
@@ -1602,6 +1618,118 @@ BOOST_AUTO_TEST_CASE(HarvestableSnapshotClearedOnStateTransition) {
     BOOST_CHECK_EQUAL(ai.getHarvestableSnapshotRebuildCount(), rebuilds0 + 3);
     BOOST_REQUIRE_EQUAL(ai.getHarvestableSnapshot().size(), 1u);
     BOOST_CHECK(ai.getHarvestableSnapshot()[0].handle == nodeFar);
+}
+
+BOOST_AUTO_TEST_CASE(ActiveFullInventoryConsumesThenHarvests) {
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    auto& bus = VoidLight::AICommandBus::Instance();
+    auto& events = EventManager::Instance();
+
+    struct ResourceRecord {
+        EntityHandle owner;
+        VoidLight::ResourceHandle resource;
+        int delta;
+        std::string reason;
+    };
+    std::vector<ResourceRecord> resourceEvents;
+    events.registerHandler(EventTypeId::ResourceChange, [&](const EventData& data) {
+        if (const auto* change = dynamic_cast<const ResourceChangeEvent*>(data.event.get())) {
+            resourceEvents.push_back({change->getOwnerHandle(), change->getResourceHandle(),
+                change->getQuantityChange(), change->getChangeReason()});
+        }
+    });
+
+    const Vector2D nodePos(200.0f, 200.0f);
+    const EntityHandle node = createNode(nodePos);
+    const EntityHandle reserve = createNode(nodePos + Vector2D(200.0f, 0.0f));
+    const EntityHandle villager = edm.createNPCWithRaceClass(nodePos, "Human", "Villager");
+    BOOST_REQUIRE(villager.isValid());
+    const size_t villagerIdx = edm.getIndex(villager);
+    BOOST_REQUIRE(villagerIdx != SIZE_MAX);
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
+
+    fillInventoryWithOre(villager);
+    const uint32_t inventory = edm.getCharacterDataByIndex(villagerIdx).inventoryIndex;
+    const int oreFull = edm.getInventoryQuantity(inventory, oreHandle);
+
+    NpcNeedData& need = edm.ensureNpcNeed(villagerIdx);
+    need.pressure = 0.95f;
+    need.failCount = 4;
+    need.retryCooldown = 240.0f;
+
+    const size_t nodeIdx = edm.getIndex(node);
+    BOOST_REQUIRE(nodeIdx != SIZE_MAX);
+    bus.enqueueHarvest(villager, villagerIdx, node, static_cast<uint32_t>(nodeIdx));
+    ai.update(0.016f);
+    events.update();
+
+    BOOST_CHECK(isDepleted(node));
+    BOOST_CHECK(!isDepleted(reserve));
+    BOOST_CHECK_EQUAL(edm.getInventoryQuantity(inventory, oreHandle), oreFull);
+    BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(villagerIdx), 0.0f);
+    const NpcNeedData* after = edm.npcNeedSidecar().get(static_cast<uint32_t>(villagerIdx));
+    BOOST_REQUIRE(after != nullptr);
+    BOOST_CHECK_EQUAL(after->failCount, 0);
+    BOOST_CHECK_EQUAL(after->retryCooldown, 0.0f);
+    BOOST_CHECK(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
+
+    std::vector<ResourceRecord> oreEvents;
+    for (const auto& record : resourceEvents) {
+        if (record.owner == villager && record.resource == oreHandle) {
+            oreEvents.push_back(record);
+        }
+    }
+    BOOST_REQUIRE_EQUAL(oreEvents.size(), 2u);
+    BOOST_CHECK_EQUAL(oreEvents[0].reason, "consumed");
+    BOOST_CHECK_EQUAL(oreEvents[0].delta, -2);
+    BOOST_CHECK_EQUAL(oreEvents[1].reason, "harvested");
+    BOOST_CHECK_EQUAL(oreEvents[1].delta, 2);
+}
+
+BOOST_AUTO_TEST_CASE(BackgroundFullInventoryDoesNotConsume) {
+    auto& edm = EntityDataManager::Instance();
+    auto& background = BackgroundSimulationManager::Instance();
+
+    const float activeRadius = background.getActiveRadius();
+    const float backgroundRadius = background.getBackgroundRadius();
+    BOOST_REQUIRE_LT(activeRadius, backgroundRadius);
+    const Vector2D reference(0.0f, 0.0f);
+    const Vector2D npcPos((activeRadius + backgroundRadius) * 0.5f, 0.0f);
+    BOOST_REQUIRE_GT(npcPos.getX(), activeRadius);
+    BOOST_REQUIRE_LT(npcPos.getX(), backgroundRadius);
+
+    const EntityHandle node = createNode(npcPos);
+    const EntityHandle reserve = createNode(npcPos + Vector2D(200.0f, 0.0f));
+    const EntityHandle villager = edm.createNPCWithRaceClass(npcPos, "Human", "Villager");
+    BOOST_REQUIRE(villager.isValid());
+    const size_t villagerIdx = edm.getIndex(villager);
+    BOOST_REQUIRE(villagerIdx != SIZE_MAX);
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
+
+    fillInventoryWithOre(villager);
+    const uint32_t inventory = edm.getCharacterDataByIndex(villagerIdx).inventoryIndex;
+    const int oreFull = edm.getInventoryQuantity(inventory, oreHandle);
+
+    NpcNeedData& need = edm.ensureNpcNeed(villagerIdx);
+    const float seededPressure = 0.50f;
+    const float seededCooldown = 12.0f;
+    need.pressure = seededPressure;
+    need.retryCooldown = seededCooldown;
+
+    const float tick = 1.0f / background.getUpdateRate();
+    background.invalidateTiers();
+    background.update(reference, tick);
+
+    BOOST_CHECK(edm.getHotDataByIndex(villagerIdx).tier == SimulationTier::Background);
+    BOOST_CHECK(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
+    BOOST_CHECK(!isDepleted(node));
+    BOOST_CHECK(!isDepleted(reserve));
+    BOOST_CHECK_EQUAL(edm.getInventoryQuantity(inventory, oreHandle), oreFull);
+    const float expectedPressure = std::min(
+        1.0f, seededPressure + Behaviors::NEED_PRESSURE_PER_SECOND * tick);
+    BOOST_CHECK_CLOSE(need.pressure, expectedPressure, 0.01f);
+    BOOST_CHECK_CLOSE(need.retryCooldown, seededCooldown - tick, 0.01f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

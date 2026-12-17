@@ -183,6 +183,7 @@ bool AIManager::init() {
         m_edmToStorageIndex.reserve(INITIAL_CAPACITY);
 
         m_activeIndicesBuffer.reserve(INITIAL_CAPACITY);
+        m_consumptionChanges.reserve(8);
 
         resetFactionStances();
 
@@ -313,6 +314,7 @@ void AIManager::clean() {
     m_pendingMeleeFallbackEquips.clear();
     m_pendingRangedAttacks.clear();
     m_pendingHarvests.clear();
+    m_consumptionChanges.clear();
     clearHarvestableSnapshot();
     m_harvestableSnapshotRebuilds = 0;
 
@@ -370,6 +372,7 @@ void AIManager::prepareForStateTransition() {
     m_pendingMeleeFallbackEquips.clear();
     m_pendingRangedAttacks.clear();
     m_pendingHarvests.clear();
+    m_consumptionChanges.clear();
     clearHarvestableSnapshot();
 
     // Batches always complete within update() — no pending futures to wait for.
@@ -1809,6 +1812,7 @@ void AIManager::commitQueuedHarvests() {
 
     auto& needSidecar = edm.npcNeedSidecar();
     for (const auto& cmd : m_pendingHarvests) {
+        m_consumptionChanges.clear();
         if (!cmd.harvesterHandle.isValid()) {
             continue;
         }
@@ -1835,16 +1839,28 @@ void AIManager::commitQueuedHarvests() {
             continue;
         }
 
-        // Capacity pre-check for the largest possible yield, before depletion:
-        // a forager that cannot hold it abandons the episode and the node stays.
+        // Capacity pre-check for the largest possible yield, before depletion.
+        // A miss sheds Material; only a shed that cannot free the yield abandons.
         const HarvestableData& node =
             edm.getHarvestableData(edm.getStaticHotDataByIndex(nodeIdx).typeLocalIndex);
-        if (!edm.canAddToInventory(inventoryIndex, node.yieldResource,
-                std::max(node.yieldMin, node.yieldMax))) {
-            if (auto* need = needSidecar.get(static_cast<uint32_t>(harvesterIdx))) {
-                Behaviors::abandonForageInventoryFull(harvesterIdx, *need);
-            }
+        const int required = std::max(node.yieldMin, node.yieldMax);
+        if (required <= 0) {
             continue;
+        }
+        if (!edm.canAddToInventory(inventoryIndex, node.yieldResource, required)) {
+            const bool fits = Behaviors::consumeForHarvest(harvesterIdx, inventoryIndex,
+                node.yieldResource, required, m_consumptionChanges);
+            // Failed rollback still reports units that stayed removed. Harvest
+            // runs only when the yield fits.
+            for (const auto& change : m_consumptionChanges) {
+                dispatchResourceChange(cmd.harvesterHandle, change, "consumed");
+            }
+            if (!fits) {
+                if (auto* need = needSidecar.get(static_cast<uint32_t>(harvesterIdx))) {
+                    Behaviors::abandonForageInventoryFull(harvesterIdx, *need);
+                }
+                continue;
+            }
         }
 
         const auto yield = VoidLight::HarvestCommit::commit(cmd.harvestableHandle,

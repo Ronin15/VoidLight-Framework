@@ -273,12 +273,36 @@ void seedNeed(NpcNeedData& need, EntityHandle::IDType entityId, const Vector2D& 
 /**
  * @brief Abandon a Forage episode whose yield cannot fit the inventory (main thread)
  *
- * Called by AIManager::commitQueuedHarvests() when the pre-commit capacity
- * check fails, before any depletion. Sets the retry cooldown to the backoff cap
+ * Called by AIManager::commitQueuedHarvests() when consumeForHarvest cannot
+ * free the yield, before any depletion. A capacity miss that sheds successfully
+ * commits instead. Sets the retry cooldown to the backoff cap
  * (FORAGE_RETRY_COOLDOWN << FORAGE_MAX_BACKOFF_SHIFT), counts a failure, and
  * restores the assign-time home role via restoreHomeRole. Pressure is not reset.
  */
 void abandonForageInventoryFull(size_t edmIndex, NpcNeedData& need);
+
+/**
+ * @brief Shed Material so a pending harvest yield can fit (main thread)
+ *
+ * Called by AIManager::commitQueuedHarvests() when canAddToInventory rejects
+ * `required` (max of the node's yield). Sheddable slots are
+ * ResourceCategory::Material; unknown handles are Item and stay. Removes
+ * min(held, required) of a Material yield first, then whole other Material
+ * slots (smallest quantity, lowest index on a tie) until the yield fits or
+ * no such slot remains. Does not emit events, switch behavior, or commit.
+ *
+ * When the yield fits and at least one unit was removed, clears pressure,
+ * failCount, and retryCooldown if a need entry exists, and returns true with
+ * one InventoryResourceChange per removal. When the yield already fits and
+ * nothing was removed, returns true with an empty list and leaves need
+ * unchanged. When the yield still does not fit, restores every removal in
+ * reverse and returns false with an empty list. A failed restore is logged;
+ * outChanges then holds only the units that stayed removed, and the return
+ * is true only if the yield then fits (need cleared in that case too).
+ */
+[[nodiscard]] bool consumeForHarvest(size_t edmIndex, uint32_t inventoryIndex,
+    VoidLight::ResourceHandle yieldResource, int required,
+    std::vector<InventoryResourceChange>& outChanges);
 
 /**
  * @brief Count down NPCMemoryData::selectorCooldown (every entity, every frame).

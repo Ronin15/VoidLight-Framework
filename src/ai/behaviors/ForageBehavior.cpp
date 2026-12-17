@@ -5,11 +5,14 @@
 
 #include "ai/AICommandBus.hpp"
 #include "ai/BehaviorExecutors.hpp"
+#include "core/Logger.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/PathfinderManager.hpp"
+#include "managers/ResourceTemplateManager.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <format>
 #include <limits>
 #include <random>
 
@@ -279,6 +282,154 @@ void abandonForageInventoryFull(size_t edmIndex, NpcNeedData& need) {
         ++need.failCount;
     }
     restoreHomeRole(edmIndex);
+}
+
+bool consumeForHarvest(size_t edmIndex, uint32_t inventoryIndex,
+    VoidLight::ResourceHandle yieldResource, int required,
+    std::vector<InventoryResourceChange>& outChanges) {
+    outChanges.clear();
+    if (required <= 0 || inventoryIndex == INVALID_INVENTORY_INDEX) {
+        return false;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    const auto& templates = ResourceTemplateManager::Instance();
+
+    const auto resetNeed = [&edm, edmIndex]() {
+        if (NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(edmIndex))) {
+            need->pressure = 0.0f;
+            need->failCount = 0;
+            need->retryCooldown = 0.0f;
+        }
+    };
+
+    const auto removeUnits = [&edm, inventoryIndex, &outChanges](
+                                 VoidLight::ResourceHandle handle, int amount) {
+        if (amount <= 0) {
+            return false;
+        }
+        const int oldQuantity = edm.getInventoryQuantity(inventoryIndex, handle);
+        if (!edm.removeFromInventory(inventoryIndex, handle, amount)) {
+            return false;
+        }
+        const int newQuantity = edm.getInventoryQuantity(inventoryIndex, handle);
+        outChanges.push_back({handle, oldQuantity, newQuantity});
+        return true;
+    };
+
+    // Same-resource stacks: free room on the yield before dropping other materials.
+    if (templates.getCategory(yieldResource) == ResourceCategory::Material) {
+        const int held = edm.getInventoryQuantity(inventoryIndex, yieldResource);
+        if (held > 0) {
+            removeUnits(yieldResource, std::min(held, required));
+        }
+    }
+
+    // removeFromInventory drains the earliest slot of a handle. Swap the chosen
+    // stack into that slot so the remove empties it instead of nicking a larger
+    // stack of the same material.
+    const uint16_t slotCount = edm.getInventoryData(inventoryIndex).maxSlots;
+    for (uint16_t iteration = 0;
+        iteration < slotCount &&
+        !edm.canAddToInventory(inventoryIndex, yieldResource, required);
+        ++iteration) {
+        int bestQuantity = 0;
+        size_t bestSlot = SIZE_MAX;
+        VoidLight::ResourceHandle bestHandle{};
+        for (size_t slot = 0; slot < slotCount; ++slot) {
+            const InventorySlotData contents = edm.getInventorySlot(inventoryIndex, slot);
+            if (contents.isEmpty() || contents.resourceHandle == yieldResource ||
+                templates.getCategory(contents.resourceHandle) != ResourceCategory::Material) {
+                continue;
+            }
+            const int quantity = static_cast<int>(contents.quantity);
+            if (bestSlot == SIZE_MAX || quantity < bestQuantity ||
+                (quantity == bestQuantity && slot < bestSlot)) {
+                bestQuantity = quantity;
+                bestSlot = slot;
+                bestHandle = contents.resourceHandle;
+            }
+        }
+        if (bestSlot == SIZE_MAX) {
+            break;
+        }
+
+        size_t earliest = bestSlot;
+        for (size_t slot = 0; slot < bestSlot; ++slot) {
+            const InventorySlotData earlier = edm.getInventorySlot(inventoryIndex, slot);
+            if (!earlier.isEmpty() && earlier.resourceHandle == bestHandle) {
+                earliest = slot;
+                break;
+            }
+        }
+        if (earliest != bestSlot &&
+            !edm.swapInventorySlots(inventoryIndex, earliest, bestSlot)) {
+            break;
+        }
+        if (!removeUnits(bestHandle, bestQuantity)) {
+            break;
+        }
+    }
+
+    const auto fits = [&edm, inventoryIndex, yieldResource, required]() {
+        return edm.canAddToInventory(inventoryIndex, yieldResource, required);
+    };
+
+    if (fits() && !outChanges.empty()) {
+        resetNeed();
+        return true;
+    }
+    if (fits()) {
+        return true;
+    }
+
+    // Reverse restore. A failed add is logged; only units that stayed removed
+    // are reported, aggregated per handle against the post-rollback quantity.
+    struct StuckRemoval {
+        VoidLight::ResourceHandle handle{};
+        int amount{0};
+    };
+    std::vector<StuckRemoval> stuck;
+    bool rollbackFailed = false;
+    for (auto it = outChanges.rbegin(); it != outChanges.rend(); ++it) {
+        const int amount = it->oldQuantity - it->newQuantity;
+        if (amount <= 0) {
+            continue;
+        }
+        if (edm.addToInventory(inventoryIndex, it->resourceHandle, amount)) {
+            continue;
+        }
+        rollbackFailed = true;
+        AI_WARN(std::format(
+            "consumeForHarvest: failed to restore {} units into inventory {} (edm {})",
+            amount, inventoryIndex, edmIndex));
+        bool merged = false;
+        for (auto& entry : stuck) {
+            if (entry.handle == it->resourceHandle) {
+                entry.amount += amount;
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) {
+            stuck.push_back({it->resourceHandle, amount});
+        }
+    }
+
+    outChanges.clear();
+    if (!rollbackFailed) {
+        return false;
+    }
+
+    for (const auto& entry : stuck) {
+        const int now = edm.getInventoryQuantity(inventoryIndex, entry.handle);
+        outChanges.push_back({entry.handle, now + entry.amount, now});
+    }
+    if (fits() && !outChanges.empty()) {
+        resetNeed();
+        return true;
+    }
+    return false;
 }
 
 void initForage(size_t edmIndex, const VoidLight::ForageBehaviorConfig&,

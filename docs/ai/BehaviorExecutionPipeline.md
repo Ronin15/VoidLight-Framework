@@ -73,12 +73,17 @@ positioning on the next behavior pass.
 Harvest requests follow the same pattern. `commitQueuedHarvests()` sorts by
 (harvestable static index, harvester EDM index), rejects stale harvesters,
 harvesters without an inventory, and harvesters beyond `FORAGE_STALL_REACH`,
-abandons (without depleting) when `EDM::canAddToInventory` says the largest
-yield would not fit, then calls `HarvestCommit::commit` with
-`NPC_HARVEST_RESERVE`. The reserve stays 1; respawn does not change the
-candidate filter or the depletion check. Same-frame duplicates on one node
-are rejected by the depleted check, so the lowest harvester index wins; the
-losing forager retargets.
+and skips a non-positive `max(yieldMin, yieldMax)`. When
+`EDM::canAddToInventory` rejects that quantity, `Behaviors::consumeForHarvest`
+sheds Material on the main thread. Changes left after the shed are emitted as
+`ResourceChangeEvent` (`"consumed"`). When the yield then fits,
+`HarvestCommit::commit` runs with `NPC_HARVEST_RESERVE`. When it does not, the
+forager abandons without depleting (240 s cap). A full rollback emits nothing.
+A failed restore emits `"consumed"` only for units that stayed removed.
+Background simulation does not consume or deplete. The reserve
+stays 1; respawn does not change the candidate filter or the depletion check.
+Same-frame duplicates on one node are rejected by the depleted check, so the
+lowest harvester index wins; the losing forager retargets.
 
 ## Event Emission
 
