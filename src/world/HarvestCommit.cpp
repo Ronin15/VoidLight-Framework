@@ -4,6 +4,7 @@
  */
 
 #include "world/HarvestCommit.hpp"
+#include "world/HarvestRespawn.hpp"
 #include "core/Logger.hpp"
 #include "events/HarvestResourceEvent.hpp"
 #include "events/ScarcityEvent.hpp"
@@ -65,6 +66,7 @@ std::optional<HarvestYield> commit(EntityHandle harvestable,
 
     edm.markHarvestableDepleted(typeLocalIndex);
     wrm.notifyHarvestableStateChanged();
+    HarvestRespawn::trackDepleted(harvestable, staticIndex);
 
     // Tile visual update. The WorldManager handler checks whether the tile
     // actually has an obstacle before modifying it, so tile-based and
@@ -78,7 +80,7 @@ std::optional<HarvestYield> commit(EntityHandle harvestable,
         tileY,
         std::string(yield.resource.toString())));
 
-    if (remaining < SCARCITY_THRESHOLD) {
+    if (remaining < SCARCITY_THRESHOLD && HarvestRespawn::tryEnterScarce(position)) {
         const auto count = static_cast<uint16_t>(
             std::min<size_t>(remaining, std::numeric_limits<uint16_t>::max()));
         eventMgr.dispatchEvent(std::make_shared<ScarcityEvent>(

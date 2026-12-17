@@ -106,11 +106,11 @@ There is no public synchronous path API; `requestPath` (callback form) is privat
 
 ### Configuration
 
-#### `void setAllowDiagonal(bool allow)`
-Enables or disables diagonal movement in pathfinding.
-
-#### `void setMaxIterations(int maxIterations)`
-Sets the maximum A* iterations to prevent runaway searches.
+Diagonal movement (`m_allowDiagonal`, default true) and the iteration cap
+(`m_maxIterations`, 40000) are stamped only inside `rebuildGrid`, onto a grid
+that is not yet published. PathfinderManager has no setters for them.
+`PathfindingGrid::setAllowDiagonal` / `setMaxIterations` remain for that
+unpublished grid, the coarse grid, and direct grid tests.
 
 #### `void setMaxPathsPerFrame(int maxPaths)` / `void setCacheExpirationTime(float seconds)`
 Request throttle and cached-path lifetime.

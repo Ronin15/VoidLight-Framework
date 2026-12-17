@@ -500,6 +500,45 @@ BOOST_AUTO_TEST_CASE(ForageNpcWalksToAndDepletesHarvestable) {
     BOOST_CHECK(sawResourceChange);
 }
 
+BOOST_AUTO_TEST_CASE(ForageRetargetsRestoredNode) {
+    clearGeneratedHarvestables();
+    const Vector2D start(600.0f, 600.0f);
+    const EntityHandle near = createNode(start + Vector2D(96.0f, 0.0f));
+    const EntityHandle reserve = createNode(start + Vector2D(-300.0f, 0.0f));
+    {
+        auto& edm = EntityDataManager::Instance();
+        const size_t index = indexOf(near);
+        edm.getHarvestableData(edm.getStaticHotDataByIndex(index).typeLocalIndex).respawnTime = 0.5f;
+    }
+
+    const EntityHandle villager = createCivilian(start, "Villager");
+    seedNeedBelowThreshold(villager);
+
+    for (int i = 0; i < 200 &&
+        !(isDepleted(near) && behaviorOf(villager) == BehaviorType::Wander);
+        ++i) {
+        step();
+    }
+    BOOST_REQUIRE(isDepleted(near));
+    BOOST_REQUIRE(!isDepleted(reserve));
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Wander);
+
+    WorldResourceManager::Instance().update(0.5f);
+    BOOST_REQUIRE(!isDepleted(near));
+
+    seedNeedBelowThreshold(villager);
+    bool retargeted = false;
+    for (int i = 0; i < 30; ++i) {
+        step();
+        if (behaviorOf(villager) == BehaviorType::Forage &&
+            forageStateOf(villager).targetHandle == near) {
+            retargeted = true;
+            break;
+        }
+    }
+    BOOST_CHECK(retargeted);
+}
+
 BOOST_AUTO_TEST_CASE(ForageReachesObstacleTileHarvestable) {
     auto& edm = EntityDataManager::Instance();
     auto& wrm = WorldResourceManager::Instance();

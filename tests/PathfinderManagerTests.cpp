@@ -189,8 +189,6 @@ BOOST_AUTO_TEST_CASE(TestPathfinderConfiguration) {
     // Test configuration methods
     manager.setMaxPathsPerFrame(3);
     manager.setCacheExpirationTime(10.0f);
-    manager.setAllowDiagonal(false);
-    manager.setMaxIterations(5000);
 
     // These should not crash - actual behavior testing would require more complex setup
 

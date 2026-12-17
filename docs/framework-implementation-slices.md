@@ -115,9 +115,10 @@ Status: Not started
 Implement from these sections, not from chat notes. Implement only the open
 slice's scope. Slices 1–5 are implemented (Slice 1 visual confirm leftover).
 Slice 6 (survival/forage) is implemented and reviewed. Slice 6R (cohesion
-corrections to Slices 2–6) is complete. Slices 6S, 6.1, and 7–12 stay
-scheduled in the order below. Do not pull them forward. Do not rebuild the
-stance table, the need sidecar, the harvestable snapshot, or `HarvestCommit`.
+corrections to Slices 2–6) is complete. Slice 6S is complete. Slice 6.1
+(harvestable respawn) is complete. Slices 7–12 stay scheduled in the order
+below. Do not pull them forward. Do not rebuild the stance table, the need
+sidecar, the harvestable snapshot, or `HarvestCommit`.
 
 Scheduled order (do not skip ahead). Data deps may be narrower than schedule
 order; do not pull a later slice forward unless this file is updated first.
@@ -572,25 +573,25 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Main-thread respawn tick that restores depleted nodes and calls `notifyHarvestableStateChanged()` (owner decided and documented)
-- [ ] Tile obstacle restore via a `WorldManager` coordinator API plus pathfinding grid invalidation
-- [ ] Tile restore symmetric with harvest tile removal (same owners; no restore where no removal happened)
-- [ ] Scarcity recovery (edge-triggered area cache with transition/unload cleanup)
-- [ ] Revisit `NPC_HARVEST_RESERVE`
-- [ ] `setAllowDiagonal` / `setMaxIterations` no longer mutate the published grid in place (copy + publish, or deleted)
-- [ ] Owning docs updated
-- [ ] Tests updated in the same change
+- [x] Main-thread respawn tick that restores depleted nodes and calls `notifyHarvestableStateChanged()` (owner decided and documented)
+- [x] Tile obstacle restore via a `WorldManager` coordinator API plus pathfinding grid invalidation
+- [x] Tile restore symmetric with harvest tile removal (same owners; no restore where no removal happened)
+- [x] Scarcity recovery (edge-triggered area cache with transition/unload cleanup)
+- [x] Revisit `NPC_HARVEST_RESERVE`
+- [x] `setAllowDiagonal` / `setMaxIterations` no longer mutate the published grid in place (copy + publish, or deleted)
+- [x] Owning docs updated
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Nodes return after `respawnTime`
-- [ ] Foragers retarget restored nodes
-- [ ] A deplete → respawn cycle leaves tile, collision, and grid state identical to before depletion
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `world_resource_manager_tests`, `harvest_controller_tests`, `behavior_functionality_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Nodes return after `respawnTime`
+- [x] Foragers retarget restored nodes
+- [x] A deplete → respawn cycle leaves tile, collision, and grid state identical to before depletion
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `world_resource_manager_tests`, `harvest_controller_tests`, `behavior_functionality_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slice 6; scheduled after Slice 6S.
+Status: Complete. Implemented and reviewed; no High or Medium findings. The Low doc drift is folded in this docs pass. Respawn is `HarvestRespawn`, scheduled by `WorldResourceManager::update`. `NPC_HARVEST_RESERVE` stays 1. The pathfinder setters that wrote the published grid are deleted.
 
 ## Slice 7: Autonomous decision layer
 

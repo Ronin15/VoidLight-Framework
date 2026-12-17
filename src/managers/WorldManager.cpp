@@ -17,6 +17,7 @@
 #include "managers/WorldResourceManager.hpp"
 #include "utils/JsonReader.hpp"
 #include "utils/Vector2D.hpp"
+#include "world/HarvestRespawn.hpp"
 #include "world/WorldHarvestInit.hpp"
 #include "world/WorldPopulation.hpp"
 
@@ -99,6 +100,9 @@ void WorldManager::clean() {
 }
 
 void WorldManager::prepareForStateTransition() {
+    // Drop respawn timers with the world. Idempotent; does not bump the WRM version.
+    VoidLight::HarvestRespawn::clear();
+
     if (!m_initialized.load(std::memory_order_acquire) || m_isShutdown) {
         return;
     }
@@ -261,6 +265,7 @@ std::optional<std::string> WorldManager::unloadWorldLocked() {
     }
 
     destroyHarvestablesForWorld(worldId);
+    VoidLight::HarvestRespawn::clear();
     clearPopulatedEntities(worldId);
     WorldResourceManager::Instance().removeWorld(worldId);
 
@@ -361,6 +366,26 @@ bool WorldManager::handleHarvestResource(int entityId, int targetX,
     WORLD_MANAGER_INFO(std::format("Resource harvested at ({}, {}) by entity {}",
         targetX, targetY, entityId));
     return true;
+}
+
+bool WorldManager::restoreHarvestObstacle(int x, int y,
+    VoidLight::ObstacleType obstacle, VoidLight::ResourceHandle resource) {
+    if (!m_initialized.load(std::memory_order_acquire) || !m_currentWorld) {
+        return false;
+    }
+    if (obstacle == VoidLight::ObstacleType::NONE) {
+        return false;
+    }
+
+    std::lock_guard<std::shared_mutex> lock(m_worldMutex);
+    if (!isValidPosition(x, y)) {
+        return false;
+    }
+
+    VoidLight::Tile updatedTile = m_currentWorld->grid[y][x];
+    updatedTile.obstacleType = obstacle;
+    updatedTile.resourceHandle = resource;
+    return applyTileUpdateLocked(x, y, updatedTile);
 }
 
 bool WorldManager::updateTile(int x, int y, const VoidLight::Tile& newTile) {

@@ -3583,6 +3583,12 @@ void EntityDataManager::markHarvestableDepleted(uint32_t typeLocalIndex) {
     harvestable.currentRespawn = harvestable.respawnTime;
 }
 
+void EntityDataManager::markHarvestableRestored(uint32_t typeLocalIndex) {
+    HarvestableData& harvestable = getHarvestableData(typeLocalIndex);
+    harvestable.isDepleted = false;
+    harvestable.currentRespawn = 0.0f;
+}
+
 size_t EntityDataManager::getStaticIndex(EntityHandle handle) const {
     if (handle.kind != EntityKind::StaticObstacle) {
         return SIZE_MAX;

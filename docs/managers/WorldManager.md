@@ -120,6 +120,19 @@ are not in the save.
 - GPU path records tile sprites directly; chunk textures are not used for scene submission.
 - Season changes update cached texture IDs and invalidate relevant chunk work.
 
+## Tile harvest restore
+
+`handleHarvestResource` clears `obstacleType` and `resourceHandle` only when the
+tile had an obstacle, and returns false for EDM-only nodes. `GamePlayState`'s
+transient Harvest handler is the only removal caller.
+
+`restoreHarvestObstacle(x, y, obstacle, resource)` writes a snapshotted obstacle
+back through `applyTileUpdateLocked` (deferred `TileChanged`). It returns false
+when uninitialized, the position is invalid, or `obstacle` is `NONE`.
+`update()` stays empty. `HarvestRespawn::clear()` runs from
+`prepareForStateTransition` and from `unloadWorldLocked` after
+`destroyHarvestablesForWorld`.
+
 ## Event Notes
 
 `WorldManager` still triggers world loaded/unloaded events through `EventManager`. `setupEventHandlers()` still exists as a thin wrapper around `TileRenderer::subscribeToSeasonEvents()` (persistent Time handler). It is not a second public subscribe API; prefer subscribe-from-init / first load.

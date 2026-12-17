@@ -942,6 +942,12 @@ public:
      */
     void markHarvestableDepleted(uint32_t typeLocalIndex);
 
+    /**
+     * @brief Storage write: clear depletion and zero the respawn timer.
+     *        Main-thread only; HarvestRespawn owns the timer and the version bump.
+     */
+    void markHarvestableRestored(uint32_t typeLocalIndex);
+
     [[nodiscard]] AreaEffectData& getAreaEffectData(EntityHandle handle);
     [[nodiscard]] const AreaEffectData& getAreaEffectData(EntityHandle handle) const;
 

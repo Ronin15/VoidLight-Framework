@@ -92,6 +92,7 @@ public:
     // World-space convenience helpers
     Vector2D snapToNearestOpenWorld(const Vector2D& pos, float maxWorldRadius) const;
     bool isWorldBlocked(const Vector2D& pos) const;
+    [[nodiscard]] float getWeightAtWorld(const Vector2D& worldPosition) const;
 
     // Statistics
     struct PathfindingStats {

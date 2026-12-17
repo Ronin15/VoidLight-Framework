@@ -69,5 +69,5 @@ Scarcity
   hit sink for projectile collisions.
 - Use `EventManager::spawnMerchant(...)` for merchant-focused NPC spawning; it dispatches `EventTypeId::MerchantSpawn`.
 - `EventTypeId::StanceChanged` / `StanceChangedEvent` is produced by `AIManager` (Immediate) after a real NPC-faction stance-cell mutation, or with `isTowardPlayer()` when an NPC faction's standing-derived relation toward the player changes. `GamePlayState` logs only the toward-player form.
-- `EventTypeId::Scarcity` / `ScarcityEvent` is produced by `HarvestCommit::commit` (main thread, Deferred) when a player or NPC depletion leaves fewer than 2 available harvestables (any kind) within 512 px. `GamePlayState` logs it when the harvester is the player or the center is within `radius` of the player.
+- `EventTypeId::Scarcity` / `ScarcityEvent` is produced by `HarvestCommit::commit` (main thread, Deferred) once per 512 px cell when a depletion leaves fewer than 2 available harvestables within 512 px, until that cell drops (`docs/events/EventManager.md`). `GamePlayState` logs it when the harvester is the player or the center is within `radius` of the player.
 - Use `drainAllDeferredEvents()` only in tests or controlled synchronization points.

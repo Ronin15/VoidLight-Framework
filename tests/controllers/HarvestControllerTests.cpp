@@ -357,6 +357,17 @@ protected:
         return edm.getHarvestableData(edm.getStaticHotDataByIndex(index).typeLocalIndex).isDepleted;
     }
 
+    static HarvestableData& harvestableOf(EntityHandle node) {
+        auto& edm = EntityDataManager::Instance();
+        const size_t index = edm.getIndex(node);
+        BOOST_REQUIRE(index != SIZE_MAX);
+        return edm.getHarvestableData(edm.getStaticHotDataByIndex(index).typeLocalIndex);
+    }
+
+    static void setRespawnTime(EntityHandle node, float seconds) {
+        harvestableOf(node).respawnTime = seconds;
+    }
+
     int playerQuantity() const {
         return EntityDataManager::Instance().getInventoryQuantity(
             player->getInventoryIndex(), oreHandle);
@@ -435,6 +446,7 @@ BOOST_AUTO_TEST_CASE(CommitRejectsStaleHandleAndDepleted) {
 
 BOOST_AUTO_TEST_CASE(CommitEnforcesReserve) {
     using namespace VoidLight::HarvestCommit;
+    BOOST_REQUIRE_EQUAL(NPC_HARVEST_RESERVE, 1u);
     EntityHandle first = createNode(Vector2D(1000.0f, 1000.0f));
     EntityHandle last = createNode(Vector2D(1200.0f, 1000.0f));
 
@@ -568,6 +580,96 @@ BOOST_AUTO_TEST_CASE(PlayerAndNpcHarvestSameNodeOnlyOnce) {
 
     drainEvents();
     BOOST_CHECK_EQUAL(harvestEvents.size(), 2u);
+}
+
+BOOST_AUTO_TEST_CASE(UpdateZeroAndPausedLeaveRespawnTimer) {
+    using namespace VoidLight::HarvestCommit;
+    struct UnpauseOnExit {
+        ~UnpauseOnExit() { EventManager::Instance().setGlobalPause(false); }
+    } unpause;
+
+    EntityHandle node = createNode(Vector2D(800.0f, 800.0f));
+    setRespawnTime(node, 5.0f);
+    BOOST_REQUIRE(commit(node, player->getHandle(), 0).has_value());
+    const float remaining = harvestableOf(node).currentRespawn;
+    BOOST_CHECK_EQUAL(remaining, 5.0f);
+
+    WorldResourceManager::Instance().update(0.0f);
+    BOOST_CHECK_EQUAL(harvestableOf(node).currentRespawn, remaining);
+    BOOST_CHECK(isDepleted(node));
+
+    EventManager::Instance().setGlobalPause(true);
+    WorldResourceManager::Instance().update(10.0f);
+    BOOST_CHECK_EQUAL(harvestableOf(node).currentRespawn, remaining);
+    BOOST_CHECK(isDepleted(node));
+}
+
+BOOST_AUTO_TEST_CASE(DestroyedNodeRespawnDoesNotBumpVersion) {
+    using namespace VoidLight::HarvestCommit;
+    EntityHandle node = createNode(Vector2D(900.0f, 900.0f));
+    setRespawnTime(node, 10.0f);
+    BOOST_REQUIRE(commit(node, player->getHandle(), 0).has_value());
+    const uint64_t afterCommit = WorldResourceManager::Instance().getHarvestableVersion();
+
+    EntityDataManager::Instance().destroyEntity(node);
+    const uint64_t afterDestroy = WorldResourceManager::Instance().getHarvestableVersion();
+    BOOST_CHECK_GT(afterDestroy, afterCommit);
+
+    WorldResourceManager::Instance().update(10.0f);
+    BOOST_CHECK_EQUAL(WorldResourceManager::Instance().getHarvestableVersion(), afterDestroy);
+}
+
+BOOST_AUTO_TEST_CASE(SameCellScarcityRearmsAfterRespawn) {
+    using namespace VoidLight::HarvestCommit;
+    const Vector2D firstPos(600.0f, 600.0f);
+    const Vector2D secondPos(700.0f, 600.0f);
+    EntityHandle first = createNode(firstPos);
+    EntityHandle second = createNode(secondPos);
+    setRespawnTime(first, 1.0f);
+    setRespawnTime(second, 1.0f);
+
+    BOOST_REQUIRE(commit(first, player->getHandle(), 0).has_value());
+    drainEvents();
+    BOOST_REQUIRE_EQUAL(scarcityEvents.size(), 1u);
+
+    BOOST_REQUIRE(commit(second, player->getHandle(), 0).has_value());
+    drainEvents();
+    BOOST_CHECK_EQUAL(scarcityEvents.size(), 1u);
+
+    WorldResourceManager::Instance().update(1.0f);
+    BOOST_CHECK(!isDepleted(first));
+    BOOST_CHECK(!isDepleted(second));
+    BOOST_CHECK_GE(
+        WorldResourceManager::Instance().countAvailableHarvestablesInRadius(firstPos, SCARCITY_RADIUS),
+        2u);
+
+    scarcityEvents.clear();
+    BOOST_REQUIRE(commit(first, player->getHandle(), 0).has_value());
+    drainEvents();
+    BOOST_REQUIRE_EQUAL(scarcityEvents.size(), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(ScarcityRearmsAfterPrepareForStateTransition) {
+    using namespace VoidLight::HarvestCommit;
+    EntityHandle first = createNode(Vector2D(600.0f, 600.0f));
+    EntityHandle second = createNode(Vector2D(700.0f, 600.0f));
+    BOOST_REQUIRE(commit(first, player->getHandle(), 0).has_value());
+    drainEvents();
+    BOOST_REQUIRE_EQUAL(scarcityEvents.size(), 1u);
+    BOOST_REQUIRE(commit(second, player->getHandle(), 0).has_value());
+    drainEvents();
+    BOOST_CHECK_EQUAL(scarcityEvents.size(), 1u);
+
+    auto& wrm = WorldResourceManager::Instance();
+    wrm.prepareForStateTransition();
+    BOOST_REQUIRE(wrm.createWorld(WORLD_ID));
+    wrm.setActiveWorld(WORLD_ID);
+
+    scarcityEvents.clear();
+    EntityHandle again = createNode(Vector2D(600.0f, 600.0f));
+    BOOST_REQUIRE(commit(again, player->getHandle(), 0).has_value());
+    drainEvents();
+    BOOST_REQUIRE_EQUAL(scarcityEvents.size(), 1u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

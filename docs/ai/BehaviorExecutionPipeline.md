@@ -63,9 +63,10 @@ Harvest requests follow the same pattern. `commitQueuedHarvests()` sorts by
 harvesters without an inventory, and harvesters beyond `FORAGE_STALL_REACH`,
 abandons (without depleting) when `EDM::canAddToInventory` says the largest
 yield would not fit, then calls `HarvestCommit::commit` with
-`NPC_HARVEST_RESERVE`. Same-frame duplicates on one node are rejected by the
-depleted check, so the lowest harvester index wins; the losing forager
-retargets.
+`NPC_HARVEST_RESERVE`. The reserve stays 1; respawn does not change the
+candidate filter or the depletion check. Same-frame duplicates on one node
+are rejected by the depleted check, so the lowest harvester index wins; the
+losing forager retargets.
 
 ## Event Emission
 

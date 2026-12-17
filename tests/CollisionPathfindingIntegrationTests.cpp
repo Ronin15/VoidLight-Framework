@@ -20,7 +20,9 @@
 #include "utils/Vector2D.hpp"
 #include "ai/pathfinding/PathfindingGrid.hpp"
 #include "world/WorldData.hpp"
+#include "events/HarvestResourceEvent.hpp"
 #include "events/WorldEvent.hpp"
+#include "world/HarvestCommit.hpp"
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -832,6 +834,158 @@ BOOST_FIXTURE_TEST_CASE(TestEntityMovementAlongPath, CollisionPathfindingFixture
             std::to_string(finalDistance) + "px)");
 
     // No collision body to clean up (query-only test)
+}
+
+void writeTreeTile(int tileX, int tileY, VoidLight::ResourceHandle resource) {
+    auto& wm = WorldManager::Instance();
+    const auto current = wm.getTileCopyAt(tileX, tileY);
+    BOOST_REQUIRE(current.has_value());
+    if (current->obstacleType == ObstacleType::TREE) {
+        Tile rock = *current;
+        rock.obstacleType = ObstacleType::ROCK;
+        BOOST_REQUIRE(wm.updateTile(tileX, tileY, rock));
+    }
+    const auto base = wm.getTileCopyAt(tileX, tileY);
+    BOOST_REQUIRE(base.has_value());
+    Tile tree = *base;
+    tree.obstacleType = ObstacleType::TREE;
+    tree.resourceHandle = resource;
+    BOOST_REQUIRE(wm.updateTile(tileX, tileY, tree));
+}
+
+BOOST_FIXTURE_TEST_CASE(HarvestRespawnRestoresPublishedWeight, CollisionPathfindingFixture) {
+    auto& cm = CollisionManager::Instance();
+    auto& wm = WorldManager::Instance();
+    createPathNpc(Vector2D(100.0f, 100.0f));
+    BOOST_REQUIRE(!EntityDataManager::Instance().getActiveIndices().empty());
+    drainAndUpdatePathfinder();
+    cm.update(0.016f);
+
+    const Vector2D center = findOpenCellCenter();
+    const int tileX = static_cast<int>(center.getX() / TILE_SIZE);
+    const int tileY = static_cast<int>(center.getY() / TILE_SIZE);
+    const auto before = wm.getTileCopyAt(tileX, tileY);
+    BOOST_REQUIRE(before.has_value());
+    BOOST_REQUIRE(!before->isWater);
+    BOOST_REQUIRE_EQUAL(before->buildingId, 0U);
+
+    const auto resource = ResourceTemplateManager::Instance().getHandleById("iron_ore");
+    BOOST_REQUIRE(resource.isValid());
+    writeTreeTile(tileX, tileY, resource);
+    drainAndUpdatePathfinder();
+    cm.update(0.016f);
+
+    const uint64_t rebuildsBefore = cm.getPerfStats().staticHashRebuilds;
+    BOOST_REQUIRE_GT(rebuildsBefore, 0U);
+    const float weightBefore = PathfinderManager::Instance().getPublishedCellWeight(center);
+    const size_t bodyCount = cm.getBodyCount();
+    const auto planted = wm.getTileCopyAt(tileX, tileY);
+    BOOST_REQUIRE(planted.has_value());
+    BOOST_REQUIRE(planted->obstacleType == ObstacleType::TREE);
+    BOOST_REQUIRE(planted->resourceHandle == resource);
+
+    int obstacleEvents = 0;
+    auto obstacleToken = EventManager::Instance().registerHandlerWithToken(
+        EventTypeId::CollisionObstacleChanged,
+        [&obstacleEvents](const EventData&) { ++obstacleEvents; });
+    auto harvestToken = EventManager::Instance().registerHandlerWithToken(
+        EventTypeId::Harvest, [](const EventData& data) {
+            if (!data.isActive() || !data.event) {
+                return;
+            }
+            auto harvestEvent = std::dynamic_pointer_cast<HarvestResourceEvent>(data.event);
+            if (!harvestEvent) {
+                return;
+            }
+            WorldManager::Instance().handleHarvestResource(
+                harvestEvent->getEntityId(), harvestEvent->getTargetX(),
+                harvestEvent->getTargetY());
+        });
+
+    const Vector2D nodePos((static_cast<float>(tileX) + 0.5f) * TILE_SIZE,
+        (static_cast<float>(tileY) + 0.5f) * TILE_SIZE);
+    const EntityHandle node = EntityDataManager::Instance().createHarvestable(
+        nodePos, resource, 1, 1, 1.0f);
+    BOOST_REQUIRE(node.isValid());
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(node, EntityHandle{}, 0).has_value());
+
+    EventManager::Instance().update();
+    drainAndUpdatePathfinder();
+    cm.update(0.016f);
+
+    const auto cleared = wm.getTileCopyAt(tileX, tileY);
+    BOOST_REQUIRE(cleared.has_value());
+    BOOST_CHECK(cleared->obstacleType == ObstacleType::NONE);
+    BOOST_CHECK(!cleared->resourceHandle.isValid());
+    const float weightCleared = PathfinderManager::Instance().getPublishedCellWeight(center);
+    BOOST_CHECK_LT(weightCleared, weightBefore);
+    BOOST_CHECK(isCellOpen(center));
+    BOOST_CHECK_EQUAL(cm.getBodyCount(), bodyCount);
+    BOOST_CHECK_EQUAL(obstacleEvents, 0);
+    BOOST_CHECK_EQUAL(cm.getPerfStats().staticHashRebuilds, rebuildsBefore);
+
+    WorldResourceManager::Instance().update(1.0f);
+    drainAndUpdatePathfinder();
+    cm.update(0.016f);
+
+    const auto restored = wm.getTileCopyAt(tileX, tileY);
+    BOOST_REQUIRE(restored.has_value());
+    BOOST_CHECK(restored->obstacleType == ObstacleType::TREE);
+    BOOST_CHECK(restored->resourceHandle == resource);
+    const float weightRestored = PathfinderManager::Instance().getPublishedCellWeight(center);
+    BOOST_CHECK_SMALL(weightRestored - weightBefore, 0.001f);
+    BOOST_CHECK_EQUAL(cm.getBodyCount(), bodyCount);
+    BOOST_CHECK_EQUAL(obstacleEvents, 0);
+    BOOST_CHECK(isCellOpen(center));
+    BOOST_CHECK_EQUAL(cm.getPerfStats().staticHashRebuilds, rebuildsBefore);
+
+    EventManager::Instance().removeHandler(harvestToken);
+    EventManager::Instance().removeHandler(obstacleToken);
+}
+
+BOOST_FIXTURE_TEST_CASE(HarvestRespawnWithoutRemovalKeepsTile, CollisionPathfindingFixture) {
+    auto& cm = CollisionManager::Instance();
+    auto& wm = WorldManager::Instance();
+
+    const Vector2D center = findOpenCellCenter();
+    const int tileX = static_cast<int>(center.getX() / TILE_SIZE);
+    const int tileY = static_cast<int>(center.getY() / TILE_SIZE);
+    const auto before = wm.getTileCopyAt(tileX, tileY);
+    BOOST_REQUIRE(before.has_value());
+    BOOST_REQUIRE(!before->isWater);
+    BOOST_REQUIRE_EQUAL(before->buildingId, 0U);
+
+    const auto resource = ResourceTemplateManager::Instance().getHandleById("iron_ore");
+    BOOST_REQUIRE(resource.isValid());
+    writeTreeTile(tileX, tileY, resource);
+    drainAndUpdatePathfinder();
+
+    const size_t bodyCount = cm.getBodyCount();
+    int tileChanges = 0;
+    auto tileToken = EventManager::Instance().registerHandlerWithToken(
+        EventTypeId::World, [&tileChanges](const EventData& data) {
+            if (std::dynamic_pointer_cast<TileChangedEvent>(data.event)) {
+                ++tileChanges;
+            }
+        });
+
+    const Vector2D nodePos((static_cast<float>(tileX) + 0.5f) * TILE_SIZE,
+        (static_cast<float>(tileY) + 0.5f) * TILE_SIZE);
+    const EntityHandle node = EntityDataManager::Instance().createHarvestable(
+        nodePos, resource, 1, 1, 1.0f);
+    BOOST_REQUIRE(node.isValid());
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(node, EntityHandle{}, 0).has_value());
+    WorldResourceManager::Instance().update(1.0f);
+    drainAndUpdatePathfinder();
+
+    const auto tile = wm.getTileCopyAt(tileX, tileY);
+    BOOST_REQUIRE(tile.has_value());
+    BOOST_CHECK(tile->obstacleType == ObstacleType::TREE);
+    BOOST_CHECK(tile->resourceHandle == resource);
+    BOOST_CHECK_EQUAL(tileChanges, 0);
+    BOOST_CHECK_EQUAL(cm.getBodyCount(), bodyCount);
+
+    EventManager::Instance().removeHandler(tileToken);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

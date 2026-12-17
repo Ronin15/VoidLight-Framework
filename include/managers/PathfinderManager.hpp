@@ -216,19 +216,13 @@ public:
      */
     void setCacheExpirationTime(float seconds);
 
-    /**
-     * @brief Enable/disable diagonal movement in pathfinding
-     * @param allow true to allow diagonal movement
-     */
-    void setAllowDiagonal(bool allow);
-
-    /**
-     * @brief Set maximum iterations for pathfinding algorithm
-     * @param maxIterations Maximum A* iterations (default: 20000)
-     */
-    void setMaxIterations(int maxIterations);
-
     // ===== Utility Functions =====
+
+    /**
+     * @brief Weight of the published grid cell containing worldPosition.
+     * @return 1 when no grid is published.
+     */
+    [[nodiscard]] float getPublishedCellWeight(const Vector2D& worldPosition) const;
 
     /**
      * @brief Clamp position to world bounds with safety margin

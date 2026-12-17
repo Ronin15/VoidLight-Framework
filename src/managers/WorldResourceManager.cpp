@@ -6,6 +6,7 @@
 #include "managers/WorldResourceManager.hpp"
 #include "core/Logger.hpp"
 #include "managers/EntityDataManager.hpp"
+#include "world/HarvestRespawn.hpp"
 #include <algorithm>
 #include <format>
 #include <limits>
@@ -60,10 +61,19 @@ bool WorldResourceManager::init() {
     return true;
 }
 
+void WorldResourceManager::update(float deltaTime) {
+    if (!m_initialized.load(std::memory_order_acquire)) {
+        return;
+    }
+    VoidLight::HarvestRespawn::tick(deltaTime);
+}
+
 void WorldResourceManager::clean() {
     if (!m_initialized.load(std::memory_order_acquire)) {
         return;
     }
+
+    VoidLight::HarvestRespawn::clear();
 
     std::unique_lock lock(m_registryMutex);
 
@@ -87,6 +97,8 @@ void WorldResourceManager::clean() {
 }
 
 void WorldResourceManager::prepareForStateTransition() {
+    VoidLight::HarvestRespawn::clear();
+
     // Clear fast-path counters to stop queries immediately
     m_activeWorldItemCount.store(0, std::memory_order_release);
     m_activeWorldHarvestableCount.store(0, std::memory_order_release);

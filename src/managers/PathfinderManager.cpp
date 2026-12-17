@@ -799,20 +799,12 @@ void PathfinderManager::rebuildGrid() {
     PATHFIND_DEBUG("Parallel grid rebuild submitted");
 }
 
-void PathfinderManager::setAllowDiagonal(bool allow) {
-    m_allowDiagonal = allow;
-    auto grid = getGridSnapshot();
-    if (grid) {
-        grid->setAllowDiagonal(allow);
+float PathfinderManager::getPublishedCellWeight(const Vector2D& worldPosition) const {
+    const auto grid = getGridSnapshot();
+    if (!grid) {
+        return 1.0f;
     }
-}
-
-void PathfinderManager::setMaxIterations(int maxIterations) {
-    m_maxIterations = std::max(100, maxIterations);
-    auto grid = getGridSnapshot();
-    if (grid) {
-        grid->setMaxIterations(m_maxIterations);
-    }
+    return grid->getWeightAtWorld(worldPosition);
 }
 
 void PathfinderManager::setMaxPathsPerFrame(int maxPaths) {

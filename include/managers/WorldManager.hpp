@@ -257,6 +257,13 @@ public:
         float viewWidth, float viewHeight, float zoom);
 
     bool handleHarvestResource(int entityId, int targetX, int targetY);
+
+    /**
+     * @brief Write a snapshotted harvest obstacle back onto a tile.
+     * @return false when uninitialized, the position is invalid, or obstacle is NONE
+     */
+    bool restoreHarvestObstacle(int x, int y, VoidLight::ObstacleType obstacle,
+        VoidLight::ResourceHandle resource);
     bool modifyTile(int x, int y, const std::function<void(VoidLight::Tile&)>& mutator);
     bool updateTile(int x, int y, const VoidLight::Tile& newTile);
 

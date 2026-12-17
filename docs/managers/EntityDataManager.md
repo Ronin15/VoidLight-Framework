@@ -263,11 +263,16 @@ CharacterData& getCharacterDataByIndex(size_t index);
 // Storage write: isDepleted = true, currentRespawn = respawnTime.
 // Main thread only; HarvestCommit owns validation, WRM version bump, and events.
 void markHarvestableDepleted(uint32_t typeLocalIndex);
+
+// Storage write: isDepleted = false, currentRespawn = 0.
+// Main thread only; HarvestRespawn owns the timer, tile restore, and version bump.
+void markHarvestableRestored(uint32_t typeLocalIndex);
 ```
 
 Harvestable depletion goes through `HarvestCommit::commit` (world layer) for
 both the player and AI foragers; do not write `isDepleted` from controllers or
-behaviors. Respawn ticking is not implemented yet (Slice 6.1).
+behaviors. `HarvestRespawn` owns the respawn timer and calls
+`markHarvestableRestored` when it elapses. That call is a storage write only.
 
 ### Path Data Access
 

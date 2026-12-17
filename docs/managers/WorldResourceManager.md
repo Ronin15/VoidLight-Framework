@@ -34,6 +34,7 @@ nodes for it.
 init();
 clean();
 prepareForStateTransition();
+update(deltaTime); // HarvestRespawn::tick; no-op when not initialized
 ```
 
 `prepareForStateTransition()` clears registries, spatial indices, reverse lookups, and the active world (stale EDM indices from the previous state), then re-creates the `"default"` world entries. AI-heavy states call it after `WorldManager::unloadWorld()` (see State Transition Notes).
@@ -111,7 +112,9 @@ notifyHarvestableStateChanged();  // bump only; WRM stores no availability state
 `unregisterHarvestable`, `setActiveWorld`, `clearSpatialDataForWorld`,
 `removeWorld`, `prepareForStateTransition`, `clean`, and
 `notifyHarvestableStateChanged` (called by `HarvestCommit` after the EDM
-depletion write). `AIManager` reads it before copying indices and rebuilds its
+depletion write, and by `HarvestRespawn` after a restore). `update` forwards
+to `HarvestRespawn::tick` and stores no timer, depleted index, or scarce cell.
+`AIManager` reads the version before copying indices and rebuilds its
 worker harvestable snapshot only when it changes.
 
 ### Query-only Resource Totals
