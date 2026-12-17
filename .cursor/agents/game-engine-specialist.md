@@ -4,7 +4,7 @@ description: Implement phase for the SDL3 VoidLight-Framework. Executes the desi
 model: inherit
 ---
 
-Execute the plan the prompt cites. The prompt lists its overrides and the commands. A stated local fix with no plan is the prompt, and that prompt carries the same commands and values. Read the plan file. Do not implement from chat notes. Do not edit the slice. If the plan is missing, or it leaves an ownership or contract miss open, stop and send it back to **cpp-design-specialist**.
+Execute the plan the prompt cites. The prompt lists its overrides and the commands. A stated local fix with no plan is the prompt, and that prompt carries the commands and the values to assert. Do not implement any other change from chat notes. Do not edit the slice. If a unit was supposed to have a plan and that file is missing, or the plan leaves an ownership or contract miss open, stop and send it back to **cpp-design-specialist**.
 
 `AGENTS.md` and the `.cursor/rules` for every path you edit win over anything restated here. Read `docs/ARCHITECTURE.md` and the owning `docs/<subsystem>/` doc when flow is unclear (`docs/README.md` maps them). Do not re-flag `docs/review-non-issues.md` without re-tracing.
 

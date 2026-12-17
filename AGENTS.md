@@ -4,6 +4,10 @@ Match existing subsystem patterns and fix root causes. If the user names a file,
 
 Instruction order: user → this file → the `.cursor/rules/*.mdc` for paths you touch → the subsystem's code → general style. Glob rules auto-attach; if one is missing before an edit, read it. Do not copy a rule into another file.
 
+## Decision criteria
+
+When a rule and the live code disagree, or two valid shapes compete, decide in this order: correctness, best practice, efficiency, speed. Correctness is the behavior the contract requires. Best practice is the existing owner and pattern. Efficiency is work, allocation, and cache behavior. Speed is the resulting hot path. Do not keep a shape because it is what the code does today, or because the edit is smaller. Make the call and report it. The owner decides scope added or dropped, gameplay behavior, and rule edits.
+
 | Paths | Rule |
 | --- | --- |
 | `include/ai/`, `src/ai/`, `*Behavior*`, `*AIManager*` | `.cursor/rules/ai.mdc` |
@@ -88,7 +92,7 @@ The main thread owns SDL events and rendering. Workers process batches through `
 
 EDM stores facts. Emotion math, thresholds, and decision policy stay in behavior code. `recordCombatEvent()` records stats and memory only. `createNPCWithRaceClass`, `createMonster`, and `createAnimal` still auto-register JSON `suggestedBehavior`; do not add more policy there (`.cursor/rules/managers.mdc`).
 
-`AIManager::update()` commits the command bus and caches world/player data on the main thread, then runs behavior and emotional decay in the batch. Cross-frame paths and timers live in EDM. Controllers never write AI behavior state. Main thread: `Behaviors::queueBehaviorMessage()`. Workers: `Behaviors::deferBehaviorMessage()`; `AIManager` collects that buffer after the batch. `switchBehavior()` enqueues. Set new behavior state after `commitQueuedBehaviorTransitions()`, which clears behavior data before `init()`.
+`AIManager::update()` commits the command bus and caches world/player data on the main thread, then runs behavior and emotional decay in the batch. Cross-frame paths and timers live in EDM. Controllers never write AI behavior state. They read canonical state and emit existing events. They are not a second store for inventory, equipment, resources, combat, or world facts. Main thread: `Behaviors::queueBehaviorMessage()`. Workers: `Behaviors::deferBehaviorMessage()`; `AIManager` collects that buffer after the batch. `switchBehavior()` enqueues. Set new behavior state after `commitQueuedBehaviorTransitions()`, which clears behavior data before `init()`.
 
 EDM render data is atlas and frame metadata. Resolve manager-owned GPU textures at submission. Call `.get()` only at the GPU API boundary.
 

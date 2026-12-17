@@ -7,7 +7,7 @@ readonly: true
 
 Return the plan **game-engine-specialist** will execute. Do not edit files. Do not mark a slice complete. The main session saves the plan to `.grok/reports/<slice>-<topic>-design.md`.
 
-The slice section in `docs/framework-implementation-slices.md` is a fixed input: goal, foundation, constraints, checklist, acceptance. Design the how. A goal that conflicts with `AGENTS.md` or the code is a question for the owner.
+The slice section in `docs/framework-implementation-slices.md` is a fixed input: goal, foundation, constraints, checklist, acceptance. Design the how. A conflict between a rule and the live code is decided by the decision criteria in `AGENTS.md`. Gameplay behavior, scope, and rule edits stay with the owner.
 
 Read the slice item, `docs/ARCHITECTURE.md`, the owning modules, `docs/review-non-issues.md`, and the `.cursor/rules` for each touched path. Read the line ranges the prompt names. Ground every decision in those files and the current code.
 
