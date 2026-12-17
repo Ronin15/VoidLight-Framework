@@ -220,8 +220,9 @@ BOOST_FIXTURE_TEST_CASE(TestImmediateWeatherStop,
     BOOST_CHECK_LE(finalCount, initialCount * 5); // Ensure no runaway growth
 }
 
-// The heavy rain variant emits faster than light rain. Intensity does not
-// scale emission; the variant does.
+// The heavy rain variant emits faster than light rain. Both samples use
+// intensity 1.0, so each keeps its authored emissionRate. Intensity scales
+// emission; this case holds it at 1.0 so the variant is the difference.
 BOOST_FIXTURE_TEST_CASE(TestHeavyRainVariantEmitsMoreThanRain,
     ParticleManagerWeatherFixture) {
     manager->triggerWeatherEffect(ParticleEffectType::Rain, 1.0f);
@@ -326,6 +327,64 @@ BOOST_FIXTURE_TEST_CASE(WeatherNameIgnoresIntensityForVariant,
     BOOST_REQUIRE(manager->getActiveWeatherEffect().has_value());
     manager->triggerWeatherEffect("AcidRain", 0.5f, 0.0f);
     BOOST_CHECK(!manager->getActiveWeatherEffect().has_value());
+}
+
+// Intensity scales emission for one variant. HeavyRain minLife is 3.5s, so
+// 10 updates of 0.016s do not expire particles.
+BOOST_FIXTURE_TEST_CASE(WeatherIntensityScalesSameVariant,
+    ParticleManagerWeatherFixture) {
+    auto sample = [&](const auto& trigger) {
+        manager->stopWeatherEffects(0.0f);
+        BOOST_REQUIRE_EQUAL(manager->getActiveParticleCount(), 0);
+        trigger();
+        for (int i = 0; i < 10; ++i) {
+            manager->update(0.016f);
+        }
+        return manager->getActiveParticleCount();
+    };
+
+    const size_t full = sample([&] {
+        manager->triggerWeatherEffect(ParticleEffectType::HeavyRain, 1.0f);
+    });
+    const auto fullVariant = manager->getActiveWeatherEffect();
+    BOOST_REQUIRE(fullVariant.has_value());
+    BOOST_CHECK(*fullVariant == ParticleEffectType::HeavyRain);
+
+    const size_t half = sample([&] {
+        manager->triggerWeatherEffect(ParticleEffectType::HeavyRain, 0.5f);
+    });
+    const auto halfVariant = manager->getActiveWeatherEffect();
+    BOOST_REQUIRE(halfVariant.has_value());
+    BOOST_CHECK(*halfVariant == ParticleEffectType::HeavyRain);
+
+    BOOST_CHECK_GT(full, 0);
+    BOOST_CHECK_GT(half, 0);
+    BOOST_CHECK_GT(full, half + half / 2);
+
+    const size_t none = sample([&] {
+        manager->triggerWeatherEffect(ParticleEffectType::HeavyRain, 0.0f);
+    });
+    const auto noneVariant = manager->getActiveWeatherEffect();
+    BOOST_REQUIRE(noneVariant.has_value());
+    BOOST_CHECK(*noneVariant == ParticleEffectType::HeavyRain);
+    BOOST_CHECK_EQUAL(none, 0);
+
+    const size_t rainy = sample([&] {
+        manager->triggerWeatherEffect("Rainy", 0.7f);
+    });
+    const auto rainyVariant = manager->getActiveWeatherEffect();
+    BOOST_REQUIRE(rainyVariant.has_value());
+    BOOST_CHECK(*rainyVariant == ParticleEffectType::HeavyRain);
+
+    const size_t stormy = sample([&] {
+        manager->triggerWeatherEffect("Stormy", 1.0f);
+    });
+    const auto stormyVariant = manager->getActiveWeatherEffect();
+    BOOST_REQUIRE(stormyVariant.has_value());
+    BOOST_CHECK(*stormyVariant == ParticleEffectType::HeavyRain);
+
+    BOOST_CHECK_GT(stormy, rainy);
+    BOOST_CHECK_GT(rainy, 0);
 }
 
 // Test different weather types

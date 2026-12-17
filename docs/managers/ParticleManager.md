@@ -6,7 +6,7 @@
 
 ## Overview
 
-The ParticleManager is a high-performance, production-ready particle system designed for real-time game development. It provides efficient visual effects including weather systems, fire, smoke, sparks, and custom particle effects. The system is optimized for handling thousands of particles while maintaining 60+ FPS through advanced memory management, threading, and rendering optimizations.
+The ParticleManager is a high-performance, production-ready particle system designed for real-time game development. It provides efficient visual effects including weather systems, fire, smoke, sparks, and custom particle effects. It stores particles in a structure of arrays, emits on the main thread, and runs physics through WorkerBudget.
 
 ## Architecture Overview
 
@@ -15,9 +15,9 @@ The ParticleManager is a high-performance, production-ready particle system desi
 The ParticleManager follows a **SIMD-Optimized Structure of Arrays (SoA)** approach combined with **WorkerBudget threading** and **intelligent memory management** for maximum performance:
 
 - **SIMD-Friendly SoA Storage**: Separate arrays for X/Y components enable vectorization optimizations
-- **Lock-Free Updates**: Worker threads use lock-free batch processing with shared_mutex synchronization
+- **Worker updates**: Physics batches run through WorkerBudget. Effect instances take `m_effectsMutex` on the main thread before those batches. `swapBuffers` advances an epoch and does not flip `activeBuffer` (it stays 0). The active count is an atomic
 - **WorkerBudget Integration**: Intelligent threading allocation with queue pressure management
-- **EventManager Integration**: Seamless weather effects triggered by game events
+- **EventManager Integration**: A state's `EventTypeId::Weather` handler forwards to `handleWeatherEvent`
 - **Vector Optimization**: Cache-friendly sequential memory access patterns
 
 ### System Architecture
@@ -51,17 +51,17 @@ ParticleManager (Singleton)
 │   │   └── Grouped Effects
 │   └── Emission Control
 │       ├── Duration Management
-│       └── Transition System
+│       └── Intensity-scaled emission
 ├── Threading & Performance
 │   ├── WorkerBudget Integration
 │   ├── Batch Processing
 │   ├── Performance Monitoring
 │   └── Queue Pressure Management
 └── Rendering Pipeline
-    ├── Background Particles (Rain, Snow, Fire)
+    ├── Background Particles (Rain, Snow, Wind)
+    ├── World Particles (Fire, Smoke, Sparks)
     ├── Foreground Particles (Fog, Clouds)
-    ├── Frustum Culling
-    └── Alpha Blending
+    └── Alpha and additive pipelines
 ```
 
 ## Key Features
@@ -70,22 +70,20 @@ ParticleManager (Singleton)
 - **SIMD-Optimized SoA Architecture**: Structure of Arrays with separate X/Y component storage enables automatic vectorization
 - **Cache-Friendly Memory Layout**: Sequential access patterns optimized for modern CPU cache hierarchies
 - **Vector Processing**: Position, velocity, and acceleration updates leverage SIMD instructions (SSE/AVX)
-- **Lock-Free Worker Threads**: Shared_mutex with try-lock mechanisms prevent deadlocks
+- **Effect mutex, particle atomics**: `updateEffectInstances` locks `m_effectsMutex` on the main thread. Worker batches do not read `EffectInstance::intensity`
 - **WorkerBudget Threading**: Queue pressure management with graceful degradation
 - **Automatic Memory Management**: Inactive slots are recycled through a free-index pool (no compaction pass)
 - **Performance Statistics**: Instantaneous rate calculation prevents metric overflow issues
 
 ### 🌦️ Weather System Integration
-- **EventManager Integration**: Automatic weather effects triggered by game events
 - **Realistic Weather**: Rain, snow, fog, and cloud effects with proper physics
-- **Smooth Transitions**: Configurable fade-in/fade-out between weather states
+- **Weather stop fade**: `stopWeatherEffects` fades weather particles when its time is positive and clears them at 0. Replacing one weather variant with another removes the emitter and leaves existing particles until they expire. `transitionTime` does not ramp emission
 - **Screen Coverage**: Full-screen weather effects with realistic particle distribution
 
 ### ✨ Visual Effects
 - **Fire & Smoke**: Realistic fire with rising smoke and wind effects
-- **Sparks**: Explosive spark effects with collision and gravity
-- **Magic Effects**: Customizable magical particle systems
-- **Blend Modes**: Alpha, Additive, Multiply, and Screen blending
+- **Sparks**: Explosive spark effects with gravity
+- **Blend Modes**: Alpha and additive pipelines. `ParticleBlendMode::Additive` sets `FLAG_ADDITIVE`. Multiply and Screen are enum values and draw on the alpha pipeline
 
 ### 🔧 Advanced Management
 - **Independent Effects**: Effects that persist beyond weather changes
@@ -93,9 +91,7 @@ ParticleManager (Singleton)
 - **Generation System**: Batch clearing of particle generations
 
 ### 📊 Performance Monitoring
-- **Real-Time Statistics**: Update/render times, throughput, particle counts
-- **Performance Profiling**: Detailed timing analysis and bottleneck identification
-- **Memory Tracking**: Active particle counts and memory usage monitoring
+- **Update sample**: `particlesPerSecond` is that sample's active count over update time. `recordPerformance` runs inside `VOIDLIGHT_STATS_ONLY`, every 2400 update frames. Render time is not sampled. `getActiveParticleCount()` is the live count.
 
 ## SIMD Optimization Details
 
@@ -106,23 +102,24 @@ The ParticleManager has been extensively optimized for SIMD (Single Instruction,
 #### SIMD-Friendly Component Storage
 ```cpp
 struct ParticleSoA {
-    // Separate arrays for SIMD processing (4-8 particles per instruction)
-    std::vector<float> posX, posY;        // Position components
-    std::vector<float> velX, velY;        // Velocity components
-    std::vector<float> accX, accY;        // Acceleration components
+    // 16-byte AlignedAllocator in the header. Lanes:
+    std::vector<float> posX, posY;
+    std::vector<float> prevPosX, prevPosY;
+    std::vector<float> velX, velY;
+    std::vector<float> accX, accY;
     std::vector<float> lives, maxLives, sizes;
     std::vector<float> rotations, angularVelocities;
     std::vector<uint32_t> colors;
     std::vector<uint8_t> flags, generationIds;
-    std::vector<EffectType> effectTypes;
-    std::vector<uint8_t> priorities;
+    std::vector<ParticleEffectType> effectTypes;
+    std::vector<UnifiedParticle::RenderLayer> layers;
 };
 ```
 
 #### Performance Benefits
 - **Vectorization**: Modern compilers can automatically vectorize loops operating on separate component arrays
 - **Cache Efficiency**: Sequential memory access patterns optimize cache utilization
-- **SIMD Instructions**: Position updates can process 4-8 particles simultaneously with SSE/AVX instructions
+- **SIMD Instructions**: Position updates process 4 particles per `Float4` step, then a scalar tail
 - **Memory Bandwidth**: Better utilization of memory bandwidth with predictable access patterns
 
 ### Cross-Platform SIMD Implementation
@@ -145,12 +142,12 @@ const Float4 deltaTimeVec = broadcast(deltaTime);
 const Float4 atmosphericDragVec = broadcast(0.98f);
 
 // Load 4 particles' data (aligned loads)
-Float4 posXv = load4(&particles.posX[i]);
-Float4 posYv = load4(&particles.posY[i]);
-Float4 velXv = load4(&particles.velX[i]);
-Float4 velYv = load4(&particles.velY[i]);
-const Float4 accXv = load4(&particles.accX[i]);
-const Float4 accYv = load4(&particles.accY[i]);
+Float4 posXv = load4_aligned(&particles.posX[i]);
+Float4 posYv = load4_aligned(&particles.posY[i]);
+Float4 velXv = load4_aligned(&particles.velX[i]);
+Float4 velYv = load4_aligned(&particles.velY[i]);
+const Float4 accXv = load4_aligned(&particles.accX[i]);
+const Float4 accYv = load4_aligned(&particles.accY[i]);
 
 // Physics update: vel = (vel + acc * dt) * drag
 velXv = mul(madd(accXv, deltaTimeVec, velXv), atmosphericDragVec);
@@ -161,10 +158,10 @@ posXv = madd(velXv, deltaTimeVec, posXv);
 posYv = madd(velYv, deltaTimeVec, posYv);
 
 // Store results back to memory
-store4(&particles.velX[i], velXv);
-store4(&particles.velY[i], velYv);
-store4(&particles.posX[i], posXv);
-store4(&particles.posY[i], posYv);
+store4_aligned(&particles.velX[i], velXv);
+store4_aligned(&particles.velY[i], velYv);
+store4_aligned(&particles.posX[i], posXv);
+store4_aligned(&particles.posY[i], posYv);
 ```
 
 **Active Flag Filtering with SIMD:**
@@ -172,19 +169,19 @@ store4(&particles.posY[i], posYv);
 using namespace VoidLight::SIMD;  // Use SIMDMath abstraction layer
 
 // Check 4 particles' active flags using SIMD byte operations
-const Byte16 flagsv = load_byte16(&particles.flags[i]);
+const Byte16 flagsv = load_byte16(&particles.flags[i], particleCount - i);
 const Byte16 activeMask = broadcast_byte(static_cast<uint8_t>(UnifiedParticle::FLAG_ACTIVE));
 const Byte16 activev = bitwise_and_byte(flagsv, activeMask);
 const Byte16 gt0 = cmpgt_byte(activev, setzero_byte());
-const int maskBits = movemask_byte(gt0);
-bool anyActive = (maskBits & 0xF) != 0;
+const int maskBits = movemask_byte(gt0) & 0xF;
+bool anyActive = maskBits != 0;
 
 // Skip SIMD processing if no particles are active
 if (!anyActive) continue;
 ```
 
 #### Performance Improvements
-- **2-4x Throughput**: SIMD processing handles 4 particles per instruction vs 1 in scalar code
+- **4-wide physics**: The SIMD loop steps 4 particles, then a scalar tail. A measured speedup is not stated here
 - **Reduced Memory Pressure**: Better cache utilization reduces memory bandwidth requirements
 - **Platform-Optimized**: Automatic selection of SSE2 (x86-64) or NEON (ARM64) path
 - **Aligned Memory**: 16-byte aligned allocations enable faster loads/stores
@@ -229,10 +226,11 @@ struct UnifiedParticle {
     float rotation;              // Current rotation
     float angularVelocity;       // Angular velocity
     uint32_t color;              // RGBA color packed
-    uint16_t textureIndex;       // Texture index
-    uint8_t flags;               // Active, visible, weather, fade flags
+    uint8_t flags;               // Active, visible, weather, fade, additive
     uint8_t generationId;        // Generation for batch clearing
-    
+    ParticleEffectType effectType;
+    enum class RenderLayer : uint8_t { Background, World, Foreground } layer;
+
     // Flag bit definitions
     static constexpr uint8_t FLAG_ACTIVE = 1 << 0;
     static constexpr uint8_t FLAG_VISIBLE = 1 << 1;
@@ -240,6 +238,8 @@ struct UnifiedParticle {
     static constexpr uint8_t FLAG_COLLISION = 1 << 3;
     static constexpr uint8_t FLAG_WEATHER = 1 << 4;
     static constexpr uint8_t FLAG_FADE_OUT = 1 << 5;
+    static constexpr uint8_t FLAG_RECENTLY_DEACTIVATED = 1 << 6;
+    static constexpr uint8_t FLAG_ADDITIVE = 1 << 7;
 };
 ```
 
@@ -249,9 +249,9 @@ struct ParticleEffectDefinition {
     std::string name;
     ParticleEffectType type;
     ParticleEmitterConfig emitterConfig;
-    std::vector<std::string> textureIDs;
-    float intensityMultiplier;
-    bool autoTriggerOnWeather;
+    bool autoTriggerOnWeather{false};
+    UnifiedParticle::RenderLayer layer{
+        UnifiedParticle::RenderLayer::World};
 };
 ```
 
@@ -262,13 +262,13 @@ struct ParticleEffectDefinition {
 | Effect Type | Description | Performance | Visual Characteristics |
 |-------------|-------------|-------------|----------------------|
 | **Rain** | Realistic rainfall with wind | 300 particles/sec | Blue droplets, downward motion with drift |
-| **Heavy Rain** | Intense rainfall | 500 particles/sec | Denser, faster droplets |
+| **Heavy Rain** | Intense rainfall | 500 particles/sec | Denser, larger drops, lower launch speed |
 | **Snow** | Gentle snowfall | 180 particles/sec | White flakes, slow descent with wind |
 | **Heavy Snow** | Blizzard conditions | 350 particles/sec | Dense, varied snowflake sizes |
-| **Fog** | Atmospheric fog effect | 38 particles/sec | Large, semi-transparent gray particles |
+| **Fog** | Atmospheric fog effect | 38 particles/sec | Large opaque white particles (default color), slow drift |
 | **Cloudy** | Moving cloud wisps | 1.2 particles/sec | Large, light particles with horizontal motion |
 | **Windy** | Wind streaks | 80 particles/sec | Thin horizontal streaks (API/test only; no weather maps to it) |
-| **WindyDust** | Dust clouds | 150 particles/sec | Brown dust blown horizontally |
+| **WindyDust** | Dust clouds | 150 particles/sec | Grey dust blown horizontally |
 | **WindyStorm** | Storm debris | 100 particles/sec | Leaves and debris in strong wind |
 
 ### Weather Variant Selection
@@ -288,13 +288,19 @@ intensity never selects it.
 | Custom named `Rain` / `HeavyRain` / `Snow` / `HeavySnow` / `Fog` / `WindyDust` / `WindyStorm` | same-name variant |
 | Custom, any other name | none; logs a warning and current weather particles stop |
 
-- Weather intensity is stored on the effect instance but does not scale
-  emission yet, so Rainy and Stormy both render HeavyRain. Emission scaling
-  (or deleting the unused intensity plumbing) is a scheduled follow-up in
-  `docs/framework-implementation-slices.md`.
+- `updateEffectInstances` emits at `clamp(intensity, 0, 2) * emissionRate`.
+  Intensity 0 emits nothing. Intensity 1.0 keeps the authored rate. The same
+  scale applies to every effect instance, including `playEffect` and
+  `playIndependentEffect` (`toggleFireEffect` passes 1.2, so campfire
+  emission is 1.2× the authored 55/s).
+- Rainy and Stormy both use HeavyRain (500/s). Rainy's default intensity 0.7
+  emits 350/s (0.7×). Stormy's default intensity 1.0 emits the authored 500/s.
+- `transitionTime` does not ramp emission. Particle fade is
+  `stopWeatherEffects` only.
 - The light Rain, Snow, and WindyDust variants are reachable through Custom
-  weather names (EventDemo cycles them). The streak `Windy` variant is only
-  reachable through `triggerWeatherEffect(ParticleEffectType::Windy, ...)`.
+  weather names (EventDemo cycles them). No `WeatherType` or custom name
+  selects the streak `Windy` variant.
+  `triggerWeatherEffect(ParticleEffectType::Windy, ...)` plays it directly.
 - `getActiveWeatherEffect()` returns the running weather variant, or
   `std::nullopt` (diagnostics and tests).
 
@@ -302,10 +308,9 @@ intensity never selects it.
 
 | Effect Type | Description | Performance | Visual Characteristics |
 |-------------|-------------|-------------|----------------------|
-| **Fire** | Realistic fire with flames | 80 particles/sec | Orange-red-yellow, upward motion, additive blend |
-| **Smoke** | Rising smoke effects | 25 particles/sec | Gray particles, upward drift, wind affected |
-| **Sparks** | Explosive spark bursts | 150 particles/sec | Bright yellow-orange, physics with gravity |
-| **Magic** | Customizable magical effects | Variable | Configurable colors and behaviors |
+| **Fire** | Realistic fire with flames | 55 particles/sec | Orange-red-yellow, upward motion, additive blend |
+| **Smoke** | Rising smoke effects | 40 particles/sec | Gray particles, upward drift, wind affected |
+| **Sparks** | Explosive spark bursts | 100 particles/sec | Bright yellow-orange, physics with gravity |
 
 ## API Reference
 
@@ -334,7 +339,7 @@ public:
 ```cpp
 // Trigger rain effect
 auto& pm = ParticleManager::Instance();
-pm.triggerWeatherEffect("Rainy", 0.8f, 2.0f); // HeavyRain variant, 2s transition
+pm.triggerWeatherEffect("Rainy", 0.8f, 2.0f); // HeavyRain at 0.8× emission
 
 // Stop all weather
 pm.stopWeatherEffects(1.5f); // 1.5s fade out
@@ -430,6 +435,8 @@ bool isGloballyVisible() const;
 void setCameraViewport(float x, float y, float width, float height);
 ```
 
+`setCameraViewport` is declared in the header and has no definition. `recordGPUVertices` stores the camera origin on `m_viewport` for screen-space spawn. It does not frustum-cull.
+
 ### Performance and Threading
 
 ```cpp
@@ -444,7 +451,7 @@ size_t getActiveParticleCount() const;
 size_t getMaxParticleCapacity() const;
 ```
 
-`update()` asks `WorkerBudgetManager::shouldUseThreading(SystemType::Particle, activeCount)` once per frame and either calls the threaded batch path (`getOptimalWorkers` / `getBatchStrategy`, `ThreadSystem` batches) or the single-threaded path. Batch futures are joined before the buffer swap and deactivation scan, and `reportExecution()` runs after that join. There is no public threading threshold; WorkerBudget owns the decision.
+When particles are active, `update()` asks `WorkerBudgetManager::shouldUseThreading(SystemType::Particle, activeCount)` and either calls the threaded batch path (`getOptimalWorkers` / `getBatchStrategy`, `ThreadSystem` batches) or the single-threaded path. A paused manager, an empty buffer, or a zero active count returns before that query. Batch futures are joined before `swapBuffers` (epoch advance only) and the deactivation scan, and `reportExecution()` runs after that join. There is no public threading threshold; WorkerBudget owns the decision.
 
 ### Memory Management
 
@@ -453,7 +460,7 @@ size_t getMaxParticleCapacity() const;
 void setMaxParticles(size_t maxParticles);
 size_t getMaxParticleCapacity() const;
 size_t getActiveParticleCount() const;
-size_t countActiveParticles() const; // scans storage
+size_t countActiveParticles() const; // returns getActiveParticleCount()
 ```
 
 There is no public compaction or cleanup call. `update()` deactivates expired particles and returns their indices to a free-index pool; indices become reusable after two frames, once worker batches that could still read them have completed.
@@ -496,9 +503,12 @@ EventManager::Instance().changeWeather("Rainy", 3.0f);
 ```
 
 `handleWeatherEvent()` reads the event's `WeatherType` (and custom name) and
-applies `weatherEffectFor()`, passing the event's intensity and transition
-time. Events from `changeWeather()` and `EventFactory` carry the same type and
-per-type defaults, so they select the same variant.
+applies `weatherEffectFor()`, passing the event's intensity. Intensity scales
+that variant's emission rate and does not select the variant. `transitionTime`
+does not ramp emission. Events from `changeWeather()` and `EventFactory` carry
+the same type and per-type defaults, so they select the same variant. Rainy
+and Stormy both select HeavyRain; Rainy's default 0.7 emits 0.7× of
+HeavyRain's 500/s and Stormy's 1.0 emits the authored 500/s.
 
 ### State Transition Handling
 
@@ -523,44 +533,21 @@ bool GamePlayState::exit() {
 
 The ParticleManager integrates with the engine's WorkerBudget system for optimal performance with intelligent queue pressure management:
 
-```cpp
-void optimizeParticleProcessing() {
-    // No manager-side threshold: update() asks WorkerBudget each frame.
-    // The system automatically:
-    // - Monitors queue pressure (90% capacity threshold)
-    // - Uses optimal worker count based on WorkerBudget
-    // - Gracefully degrades to single-threaded if queue is full
-    // - Dynamically adjusts batch sizes based on load
-}
-```
+`update()` calls `WorkerBudgetManager::shouldUseThreading(SystemType::Particle, activeCount)`. Workloads below `MIN_WORKLOAD` (100) stay single-threaded. Threading turns on after a learned threshold is stored from smoothed single-thread time, then stays on while the active count remains above that threshold's hysteresis band. `getOptimalWorkers` returns every worker in the budget, or 1 when queue pressure is above `QUEUE_PRESSURE_CRITICAL` (0.90). Batch count comes from `getBatchStrategy`.
 
-### Performance Characteristics
-
-| Particle Count | CPU Usage | Memory Usage | Threading Strategy |
-|----------------|-----------|--------------|-------------------|
-| 0-1,000 | <0.5% | <100KB | Single-threaded |
-| 1,000-5,000 | 0.5-2% | 100-500KB | WorkerBudget threading (optimal batch size) |
-| 5,000-10,000 | 2-4% | 500KB-1MB | Multi-threaded with queue pressure monitoring |
-| 10,000-50,000 | 4-8% | 1-5MB | Full WorkerBudget allocation with graceful degradation |
-| 50,000+ | 8-12% | 5-10MB | Automatic fallback to single-threaded if queue pressure high |
+CPU percent, memory, and FPS figures for particle-count bands are not measured in this document.
 
 **SIMD Performance Impact:**
-- **Physics Updates**: 2-4x faster with SIMD vs scalar implementation
-- **Active Flag Checks**: SIMD byte operations enable efficient batch filtering
-- **Overall Particle System**: 30-50% performance improvement with SIMD optimizations
-- **Platform Scaling**: Near-identical performance on x86-64 (SSE2) and ARM64 (NEON)
+- **Physics Updates**: 4-wide `Float4` loop, scalar tail. No measured speedup is recorded in this doc
+- **Active Flag Checks**: SIMD byte operations skip a group of 4 when none are active
+- **Platform paths**: SSE2 on x86-64 and NEON on ARM64, through `SIMDMath.hpp`
 
 ### Memory Optimization Tips
 
 ```cpp
-// Cap particle storage for known particle loads
+// Cap particle storage for a known load
 pm.setMaxParticles(5000);
-
-// Monitor performance
-auto stats = pm.getPerformanceStats();
-if (stats.particlesPerSecond < 1000) {
-    // Consider reducing particle density
-}
+size_t active = pm.getActiveParticleCount();
 ```
 
 ## Advanced Usage
@@ -587,22 +574,11 @@ pm.stopIndependentEffectsByGroup("campfire");          // Stop scene
 ```cpp
 void monitorParticlePerformance() {
     auto stats = pm.getPerformanceStats();
-    
-    std::cout << "Particle Performance Report:\n";
+    // particlesPerSecond is the last VOIDLIGHT_STATS_ONLY update sample.
+    // renderCount stays 0; render time is not sampled.
     std::cout << "Active Particles: " << pm.getActiveParticleCount() << "\n";
     std::cout << "Max Capacity: " << pm.getMaxParticleCapacity() << "\n";
-    std::cout << "Update Time: " << stats.totalUpdateTime / stats.updateCount << "ms avg\n";
-    std::cout << "Render Time: " << stats.totalRenderTime / stats.renderCount << "ms avg\n";
-    std::cout << "Throughput: " << stats.particlesPerSecond << " particles/sec\n";
-    
-    // Alert on performance issues
-    if (stats.particlesPerSecond < 5000) {
-        std::cout << "Warning: Low particle throughput detected\n";
-    }
-    
-    if (pm.getActiveParticleCount() > pm.getMaxParticleCapacity() * 0.9) {
-        std::cout << "Warning: Near particle capacity limit\n";
-    }
+    std::cout << "Last sample: " << stats.particlesPerSecond << " particles/sec\n";
 }
 ```
 
@@ -621,12 +597,6 @@ pm.playIndependentEffect(ParticleEffectType::Smoke, pos, 0.6f, -1.0f, "torch_gro
 
 // ✅ Use proper cleanup
 pm.prepareForStateTransition();  // Between game states
-
-// ✅ Monitor performance
-auto stats = pm.getPerformanceStats();
-if (stats.particlesPerSecond < threshold) {
-    adjustParticleSettings();
-}
 ```
 
 ### ❌ Anti-Patterns to Avoid
@@ -634,7 +604,7 @@ if (stats.particlesPerSecond < threshold) {
 ```cpp
 // ❌ Don't create too many simultaneous weather effects
 pm.triggerWeatherEffect("Rainy", 1.0f);
-pm.triggerWeatherEffect("Snowy", 1.0f);  // Conflicts with rain
+pm.triggerWeatherEffect("Snowy", 1.0f);  // Replaces the Rainy emitter
 
 // ❌ Don't ignore performance monitoring
 // Always check particle counts and performance stats
@@ -646,14 +616,7 @@ pm.triggerWeatherEffect("Snowy", 1.0f);  // Conflicts with rain
 config.emissionRate = 10000.0f;  // Will overwhelm system
 ```
 
-### Performance Guidelines
-
-| Particle Count | Recommendation | Expected Performance |
-|----------------|----------------|---------------------|
-| **0-1,000** | Single effects, light weather | 60+ FPS, <1% CPU |
-| **1,000-5,000** | Multiple effects, moderate weather | 60+ FPS, 1-3% CPU |
-| **5,000-10,000** | Complex scenes, heavy weather | 60+ FPS, 3-5% CPU |
-| **10,000+** | Extreme effects (use sparingly) | 45+ FPS, 5-8% CPU |
+Emission rate is the density control. `WorkerBudget` chooses threading. FPS and CPU bands for particle counts are not measured in this document.
 
 ## Error Handling and Debugging
 
@@ -661,9 +624,9 @@ config.emissionRate = 10000.0f;  // Will overwhelm system
 
 | Issue | Symptoms | Solution |
 |-------|----------|----------|
-| **Low Performance** | Frame drops, high CPU | Reduce emission rates, enable threading |
+| **Low Performance** | Frame drops, high CPU | Reduce emission rates. Threading is `WorkerBudget`'s decision |
 | **Memory Growth** | Increasing RAM usage | Lower `setMaxParticles()` or emission rates; slots are reused, not compacted |
-| **Visual Artifacts** | Particles not rendering | Check global visibility and camera viewport |
+| **Visual Artifacts** | Particles not rendering | Check `setGlobalVisibility` and `FLAG_VISIBLE` |
 | **Effect Not Playing** | No particles visible | Verify effect registration and position |
 
 ### Debug Information

@@ -168,6 +168,12 @@ std::string ParticleEffectEvent::getEffectName() const {
             return "Fog";
         case ParticleEffectType::Cloudy:
             return "Cloudy";
+        case ParticleEffectType::Windy:
+            return "Windy";
+        case ParticleEffectType::WindyDust:
+            return "WindyDust";
+        case ParticleEffectType::WindyStorm:
+            return "WindyStorm";
         case ParticleEffectType::Fire:
             return "Fire";
         case ParticleEffectType::Smoke:
@@ -197,6 +203,12 @@ ParticleEffectEvent::stringToEffectType(const std::string& effectName) {
         return ParticleEffectType::Fog;
     if (effectName == "Cloudy")
         return ParticleEffectType::Cloudy;
+    if (effectName == "Windy")
+        return ParticleEffectType::Windy;
+    if (effectName == "WindyDust")
+        return ParticleEffectType::WindyDust;
+    if (effectName == "WindyStorm")
+        return ParticleEffectType::WindyStorm;
     if (effectName == "Fire")
         return ParticleEffectType::Fire;
     if (effectName == "Smoke")

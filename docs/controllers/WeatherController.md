@@ -74,7 +74,7 @@ std::string_view getCurrentWeatherString() const;
 
 Get current weather as a string (zero allocation).
 
-**Returns:** String view: "Clear", "Cloudy", "Rainy", "Stormy", "Foggy", "Snowy", or "Windy"
+**Returns:** `"Clear"`, `"Cloudy"`, `"Rainy"`, `"Stormy"`, `"Foggy"`, `"Snowy"`, or `"Windy"`. `WeatherType::Custom` returns `"Clear"`.
 
 ### getCurrentWeatherDescription()
 
@@ -144,8 +144,8 @@ bool GamePlayState::exit() {
 When WeatherController calls `EventManager::changeWeather()`, ParticleManager automatically:
 
 1. Receives the `WeatherEvent` (through the owning state's `EventTypeId::Weather` handler, which calls `ParticleManager::handleWeatherEvent()`)
-2. Starts the particle variant for the event's `WeatherType` (see "Weather Variant Selection" in `docs/managers/ParticleManager.md`); intensity does not pick the variant
-3. Manages particle lifecycle until weather changes
+2. Starts the particle variant for the event's `WeatherType` (see "Weather Variant Selection" in `docs/managers/ParticleManager.md`). Intensity does not pick the variant. It scales that variant's emission rate, clamped to `[0, 2]`. Rainy (0.7) and Stormy (1.0) both use HeavyRain, so Rainy emits 0.7× of HeavyRain's 500/s and Stormy emits the authored 500/s.
+3. Replaces the weather emitter. Particles already in flight stay until they expire, unless the new weather has no variant (`Clear`, or an unknown custom name), in which case `stopWeatherEffects` fades or clears them. `transitionTime` does not ramp emission
 
 You don't need to manually create weather particles - just use WeatherController.
 

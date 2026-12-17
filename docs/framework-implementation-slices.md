@@ -140,7 +140,9 @@ corrections to Slices 2–6) is complete. Slice 6S is complete. Slice 6.1
 Slices 9–11 (background-tier simulation, NPC inventory consumption, and
 monster and animal faction ids) are complete. That core-scale pass is done.
 Slice 8 (production minimap) is complete except interactive visual
-confirmation. Slice 12 (weather particle intensity) is next.
+confirmation. Slice 12 (weather particle intensity) is complete. The
+scheduled slices are done. Slice 1 and Slice 8 still have interactive
+visual confirmation open.
 Do not pull a later slice forward. Do not rebuild the stance table, the need
 sidecar, the harvestable snapshot, or `HarvestCommit`.
 
@@ -874,18 +876,18 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Weather leftovers resolved (`stringToEffectType` windy variants, `forceWeatherChange` stubs, canonical names in `TestWeatherEventCoordination`)
-- [ ] Design: emission scaling vs deleting the intensity plumbing (`EffectInstance` intensity/currentIntensity/targetIntensity/transitionSpeed, `ParticleEffectDefinition::intensityMultiplier`)
-- [ ] Implement the chosen option in `ParticleManager`
-- [ ] Owning docs updated (`docs/managers/ParticleManager.md`, `docs/controllers/WeatherController.md`)
-- [ ] Update path stays allocation-free; particle WorkerBudget/threading contract unchanged (`particle_manager_threading_tests`)
-- [ ] Tests updated in the same change
+- [x] Weather leftovers resolved (`stringToEffectType` windy variants, `forceWeatherChange` stubs, canonical names in `TestWeatherEventCoordination`)
+- [x] Design: emission scaling vs deleting the intensity plumbing (`EffectInstance` intensity/currentIntensity/targetIntensity/transitionSpeed, `ParticleEffectDefinition::intensityMultiplier`)
+- [x] Implement the chosen option in `ParticleManager`
+- [x] Owning docs updated (`docs/managers/ParticleManager.md`, `docs/controllers/WeatherController.md`)
+- [x] Update path stays allocation-free; particle WorkerBudget/threading contract unchanged (`particle_manager_threading_tests`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Either a lower weather intensity emits fewer particles for the same variant, or the write-only intensity fields are gone and the docs say intensity does not affect particles
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `particle_manager_weather_tests`, `particle_manager_core_tests`, `particle_manager_threading_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Either a lower weather intensity emits fewer particles for the same variant, or the write-only intensity fields are gone and the docs say intensity does not affect particles
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `particle_manager_weather_tests`, `particle_manager_core_tests`, `particle_manager_threading_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Scheduled after Slice 8 (feature and controller pass). Follow-up from the post-6R weather variant fix.
+Status: Complete. Emission scales by intensity clamped to [0, 2]; Rainy (0.7) and Stormy (1.0) both stay HeavyRain. Gate: `ninja -C build`; `particle_manager_weather_tests` (14 cases, 97 assertions); `particle_manager_core_tests` (43 cases, 431 assertions); `particle_manager_threading_tests` (7 cases, 22 assertions); `TestWeatherEventCoordination` (5 assertions).
