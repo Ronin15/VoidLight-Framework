@@ -1,7 +1,7 @@
 # Memory Profiler — Per-Mode Commands
 
 Read only the section for the selected mode. Run everything from the repo root.
-`S=.claude/skills/voidlight-memory-profiler/scripts`,
+`S=.cursor/skills/voidlight-memory-profiler/scripts`,
 `OUT=test_results/memory_profiles`.
 
 ## Test selection
@@ -38,7 +38,7 @@ debug symbols — environment issue, not a test failure.
 
 ## Mode 2 — AddressSanitizer
 
-Build with the ASan command from CLAUDE.md ("Sanitizers"). Remove
+Build with the ASan command from AGENTS.md ("Sanitizers"). Remove
 `build/CMakeCache.txt` first when switching sanitizer/build options (no need
 to delete `build/`). The ASan build overwrites `bin/debug/`; rebuild plain
 Debug afterwards before running valgrind.
@@ -54,7 +54,7 @@ project frame.
 
 ## Mode 2b — ThreadSanitizer
 
-Build with the TSan command from CLAUDE.md (mutually exclusive with ASan; clear
+Build with the TSan command from AGENTS.md (mutually exclusive with ASan; clear
 `build/CMakeCache.txt` first) and export its suppressions:
 ```bash
 export TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan_suppressions.txt"
@@ -77,7 +77,7 @@ Name allocation sites from the `ms_print` tree (project frames only).
 
 Grep for candidates, then **read each hit** and trace whether it is on a
 per-frame / per-batch path before reporting it (the rules themselves are in
-CLAUDE.md "Performance and Threading"):
+AGENTS.md "Performance and Threading"):
 ```bash
 # locals constructed inside update/process/batch functions
 grep -nE "^\s+std::(vector|unordered_map|string)<[^>]*>\s+\w+\s*(;|\{|=)" -r --include=*.cpp src/managers src/ai src/controllers

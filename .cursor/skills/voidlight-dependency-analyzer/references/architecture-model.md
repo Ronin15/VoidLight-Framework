@@ -11,8 +11,8 @@ a dependency is a true violation, or explain why a coupling pair is acceptable.
 
 ## Dependency Direction
 
-Canonical source: `docs/ARCHITECTURE.md` and root `CLAUDE.md`
-("Dependency direction: `Core -> Managers -> GameStates -> Entities/Controllers`").
+Canonical source: `docs/ARCHITECTURE.md` and the Map section of `AGENTS.md`
+(dependency direction `Core → Managers → GameStates → Entities/Controllers`).
 Higher layers may include lower layers; managers must not depend on states.
 
 ```
@@ -77,7 +77,7 @@ Non-obvious allowlisted pairs and why:
 - EntityDataManager → WorldResourceManager: EDM auto-registers static entities
   with the WRM spatial index on create/destroy (.cpp-only).
 - EntityDataManager → AIManager: `createNPCWithRaceClass` auto-registers
-  classes.json suggestedBehavior via `AIManager::registerEntity` (CLAUDE.md,
+  classes.json suggestedBehavior via `AIManager::registerEntity` (AGENTS.md,
   "EDM, AI, and Controllers" — do not add more policy there).
 - ResourceTemplateManager ↔ ResourceFactory: .cpp-only bidirectional use, no
   circular headers.

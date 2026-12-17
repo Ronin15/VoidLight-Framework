@@ -1,7 +1,6 @@
 ---
 name: voidlight-dependency-analyzer
 description: Script-driven include-dependency audit for SDL3 VoidLight-Framework - circular includes, layer violations (Core→Managers→GameStates→Entities/Controllers plus cross-cutting dirs), manager coupling, header bloat, include depth, and a health score/report. Use after major refactors, when adding a manager or cross-layer include, before releases, or when investigating circular-include errors or compile times.
-allowed-tools: [Bash, Read, Write, Grep, Glob, AskUserQuestion]
 ---
 
 # VoidLight-Framework Dependency Analyzer
@@ -19,7 +18,7 @@ Run from the repo root (they read `include/`, `src/` and write
 `test_results/dependency_analysis/`, relative to the cwd).
 
 ```bash
-S=.claude/skills/voidlight-dependency-analyzer/scripts
+S=.cursor/skills/voidlight-dependency-analyzer/scripts
 GRAPH=test_results/dependency_analysis/dependency_graph.txt
 python3 $S/extract_deps.py                 # always first: builds $GRAPH
 python3 $S/detect_cycles.py $GRAPH         # exit 1 if cycles

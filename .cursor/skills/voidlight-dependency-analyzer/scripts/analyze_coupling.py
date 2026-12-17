@@ -106,7 +106,7 @@ def analyze_manager_coupling(graph, base_dir):
         # Container) with WRM's spatial index on create/destroy. Intentional design
         # — callers rely on this to avoid having to register separately. .cpp-only.
         ('EntityDataManager.hpp', 'WorldResourceManager.hpp'),
-        # EntityDataManager is the engine's central SoA data hub (CLAUDE.md
+        # EntityDataManager is the engine's central SoA data hub (AGENTS.md
         # "EDM, AI, and Controllers") — wide fan-in from managers that read/write entity state
         # directly is the documented design, not incidental coupling.
         ('AIManager.hpp', 'EntityDataManager.hpp'),
@@ -123,7 +123,7 @@ def analyze_manager_coupling(graph, base_dir):
         ('AIManager.hpp', 'EventManager.hpp'),
         # EDM::createNPCWithRaceClass auto-registers classes.json
         # suggestedBehavior via AIManager::registerEntity and unregisters on
-        # destroy (CLAUDE.md "EDM, AI, and Controllers"). Documented, .cpp-only.
+        # destroy (AGENTS.md "EDM, AI, and Controllers"). Documented, .cpp-only.
         ('EntityDataManager.hpp', 'AIManager.hpp'),
         # Season/ParticleEffectType are single-enum type headers (see
         # LIGHTWEIGHT_CROSS_CUTTING_HEADERS in detect_layer_violations.py), not

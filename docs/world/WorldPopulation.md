@@ -33,7 +33,7 @@ EntityHandle spawnNpc(const Vector2D& position,
 `createNPCWithRaceClass` currently auto-registers `classes.json`
 suggestedBehavior via `AIManager::registerEntity`. Empty `behaviorOverride`
 leaves that assignment. Non-empty override calls `assignBehavior` after create
-(writes `homeRole` and current `behaviorType`). `.claude/rules/managers.md`
+(writes `homeRole` and current `behaviorType`). `.cursor/rules/managers.mdc`
 still says EDM is storage-only; spawn assignment has not been peeled out of
 create yet.
 

@@ -1,13 +1,13 @@
 # VoidLight Quality Check — Check Catalog
 
-Detection recipes for each category in `SKILL.md`. Rules themselves live in root `CLAUDE.md` (section names cited per check) and `.claude/rules/*.md` — read the rule there, not here. Every grep below was validated against the tree; hits are **candidates**, so open the code before reporting. Run from the repo root. `grep` here may be ugrep: use `-E` for groups/alternation.
+Detection recipes for each category in `SKILL.md`. Rules themselves live in `AGENTS.md` (section names cited per check) and `.cursor/rules/*.mdc` — read the rule there, not here. Every grep below was validated against the tree; hits are **candidates**, so open the code before reporting. Run from the repo root. `grep` here may be ugrep: use `-E` for groups/alternation.
 
 ## 1. Compilation Quality
 
 ```bash
 ninja -C build 2>&1 | grep -E "warning|error" | head -n 100
 ```
-Gate: zero warnings. Unused parameters are fixed by dropping the name (`void f(int)`), never `(void)p` or `[[maybe_unused]]` (CLAUDE.md › C++ and APIs).
+Gate: zero warnings. Unused parameters are fixed by dropping the name (`void f(int)`), never `(void)p` or `[[maybe_unused]]` (AGENTS.md › C++ and APIs).
 
 ## 2. Static Analysis (Branch/PR gate only)
 
@@ -36,7 +36,7 @@ Gate: zero CRITICAL, review HIGH.
 
 See `references/standards.md`.
 
-## 4. Threading Safety (CLAUDE.md › Performance and Threading; `.claude/rules/managers.md` › Threading)
+## 4. Threading Safety (AGENTS.md › Performance and Threading; `.cursor/rules/managers.mdc` › Threading)
 
 ### 4.1 Non-thread_local static state
 ```bash
@@ -58,20 +58,20 @@ No blanket "every manager needs a mutex" rule — main-thread-only managers (UI,
 
 ## 5. Architecture Compliance
 
-### 5.1 GPU frame lifecycle (CLAUDE.md › Rendering, UI, and GameState)
+### 5.1 GPU frame lifecycle (AGENTS.md › Rendering, UI, and GameState)
 ```bash
 grep -rnE "endFrame|beginFrame|present\(|SubmitGPU|AcquireGPUSwapchain|SDL_RenderPresent|SDL_RenderClear" \
   src/gameStates/ src/controllers/ --include="*.cpp"
 ```
 States implement `recordGPUSceneVertices()` / `recordGPUUIVertices()` / `renderGPUScene()` / `renderGPUUI()` only. Any hit is BLOCKING.
 
-### 5.2 RAII and ownership (CLAUDE.md › C++ and APIs)
+### 5.2 RAII and ownership (AGENTS.md › C++ and APIs)
 ```bash
 grep -rnE "\bnew [A-Z]\w*[({]" src/ include/ | grep -vE "^\S+:\s*(//|\*)"
 grep -rnE "\bdelete\b" src/ include/ --include=*.cpp --include=*.hpp | grep -vE "= delete|//|\*"
 grep -rnE "[A-Z]\w*\*\s*\w+\s*=\s*nullptr\s*[,)]" include/        # nullable raw-pointer params
 ```
-Raw-pointer ownership: BLOCKING. New nullable raw-pointer params/returns/out-params: WARNING (existing optional-lookup contracts in `.claude/rules/managers.md` excepted). `.get()` belongs only at the final GPU/SDL API boundary.
+Raw-pointer ownership: BLOCKING. New nullable raw-pointer params/returns/out-params: WARNING (existing optional-lookup contracts in `.cursor/rules/managers.mdc` excepted). `.get()` belongs only at the final GPU/SDL API boundary.
 
 ### 5.3 shared_ptr in hot paths
 ```bash
@@ -80,14 +80,14 @@ grep -rn "for.*EntityPtr\|for.*shared_ptr<" src/
 ```
 Flag copies (atomic ref-count) or by-value lambda captures of `shared_ptr` inside batch/update paths; pass `const&` or iterate EDM indices/handles instead. Context: commit a8aa267e. BLOCKING in perf-critical code.
 
-### 5.4 string_view → string churn (CLAUDE.md › C++ and APIs)
+### 5.4 string_view → string churn (AGENTS.md › C++ and APIs)
 ```bash
 grep -rnE "std::string \w+Str\(" src/ --include="*.cpp"
 grep -rnE "std::string\([a-z]\w*\)" src/ --include="*.cpp" | grep -i "find\|\[\|at("
 ```
 A `string_view` param converted to `std::string` for a map lookup is a regression — use `const std::string&`. BLOCKING on hot paths.
 
-### 5.5 Logging (CLAUDE.md › C++ and APIs)
+### 5.5 Logging (AGENTS.md › C++ and APIs)
 Macros are subsystem-specific (`AI_INFO`, `GAMEENGINE_WARN`, … or `VOIDLIGHT_INFO(system, msg)`), with `*_IF` variants; all in `include/core/Logger.hpp`.
 ```bash
 grep -rnE "std::(cout|cerr)|\bprintf\(" src/ | grep -v "//"
@@ -96,13 +96,13 @@ grep -rnE "#if(def)? *(defined\()?DEBUG" src/ include/ | grep -v "include/core/L
 ```
 Conditional-only logging (`if (x) { AI_INFO(...); }`) should be `AI_INFO_IF(x, ...)` — eyeball during review. WARNING.
 
-### 5.6 Per-frame allocations (CLAUDE.md › Performance and Threading)
+### 5.6 Per-frame allocations (AGENTS.md › Performance and Threading)
 ```bash
 grep -rn "std::vector<.*>" src/ --include="*.cpp" | grep -E "update|render|process" | grep -v "m_"
 ```
 Local containers or `make_unique/make_shared` in update/render/batch paths → reuse a member (or `thread_local` in worker code) and `clear()`. Missing `reserve()` when size is known is a WARNING. BLOCKING on hot paths.
 
-### 5.7 UI positioning (CLAUDE.md › Rendering, UI, and GameState; `.claude/rules/ui-controllers.md`)
+### 5.7 UI positioning (AGENTS.md › Rendering, UI, and GameState; `.cursor/rules/ui-controllers.mdc`)
 Helpers (`createTitleAtTop`, `createButtonAtBottom`, `createCenteredButton`, `createCenteredDialog`, `create*AtBottomRight`) position themselves. Flag files where plain creates outnumber positioning calls, then eyeball:
 ```bash
 for f in src/gameStates/*.cpp src/controllers/ui/*.cpp; do
@@ -114,14 +114,14 @@ grep -rn "GameEngine::Instance" src/controllers/      # controllers must use UIM
 ```
 WARNING.
 
-### 5.8 Transitions and loading (CLAUDE.md › Rendering, UI, and GameState)
+### 5.8 Transitions and loading (AGENTS.md › Rendering, UI, and GameState)
 ```bash
 grep -rnE "changeState|pushState" src/gameStates/ --include="*.cpp"   # confirm none execute inside ::enter()
 grep -rnE "(while|for).*(render|recordGPU)" src/gameStates/ --include="*.cpp"
 ```
 Transitions use `mp_stateManager->changeState(GameStateId::...)` from `update()`; loading uses `LoadingState` + `ThreadSystem`, never a blocking render loop. BLOCKING.
 
-### 5.9 Singleton access (CLAUDE.md › Rendering, UI, and GameState)
+### 5.9 Singleton access (AGENTS.md › Rendering, UI, and GameState)
 ```bash
 grep -rnE "mp_\w*(Mgr|Manager|edm|world|ui|particle|event)" include/gameStates/ | grep -v mp_stateManager
 for f in src/gameStates/*.cpp; do awk '/^(void|bool) .*::/{fn=$2; sub(/\(.*/,"",fn); delete s}
@@ -129,7 +129,7 @@ for f in src/gameStates/*.cpp; do awk '/^(void|bool) .*::/{fn=$2; sub(/\(.*/,"",
 ```
 Cached manager `mp_*` members: BLOCKING (`mp_stateManager` is the sanctioned exception). Duplicate `Instance()` hits may be in separate scopes — confirm before flagging (WARNING).
 
-### 5.10 Controller access (CLAUDE.md › Rendering, UI, and GameState)
+### 5.10 Controller access (AGENTS.md › Rendering, UI, and GameState)
 ```bash
 grep -rn "mp_\w*Ctrl" include/gameStates/
 for f in src/gameStates/*.cpp; do awk '/^(void|bool) .*::/{fn=$2; sub(/\(.*/,"",fn); delete s}
@@ -137,7 +137,7 @@ for f in src/gameStates/*.cpp; do awk '/^(void|bool) .*::/{fn=$2; sub(/\(.*/,"",
 ```
 Controllers are added with `m_controllers.add<T>()` in `enter()`; no cached `mp_*Ctrl` (BLOCKING). Cache `*m_controllers.get<T>()` in a local only when used more than once in a scope.
 
-### 5.11 Behavior per-entity state (CLAUDE.md › EDM, AI, and Controllers; `.claude/rules/ai.md`)
+### 5.11 Behavior per-entity state (AGENTS.md › EDM, AI, and Controllers; `.cursor/rules/ai.mdc`)
 Behaviors are `Behaviors::` executor functions in `src/ai/behaviors/*.cpp` taking `BehaviorContext` plus a config and EDM variant state (`include/ai/BehaviorStateData.hpp`, e.g. `GuardStateData`). There is no per-behavior class instance to hold state.
 ```bash
 grep -nE "^\s*(static\s+)?[A-Za-z_:<>]+\s+[gs]_\w+" src/ai/behaviors/*.cpp src/ai/BehaviorExecutors.cpp | grep -v thread_local
@@ -145,28 +145,28 @@ grep -rnE "(GameTimeManager|WeatherController|WorldManager)::Instance" src/ai/be
 ```
 Cross-frame per-entity state (targets, timers, counters, paths) belongs in EDM behavior/path state; new fields go in the variant `*StateData` (or shared `BehaviorData` only if truly shared). Executors read cached `ctx` data (`ctx.envSnapshot`, player/world bounds) instead of calling main-thread services. Transitions go through `Behaviors::switchBehavior()`; state is initialized after commit. Known OK: the main-thread-written `s_cachedBounds` world-bounds cache in `BehaviorExecutors.cpp`. BLOCKING.
 
-### 5.12 Controller → AI boundary (CLAUDE.md › EDM, AI, and Controllers)
+### 5.12 Controller → AI boundary (AGENTS.md › EDM, AI, and Controllers)
 ```bash
 grep -rnE "get(Guard|Flee|Attack|Chase|Wander|Patrol|Follow|Idle)State\(|\.alertLevel|\.hasActiveThreat" src/controllers/ --include="*.cpp"
 grep -rn "queueBehaviorMessage\|deferBehaviorMessage" src/controllers/ --include="*.cpp"
 ```
 Controllers send `Behaviors::queueBehaviorMessage(idx, BehaviorMessage::...)` (main thread); workers use `deferBehaviorMessage`. Reference: `SocialController::alertNearbyGuards` (`AIManager::scanGuardsInRadius` + `RAISE_ALERT`). Direct mutation: BLOCKING.
 
-### 5.13 State-transition completeness (CLAUDE.md › State Transitions and Events)
+### 5.13 State-transition completeness (AGENTS.md › State Transitions and Events)
 ```bash
 for f in $(grep -rln "AIManager::Instance" src/gameStates/ --include="*.cpp"); do
   echo "== $f"; grep -nE "prepareForStateTransition|m_controllers\.clear\(\)" "$f"; done
 ```
-Compare each exit path (to-loading and full exit) against the 11-manager order in CLAUDE.md; AIDemo/EventDemo may skip managers they never initialized. `GamePlayState::exit()` must call `m_controllers.clear()` (not just `unsubscribeAll()`). `GamePlayState.cpp` is the reference implementation. BLOCKING.
+Compare each exit path (to-loading and full exit) against the 11-manager order in AGENTS.md; AIDemo/EventDemo may skip managers they never initialized. `GamePlayState::exit()` must call `m_controllers.clear()` (not just `unsubscribeAll()`). `GamePlayState.cpp` is the reference implementation. BLOCKING.
 
-### 5.14 Thread-local capacity (CLAUDE.md › Performance and Threading)
+### 5.14 Thread-local capacity (AGENTS.md › Performance and Threading)
 ```bash
 grep -rnE "\.swap\(t_|t_\w+\.swap\(|std::swap\([^)]*t_" src/ --include="*.cpp"
 grep -rnE "return (std::move\()?t_\w+\)?;" src/ --include="*.cpp"
 ```
 Collect via `void collect(std::vector<T>& out)` + `t_buf.clear()`. Note `EventManager::enqueueBatch(std::move(m_allDamageEvents))` is an adjudicated non-issue. BLOCKING.
 
-### 5.15 World-lifecycle cleanup (CLAUDE.md › State Transitions and Events; `.claude/rules/managers.md` › Lifecycle)
+### 5.15 World-lifecycle cleanup (AGENTS.md › State Transitions and Events; `.cursor/rules/managers.mdc` › Lifecycle)
 ```bash
 grep -rln "WorldUnloaded\|WorldLoaded" src/managers/ --include="*.cpp"
 grep -rnE "m_\w*(Index|Lookup|Cache)\b" include/managers/ --include="*.hpp"
@@ -175,12 +175,12 @@ World-geometry caches, spatial indices, reverse lookups, and cached EDM indices 
 
 ### 5.16–5.19 Review-only (WARNING)
 No reliable grep; check during diff review.
-- **5.16 Second source of truth** — per-entity state that render, collision, save/load, or the next frame reads must live in EDM, not manager/controller scratch (`.claude/rules/ui-controllers.md`: controllers are never a second source of truth). Starting point: `grep -rn "unordered_map<EntityHandle" include/managers/ include/controllers/`.
+- **5.16 Second source of truth** — per-entity state that render, collision, save/load, or the next frame reads must live in EDM, not manager/controller scratch (`.cursor/rules/ui-controllers.mdc`: controllers are never a second source of truth). Starting point: `grep -rn "unordered_map<EntityHandle" include/managers/ include/controllers/`.
 - **5.17 Render-controller lifecycle** — `src/controllers/render/` reads state and emits draws; no `prepareForStateTransition`, manager `clear*`, or unsubscribing others' handlers: `grep -rnE "prepareForStateTransition|unsubscribe|Instance\(\)\.(clear|remove|destroy)" src/controllers/render/`.
 - **5.18 Event-contract bypass** — if existing writers of a field fire an event (UI refresh, log, collision), new writers must fire the same event with the same immediate/deferred dispatch.
-- **5.19 EDM policy creep** — EDM stores facts/state; thresholds, weights, emotion math, and decision policy belong in AI/behavior code (`.claude/rules/managers.md` › EntityDataManager Contracts). Starting point: `grep -nE "Threshold|Weight|Multiplier|Tuning|Decision" include/managers/EntityDataManager.hpp`.
+- **5.19 EDM policy creep** — EDM stores facts/state; thresholds, weights, emotion math, and decision policy belong in AI/behavior code (`.cursor/rules/managers.mdc` › EntityDataManager Contracts). Starting point: `grep -nE "Threshold|Weight|Multiplier|Tuning|Decision" include/managers/EntityDataManager.hpp`.
 
-### 5.20 Event handler & collision-callback ownership (CLAUDE.md › State Transitions and Events)
+### 5.20 Event handler & collision-callback ownership (AGENTS.md › State Transitions and Events)
 ```bash
 grep -rn "registerPersistentHandler\|clearAllHandlers" src/gameStates/ src/controllers/
 grep -rnE "subscribeWorldEvents|[cC]ollision\w*\.(register|subscribe|set\w*Callback|add\w*Callback)" src/gameStates/
@@ -192,9 +192,9 @@ Managers register persistent handlers in `init()`; states/controllers register t
 ```bash
 find src/ include/ -type f \( -name "*.cpp" -o -name "*.hpp" \) -exec grep -L "Copyright (c) 2025 Hammer Forged Games" {} +
 ```
-Header text: CLAUDE.md › C++ and APIs. BLOCKING for new files.
+Header text: AGENTS.md › C++ and APIs. BLOCKING for new files.
 
-## 7. Test Coverage (`.claude/rules/tests.md`)
+## 7. Test Coverage (`.cursor/rules/tests.mdc`)
 
 Behavior changes ship with production + test updates in the same change. New systems: Boost.Test source under the matching `tests/<subsystem>/`, registered in `tests/CMakeLists.txt`, with a runner in `tests/test_scripts/` wired into `run_all_tests.sh`. Verify with the named executable (`./bin/debug/<exe> --run_test=...`), not the wrapper scripts. WARNING.
 

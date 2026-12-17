@@ -1,7 +1,6 @@
 ---
 name: voidlight-benchmark-regression
 description: Runs the VoidLight-Framework benchmark scripts sequentially and compares results to platform-local baselines in test_results/baseline/ as percentage deltas. Use when the user asks to run benches, check for performance regressions, or refresh/compare baselines, or before merging performance-sensitive AI, collision, pathfinding, event, particle, projectile, threading, GPU, SIMD, or integrated changes. Not a per-change or slice-complete gate.
-allowed-tools: [Bash, Read, Write, Grep]
 ---
 
 # VoidLight-Framework Benchmark Regression
@@ -11,7 +10,7 @@ slice-complete, or default Branch/PR gate (see the gate table in
 `docs/framework-implementation-slices.md`). Run them when the user asks or when a
 change is performance-sensitive. Numbers are machine-local: compare against
 `test_results/baseline/` as percentage deltas, never as portable absolutes.
-Repo rules live in root `CLAUDE.md` plus `.claude/rules/`.
+Repo rules live in `AGENTS.md` plus `.cursor/rules/`.
 
 Read references only at the step that needs them:
 - **`references/benchmarks.md`** — before step 5 (or earlier if a script's build flag or

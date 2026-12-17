@@ -1,0 +1,11 @@
+---
+description: SIMDMath usage, 4-wide loops, and scalar fallback
+globs: include/utils/SIMDMath*,src/utils/SIMDMath*,**/*SIMD*
+alwaysApply: false
+---
+
+# SIMD
+
+Use `include/utils/SIMDMath.hpp` (SSE2/AVX2 on x86-64, NEON on ARM64). Do not add raw intrinsics elsewhere.
+
+Process 4 elements per iteration, then a scalar tail. Always keep a scalar fallback. Non-Apple Release builds are AVX2-minimum, with no runtime CPU dispatch.

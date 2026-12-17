@@ -118,7 +118,7 @@ the SDL3_GPU rendering path.
 - [Power Efficiency](performance/PowerEfficiency.md)
 - [Build Safety Controls](performance/BuildSafetyControls.md)
 - [SDL3 macOS Cleanup Issue](issues/SDL3_MACOS_CLEANUP_ISSUE.md) (platform note, not current architecture)
-- [CLAUDE.md](../CLAUDE.md)
+- [AGENTS.md](../AGENTS.md)
 
 ## Testing and Validation
 

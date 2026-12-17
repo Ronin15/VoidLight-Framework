@@ -1,7 +1,6 @@
 ---
 name: voidlight-build-validate
 description: Branch/PR-level validation for VoidLight-Framework - full Debug build with warning count, optional app smoke test, the core-only suite (run_all_tests.sh --core-only --errors-only), and a summary report. Use when a branch is ready to merge/PR or the user explicitly asks for a full validation or core-suite run. Not for per-change or slice-complete checks.
-allowed-tools: [Bash, Read, Write]
 ---
 
 # VoidLight-Framework Build Validation
@@ -18,7 +17,7 @@ Runs the core-only suite, so it is the **Branch / PR** gate from
 
 For "does it build?" during implementation, run the per-change gate instead and stop.
 Static analysis is `voidlight-quality-check`; sanitizer builds are separate (mutually
-exclusive, see root `CLAUDE.md`). Run everything from the project root. Never commit or edit sources.
+exclusive, see `AGENTS.md`). Run everything from the project root. Never commit or edit sources.
 
 ## Step 1 — Debug build
 
@@ -71,7 +70,7 @@ point to the most targeted repro first:
 ./tests/test_scripts/run_<system>_tests.sh --verbose
 ```
 
-Classify failures per `.claude/rules/tests.md` (production bug, test setup, stale expectation,
+Classify failures per `.cursor/rules/tests.mdc` (production bug, test setup, stale expectation,
 environment, pre-existing). Never relax expectations to get green.
 
 ## Step 4 — Report
@@ -99,7 +98,7 @@ Remind the user the rest of the Branch/PR gate (cppcheck, clang-tidy, ASan, TSan
 
 - **Linker/stale build errors:** `rm build/CMakeCache.txt` and reconfigure (required when
   switching sanitizers or major options).
-- **Smoke crash / memory errors:** rebuild with the ASan command in root `CLAUDE.md`.
+- **Smoke crash / memory errors:** rebuild with the ASan command in `AGENTS.md`.
 - **Hangs:** `timeout 120s ./bin/debug/<test>`; check recent ThreadSystem/future changes; use a
   TSan build with `TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan_suppressions.txt"`.
-- **High warning count:** check against root `CLAUDE.md` standards; run `voidlight-quality-check`.
+- **High warning count:** check against `AGENTS.md` standards; run `voidlight-quality-check`.

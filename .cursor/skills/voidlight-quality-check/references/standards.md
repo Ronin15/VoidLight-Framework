@@ -1,6 +1,6 @@
 # VoidLight Quality Check — Coding Standards & Quick Fixes
 
-Detection recipes for section 3 of the check catalog, plus a Quick Fix Guide. The rules are defined in root `CLAUDE.md` › Core Rules › C++ and APIs (naming, formatting, API shape, copyright) — read them there; this file only says how to check them.
+Detection recipes for section 3 of the check catalog, plus a Quick Fix Guide. The rules are defined in `AGENTS.md` › Core Rules › C++ and APIs (naming, formatting, API shape, copyright) — read them there; this file only says how to check them.
 
 ## 3. Coding Standards
 
@@ -35,7 +35,7 @@ Also review diffs for: raw arrays, C-string APIs outside the final SDL/C boundar
 | Unused parameter | Drop the name: `void f(int)`. |
 | Mutable `static` in threaded code | Member state, `thread_local`, or atomic. |
 | Raw thread / local thread-count heuristic | `ThreadSystem` task shaped by `WorkerBudget`; report execution after completion. |
-| Missing copyright | Add the header from CLAUDE.md › C++ and APIs. |
+| Missing copyright | Add the header from AGENTS.md › C++ and APIs. |
 | `std::cout` / `printf` | Subsystem log macro, e.g. `AI_INFO(std::format(...))`. |
 | Log string concat | `GAMEENGINE_INFO(std::format("Value: {}", x));` |
 | `if (c) { AI_INFO(...); }` | `AI_INFO_IF(c, ...);` |
@@ -51,5 +51,5 @@ Also review diffs for: raw arrays, C-string APIs outside the final SDL/C boundar
 | Cached manager `mp_*` / `mp_*Ctrl` member | Local `auto& x = Manager::Instance();` at function top; `m_controllers.add<T>()` in `enter()`. |
 | Behavior per-entity state outside EDM | Add the field to the variant `*StateData` in `include/ai/BehaviorStateData.hpp`. |
 | Controller mutates AI state | `Behaviors::queueBehaviorMessage(idx, BehaviorMessage::...)`. |
-| Missing manager in exit path | Follow the 11-manager order in CLAUDE.md › State Transitions and Events; mirror `GamePlayState::exit()`. |
+| Missing manager in exit path | Follow the 11-manager order in AGENTS.md › State Transitions and Events; mirror `GamePlayState::exit()`. |
 | State registers a persistent handler / collision callback | Transient `registerHandlerWithToken()` in `enter()`; collision wiring stays manager-owned. |

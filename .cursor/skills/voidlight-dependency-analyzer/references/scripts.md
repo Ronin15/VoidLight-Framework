@@ -23,7 +23,7 @@ extract_deps.py
 
 Paths below assume `OUT=test_results/dependency_analysis` and
 `GRAPH=$OUT/dependency_graph.txt`. Invoke as
-`python3 .claude/skills/voidlight-dependency-analyzer/scripts/<name> ...`.
+`python3 .cursor/skills/voidlight-dependency-analyzer/scripts/<name> ...`.
 
 | Script | Invocation | Produces | Notes |
 |--------|-----------|----------|-------|

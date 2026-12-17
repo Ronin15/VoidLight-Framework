@@ -9,7 +9,7 @@ tests are updated, the slice-complete gate has passed, and
 **game-systems-architect** has reviewed the diff.
 
 Do not implement from chat notes. Add the section first, then implement from
-it. **Code wins over stale slice prose.** Durable contracts live in `CLAUDE.md`
+it. **Code wins over stale slice prose.** Durable contracts live in `AGENTS.md`
 and subsystem docs.
 
 ## Ground Rules
@@ -29,7 +29,7 @@ and subsystem docs.
 
 ## Gates (do not mix these)
 
-Canonical gate names used by agents and `CLAUDE.md`:
+Canonical gate names used by agents and `AGENTS.md`:
 
 | Gate | When | What |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ residuals `[ ]` until confirmed; they do not block slice-complete.
 
 ## Implementing a slice
 
-Route through the Claude subagents (see "Specialist Routing" in `CLAUDE.md`).
+Route through the project subagents (see "Routing" in `AGENTS.md`).
 
 1. **Open or add** `## Slice N: …`. Read Goal, Current foundation, and
    Architecture notes. Cross-read [ARCHITECTURE.md](ARCHITECTURE.md) and any
@@ -146,7 +146,7 @@ Current foundation (at slice start; landed APIs are in Status):
 - `GamePlayState` owns session chrome: `event_log`, `time_label`, FPS (`F2`). Pause/resume hardcodes `hud_*` ids plus that chrome.
 - `HarvestController` exposes `getProgress()` with no HUD widget.
 - `InventoryController` / `SocialController` own overlays and already write the GamePlayState event log by id. That stays out of `HudController`.
-- `.claude/rules/ui-controllers.md`: reusable gameplay UI flow belongs in controllers; one-off status text stays on the state.
+- `.cursor/rules/ui-controllers.mdc`: reusable gameplay UI flow belongs in controllers; one-off status text stays on the state.
 
 Architecture notes:
 
@@ -280,7 +280,7 @@ Checklist:
 - [x] `spawnNpc` helper; WorldPopulation / debug `R` / NPCSpawnEvent use it; MerchantSpawn stays sugar
 - [x] `WorldHarvestInit` extracted; `Tile::harvestableIndex` removed
 - [x] `behaviorType` / `homeRole` comments; monster/animal auto-register matches NPC
-- [x] Owning docs + CLAUDE.md updated (WorldManager stays coordinator; Slices 4–9 dump list)
+- [x] Owning docs + AGENTS.md updated (WorldManager stays coordinator; Slices 4–9 dump list)
 - [x] Tests updated in the same change
 
 Acceptance checks:
@@ -391,7 +391,7 @@ Checklist:
 - [x] Player faction standing sidecar (EDM storage; AIManager policy; not mixed into `getRelationshipLevel`)
 - [x] StanceChanged event + GamePlayState event log
 - [x] Collision remap from directed Hostile toward the player faction (not `faction == 1`)
-- [x] Owning docs updated (`docs/ai/AIManager.md`, `docs/ai/BehaviorModes.md`, `docs/controllers/SocialController.md`, `docs/events/EventManager.md`, `docs/managers/EntityDataManager.md`, `docs/world/WorldPopulation.md`, `.claude/rules/managers.md`)
+- [x] Owning docs updated (`docs/ai/AIManager.md`, `docs/ai/BehaviorModes.md`, `docs/controllers/SocialController.md`, `docs/events/EventManager.md`, `docs/managers/EntityDataManager.md`, `docs/world/WorldPopulation.md`, `.cursor/rules/managers.mdc`)
 - [x] Tests updated in the same change (populate faction, territory query, standing theft/gift/combat, StanceChanged payload, collision remap)
 
 Acceptance checks:
@@ -435,7 +435,7 @@ Checklist:
 - [x] Sampled WRM queries or main-thread snapshot; no per-entity per-frame worker WRM
 - [x] Depletion uses existing harvestable/EDM/`HarvestResourceEvent` path
 - [x] Scarcity event; player harvest emits it too
-- [x] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/ai/AIManager.md`, `docs/ai/BehaviorExecutionPipeline.md`, `docs/ai/BehaviorQuickReference.md`, `docs/managers/WorldResourceManager.md`, `docs/managers/EntityDataManager.md`, `docs/events/EventManager.md`, `docs/events/EventManager_QuickReference.md`, `docs/controllers/HarvestController.md`, `.claude/rules/managers.md`)
+- [x] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/ai/AIManager.md`, `docs/ai/BehaviorExecutionPipeline.md`, `docs/ai/BehaviorQuickReference.md`, `docs/managers/WorldResourceManager.md`, `docs/managers/EntityDataManager.md`, `docs/events/EventManager.md`, `docs/events/EventManager_QuickReference.md`, `docs/controllers/HarvestController.md`, `.cursor/rules/managers.mdc`)
 - [x] Tests updated in the same change (need decay, forage depletes, scarcity on player harvest, no worker WRM spam)
 
 Acceptance checks:
@@ -478,7 +478,7 @@ Architecture notes:
 
 Checklist:
 
-- [x] WP1 populate opt-out (`WorldGenerationConfig::populate`; demos and NPC-free fixtures; `TestPopulateFalseLoadsWorldWithoutNpcs`; `docs/managers/WorldManager.md`, `docs/world/WorldPopulation.md`, `.claude/rules/tests.md`)
+- [x] WP1 populate opt-out (`WorldGenerationConfig::populate`; demos and NPC-free fixtures; `TestPopulateFalseLoadsWorldWithoutNpcs`; `docs/managers/WorldManager.md`, `docs/world/WorldPopulation.md`, `.cursor/rules/tests.mdc`)
 - [x] WP2 player relations model (B1): no player faction, standing as source of truth, `recordPlayerIncident`, `hostileTowardPlayer`, collision from player relation, `StanceChangedEvent::towardPlayer`
 - [x] WP3 hostile scan cost + Attack detection range (`scanHostileInRadius`; bounded, detection-scaled acquisition; delete unlimited-range player fallback and `scanFactionInRadius`)
 - [x] WP4 forage correctness (merchant leash, full-inventory pre-check, lowest-index arbitration, forage test gaps)
@@ -502,7 +502,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test executables for each work package pass (45 test executables pass; `ai_collision_integration_tests` had an intermittent fixture crash, pre-existing and made more likely by WP1, fixed in c3fb5047 by running the fixture transition in production order — AIManager → EventManager → CollisionManager → PathfinderManager — then 40/40 clean runs)
 - [x] Slice reviewed (`game-systems-architect`) before commit (whole-slice review; close-out items applied)
 
-Status: Complete. WP1–WP9, the slice-complete gate, and the whole-slice review are done (commits e78445d8..9e22e7b8, fixture fix c3fb5047). Close-out fixed doc drift (`docs/review-non-issues.md`, `docs/ai/BehaviorModes.md`, `docs/gameStates/GamePlayState.md`, `.claude/rules/managers.md`) and two tests (`ForageDamageMidEpisodeKeepsNeedEntry` uses a real `DamageEvent`; `TestAINavigatesObstacleField` keeps its obstacles live and checks real penetration). Follow-ups live in Slices 6S, 6.1, 7, 8, 10, and 11 (see Architecture notes).
+Status: Complete. WP1–WP9, the slice-complete gate, and the whole-slice review are done (commits e78445d8..9e22e7b8, fixture fix c3fb5047). Close-out fixed doc drift (`docs/review-non-issues.md`, `docs/ai/BehaviorModes.md`, `docs/gameStates/GamePlayState.md`, `.cursor/rules/managers.mdc`) and two tests (`ForageDamageMidEpisodeKeepsNeedEntry` uses a real `DamageEvent`; `TestAINavigatesObstacleField` keeps its obstacles live and checks real penetration). Follow-ups live in Slices 6S, 6.1, 7, 8, 10, and 11 (see Architecture notes).
 
 ## Slice 6S: Static collision reads during pathfinding grid rebuilds
 
@@ -531,7 +531,7 @@ Checklist:
 - [x] Design: user-approved minimal plan (contract above) instead of a `cpp-design-specialist` round
 - [x] Rebuild workers read static collision data without racing main-thread mutation (gameplay rebuild joins inside `PathfinderManager::update()`; load rebuild stays in the paused window)
 - [x] Dirty regions from `CollisionObstacleChanged` / `TileChanged` are rebuilt by `PathfinderManager::update()`
-- [x] Owning docs updated (`docs/managers/CollisionManager.md`, `docs/managers/PathfinderManager.md`, `docs/ai/PathfindingSystem.md`, `docs/ARCHITECTURE.md`, `.claude/rules/managers.md`, `CLAUDE.md`)
+- [x] Owning docs updated (`docs/managers/CollisionManager.md`, `docs/managers/PathfinderManager.md`, `docs/ai/PathfindingSystem.md`, `docs/ARCHITECTURE.md`, `.cursor/rules/managers.mdc`, `AGENTS.md`)
 - [x] Tests updated in the same change (tile change and static add/remove applied after drain + `update()`; in-flight path request across a publish; EventOnly overlap on the hash path; no obstacle-event flood on world load; `TREE` / `ROCK` tile change keeps the static hash clean; `rebuildGrid()` / sleep waits for dirty rebuilds replaced by `update()`)
 
 Acceptance checks:
@@ -593,7 +593,7 @@ Goal: In `AIManager::processBatch`, a staggered selector can `switchBehavior` fr
 
 Current foundation:
 
-- `Behaviors::switchBehavior` + `AICommandBus`. Idle/Patrol/Guard already contain hardcoded switches (`src/ai/behaviors/*`). `AIManager::commitQueuedBehaviorTransitions()` clears behavior data before `init()`; new state is set after that commit (`CLAUDE.md`).
+- `Behaviors::switchBehavior` + `AICommandBus`. Idle/Patrol/Guard already contain hardcoded switches (`src/ai/behaviors/*`). `AIManager::commitQueuedBehaviorTransitions()` clears behavior data before `init()`; new state is set after that commit (`AGENTS.md`).
 - Slice 2 writes home role at populate/assign. Slices 4–6 supply environment, stance, need.
 - `PersonalityTraits` on `NPCMemoryData` (bravery, aggression, composure, loyalty) — written at spawn, read every frame.
 - Slice 6 need: EDM `SparseSidecar<NpcNeedData>` (`pressure`, `retryCooldown`, `failCount`, `returnBehavior`, plus Slice 6R `home` anchor and `leashRadius` — merchants 384 px, others 0 = unleashed) exists only for civilian Idle/Wander roles assigned by base name with the default config (`AIManager::syncNeedForRole`), or is seeded by `initForage` when missing. `Behaviors::tickNeed` grows pressure in the fused loop; `Behaviors::shouldStartForage(ctx, currentType)` is the hardcoded Forage entry inside `executeIdle`/`executeWander` (threshold `FORAGE_ENTER_THRESHOLD`, candidate pre-check, exponential backoff). Forage exits to `NpcNeedData.returnBehavior` with the default config, not to `homeRole`.

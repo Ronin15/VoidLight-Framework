@@ -1,12 +1,11 @@
 ---
 name: voidlight-quality-check
-description: Runs VoidLight-Framework quality checks - focused cppcheck and clang-tidy plus grep-based standards, threading, and architecture checks against the CLAUDE.md rules. Use when the user asks for a quality, standards, architecture, or cppcheck/clang-tidy pass, or when a branch is ready for merge/PR. Branch/PR gate - not for per-change or slice-complete checks.
-allowed-tools: [Bash, Read, Grep]
+description: Runs VoidLight-Framework quality checks - focused cppcheck and clang-tidy plus grep-based standards, threading, and architecture checks against the AGENTS.md rules. Use when the user asks for a quality, standards, architecture, or cppcheck/clang-tidy pass, or when a branch is ready for merge/PR. Branch/PR gate - not for per-change or slice-complete checks.
 ---
 
 # VoidLight-Framework Code Quality Check
 
-Enforces the rules in root `CLAUDE.md` plus the `.claude/rules/` file for each touched path (see the "Path Rules" table in `CLAUDE.md`). On conflict, those rules win over this skill.
+Enforces `AGENTS.md` plus the `.cursor/rules/*.mdc` file for each touched path (table at the top of `AGENTS.md`). On conflict, those rules win over this skill.
 
 Load references only when needed:
 

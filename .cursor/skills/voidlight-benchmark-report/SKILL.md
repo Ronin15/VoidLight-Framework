@@ -1,7 +1,6 @@
 ---
 name: voidlight-benchmark-report
 description: Writes a performance report for VoidLight-Framework from existing benchmark output in test_results/ (per-system tables, baseline deltas, run-to-run history, optional callgrind hotspots) into docs/performance_reports/. Use when the user asks for a performance report, milestone/release performance documentation, or a write-up of optimization results. Does not run benchmarks (use voidlight-benchmark-regression for that); not a per-change or slice-complete gate.
-allowed-tools: [Bash, Read, Write, Grep]
 ---
 
 # VoidLight-Framework Benchmark Report

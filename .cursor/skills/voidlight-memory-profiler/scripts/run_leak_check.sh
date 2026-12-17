@@ -49,12 +49,12 @@ fi
 
 TEST_PATTERN="${1:-*tests}"
 
-# valgrind is Linux-only. CLAUDE.md ("Sanitizers") documents the AddressSanitizer
+# valgrind is Linux-only. AGENTS.md ("Sanitizers") documents the AddressSanitizer
 # build used as the leak-detection path where valgrind is unavailable.
 SUPPRESSIONS_FILE="$BASE_DIR/tests/valgrind/valgrind_suppressions.supp"
 if ! command -v valgrind >/dev/null 2>&1; then
     echo -e "${RED}Error: valgrind not found (unavailable on macOS/darwin).${NC}"
-    echo -e "${YELLOW}Use the AddressSanitizer build from CLAUDE.md instead:${NC}"
+    echo -e "${YELLOW}Use the AddressSanitizer build from AGENTS.md instead:${NC}"
     echo '  cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug \'
     echo '    -DCMAKE_CXX_FLAGS="-D_GLIBCXX_DEBUG -fsanitize=address -fno-omit-frame-pointer -g" \'
     echo '    -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address" -DUSE_MOLD_LINKER=OFF && ninja -C build'

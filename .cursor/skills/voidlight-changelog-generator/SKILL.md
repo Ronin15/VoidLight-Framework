@@ -1,7 +1,6 @@
 ---
 name: voidlight-changelog-generator
 description: Writes a branch-scoped engineering changelog for VoidLight-Framework from git history into changelogs/CHANGELOG_<NAME>.md and updates the changelogs/CHANGELOG.md index, optionally with targeted test results and a game-systems-architect review. Use when the user asks to document a branch, prepare release/merge notes, or write a change report.
-allowed-tools: [Bash, Read, Write, Edit, Grep, Glob, AskUserQuestion, Agent]
 ---
 
 # VoidLight-Framework Changelog Generator
@@ -9,7 +8,9 @@ allowed-tools: [Bash, Read, Write, Edit, Grep, Glob, AskUserQuestion, Agent]
 Produces an engineering log: what changed, why, and the impact — stated factually. Do not
 frame entries as "problem → solution" bug reports. Do not commit anything.
 
-## Step 1 — Ask (one AskUserQuestion call)
+## Step 1 — Ask
+
+Ask only what the request left open.
 
 1. **Update name** — e.g. "World Update #N", "Performance Optimization", or custom. Becomes
    `CHANGELOG_<UPPER_SNAKE_NAME>.md`.
@@ -32,7 +33,7 @@ git diff --name-status main...HEAD
 Read diffs for the high-signal files (`git diff main...HEAD -- <path>`) rather than whole
 files. Group changes by system (`src/<subsystem>/`, `include/<subsystem>/`, `tests/`, `docs/`,
 `res/`). Note per-frame allocation changes, buffer reuse, WorkerBudget/ThreadSystem changes,
-event handler ownership, and API/behavior changes — use root `CLAUDE.md` rules as the lens,
+event handler ownership, and API/behavior changes — use `AGENTS.md` rules as the lens,
 don't restate them. Only report performance numbers that were measured or are evident from the
 code; otherwise describe the change qualitatively.
 
@@ -51,12 +52,10 @@ the Branch/PR gate. Record exact commands and results.
 
 ## Step 4 — Architect review (only if requested)
 
-Launch with the `Agent` tool, `subagent_type: game-systems-architect`, prompt along the lines of:
-
-> Review the changes on branch `<branch>` (`git diff main...HEAD`) for architecture coherence,
-> performance (per-frame allocations, buffer reuse), thread safety, cross-system integration,
-> and code quality against root CLAUDE.md and .claude/rules/. Return grades /10 per category, an
-> overall /100, strengths, observations, and recommended actions.
+Launch **game-systems-architect** on `git diff main...HEAD`. Ask for architecture coherence,
+performance (per-frame allocations, buffer reuse), thread safety, cross-system integration,
+and compliance with `AGENTS.md` and `.cursor/rules/`. Request grades /10 per category, an
+overall /100, strengths, observations, and recommended actions.
 
 Put the result in the "Architect Review Summary" section. Without a review, write
 "Not reviewed" and omit grades.

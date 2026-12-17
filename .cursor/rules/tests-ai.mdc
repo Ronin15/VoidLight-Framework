@@ -1,0 +1,11 @@
+---
+description: AI and behavior test contracts
+globs: tests/ai/**,tests/**/*Behavior*,tests/**/*AI*
+alwaysApply: false
+---
+
+# AI tests
+
+Refines `.cursor/rules/tests.mdc`. Also follow `.cursor/rules/ai.mdc`.
+
+Prove command-bus handoff, behavior transitions, state persistence, cache invalidation, and the worker/main-thread boundary. For a behavior bug, trace the executor, `AIManager` assign/commit, EDM state and config, and the authored data that affects it. Name the managers that path needs, in that order. When work crosses a thread or entity, cover both the queued command and the committed state. Assert visible results and invalidation, not private buffer layout.
