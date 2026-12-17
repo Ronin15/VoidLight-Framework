@@ -65,6 +65,8 @@ enum class SimulationTier : uint8_t {
 };
 ```
 
+The Background comment in `include/entities/EntityHandle.hpp` still says "position only, no collision". Background processing is the 10 Hz tick in [BackgroundSimulationManager](../managers/BackgroundSimulationManager.md): patrol dwell/travel, Forage frozen, velocity decay otherwise, and `Behaviors::tickNeed` when an entry exists.
+
 ## Public API Reference
 
 ### Construction

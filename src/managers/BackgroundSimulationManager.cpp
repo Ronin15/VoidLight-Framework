@@ -4,13 +4,54 @@
  */
 
 #include "managers/BackgroundSimulationManager.hpp"
+#include "ai/BehaviorExecutors.hpp"
+#include "ai/EnvironmentModifiers.hpp"
 #include "core/Logger.hpp"
 #include "core/ThreadSystem.hpp"
 #include "core/WorkerBudget.hpp"
+#include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
+#include "managers/PathfinderManager.hpp"
 #include <algorithm>
 #include <chrono>
 #include <format>
+
+namespace {
+
+// Same axis clamp as AIManager::update movement. A clamped axis zeroes that
+// velocity component. Not used for the Forage freeze.
+void clampBackgroundPosition(TransformData& transform, const EntityHotData& hot,
+    float worldWidth, float worldHeight) {
+    const float halfW = hot.halfWidth;
+    const float halfH = hot.halfHeight;
+    float minX = halfW;
+    float maxX = worldWidth - halfW;
+    float minY = halfH;
+    float maxY = worldHeight - halfH;
+    if (maxX < minX) {
+        minX = worldWidth * 0.5f;
+        maxX = minX;
+    }
+    if (maxY < minY) {
+        minY = worldHeight * 0.5f;
+        maxY = minY;
+    }
+
+    const float x = transform.position.getX();
+    const float y = transform.position.getY();
+    const float clampedX = std::clamp(x, minX, maxX);
+    const float clampedY = std::clamp(y, minY, maxY);
+    transform.position.setX(clampedX);
+    transform.position.setY(clampedY);
+    if (clampedX != x) {
+        transform.velocity.setX(0.0f);
+    }
+    if (clampedY != y) {
+        transform.velocity.setY(0.0f);
+    }
+}
+
+} // namespace
 
 
 // ============================================================================
@@ -35,6 +76,10 @@ bool BackgroundSimulationManager::init() {
     m_referencePointSet = false;
     m_framesSinceTierUpdate = 0;
     m_accumulator = 0.0;
+    m_moveSpeedScale = 1.0f;
+    m_cautionScale = 1.0f;
+    m_worldWidth = 32000.0f;
+    m_worldHeight = 32000.0f;
     m_hasNonActiveEntities.store(false, std::memory_order_release);
     m_globallyPaused.store(false, std::memory_order_release);
 
@@ -64,6 +109,11 @@ void BackgroundSimulationManager::clean() {
     m_backgroundIndices.clear();
     m_backgroundIndices.shrink_to_fit();
 
+    m_moveSpeedScale = 1.0f;
+    m_cautionScale = 1.0f;
+    m_worldWidth = 32000.0f;
+    m_worldHeight = 32000.0f;
+
     m_initialized.store(false, std::memory_order_release);
     BGSIM_INFO("BackgroundSimulationManager cleaned up");
 }
@@ -76,6 +126,10 @@ void BackgroundSimulationManager::prepareForStateTransition() {
     m_framesSinceTierUpdate = 0;
     m_referencePointSet = false; // Force reference point update on next state
     m_accumulator = 0.0; // Reset timing for clean start
+    m_moveSpeedScale = 1.0f;
+    m_cautionScale = 1.0f;
+    m_worldWidth = 32000.0f;
+    m_worldHeight = 32000.0f;
     BGSIM_INFO("State transition preparation complete");
 }
 
@@ -122,7 +176,32 @@ void BackgroundSimulationManager::update(const Vector2D& referencePoint, float d
     }
 }
 
+void BackgroundSimulationManager::publishBackgroundFrameCaches() {
+    m_moveSpeedScale = 1.0f;
+    m_cautionScale = 1.0f;
+    if (AIManager::Instance().isInitialized()) {
+        const EnvironmentSnapshot& snapshot = AIManager::Instance().getEnvironmentSnapshot();
+        m_moveSpeedScale = snapshot.moveSpeedScale;
+        m_cautionScale = snapshot.cautionScale;
+    }
+
+    m_worldWidth = 32000.0f;
+    m_worldHeight = 32000.0f;
+    PathfinderManager& pathfinder = PathfinderManager::Instance();
+    if (pathfinder.isInitialized()) {
+        float width = 0.0f;
+        float height = 0.0f;
+        if (pathfinder.getCachedWorldBounds(width, height) && width > 0.0f && height > 0.0f) {
+            m_worldWidth = width;
+            m_worldHeight = height;
+        }
+    }
+}
+
 void BackgroundSimulationManager::processBackgroundEntities(float fixedDeltaTime) {
+    // Main thread. Workers of this joined batch only read the published values.
+    publishBackgroundFrameCaches();
+
     auto t0 = std::chrono::steady_clock::now();
 
     // Get background tier indices from EntityDataManager
@@ -347,32 +426,63 @@ void BackgroundSimulationManager::processBatch(float deltaTime,
 
 void BackgroundSimulationManager::simulateNPC(float deltaTime, size_t index) {
     auto& edm = EntityDataManager::Instance();
-    auto& transform = edm.getTransformByIndex(index);
+    auto& hot = edm.getHotDataByIndex(index);
+    auto& transform = hot.transform;
 
-    // Simplified NPC simulation for background tier:
-    // - Apply basic velocity to position (no collision detection)
-    // - Gradual velocity decay (simulates slowing down)
-    // - No AI behavior execution (too expensive)
-
-    // Store previous position for interpolation (if entity becomes Active again)
+    // Store previous position for interpolation (if entity becomes Active again).
     transform.previousPosition = transform.position;
 
-    // Apply velocity with decay
-    constexpr float VELOCITY_DECAY = 0.98f; // 2% decay per frame
-    constexpr float MIN_VELOCITY_SQ = 0.1f; // Stop if velocity is negligible
-
-    float velMagSq = transform.velocity.getX() * transform.velocity.getX() +
-        transform.velocity.getY() * transform.velocity.getY();
-
-    if (velMagSq > MIN_VELOCITY_SQ) {
-        // Apply velocity to position
-        transform.position = transform.position + (transform.velocity * deltaTime);
-
-        // Decay velocity
-        transform.velocity = transform.velocity * VELOCITY_DECAY;
-    } else {
-        // Stop movement
+    const BehaviorConfigRef configRef = edm.getBehaviorConfigRef(index);
+    if (configRef.type == BehaviorType::Forage) {
+        // Hold ForageStateData. Need still ticks below. No integration.
         transform.velocity = Vector2D(0.0f, 0.0f);
+    } else if (configRef.type == BehaviorType::Patrol) {
+        VoidLight::PatrolStateData& patrol = edm.getPatrolState(configRef.index);
+        const VoidLight::PatrolBehaviorConfig& config = edm.getPatrolConfig(configRef.index);
+
+        const Vector2D target = patrol.patrolTargets[patrol.currentPatrolIndex % 4];
+        float moveSpeed = edm.getBehaviorData(index).moveSpeed;
+        if (moveSpeed == 0.0f) {
+            moveSpeed = edm.getCharacterDataByIndex(index).moveSpeed;
+        }
+        const float speed = moveSpeed * m_moveSpeedScale;
+        const float dwell = applyCautionScale(config.waypointCooldown, m_cautionScale);
+
+        const Vector2D offset = target - transform.position;
+        const float distance = offset.length();
+        if (distance <= config.waypointReachedRadius || distance <= 0.001f) {
+            transform.velocity = Vector2D(0.0f, 0.0f);
+            patrol.patrolMoveTimer += deltaTime;
+            if (patrol.patrolMoveTimer >= dwell) {
+                patrol.currentPatrolIndex = (patrol.currentPatrolIndex + 1) % 4;
+                patrol.patrolMoveTimer = 0.0f;
+                patrol.currentPatrolTarget = patrol.patrolTargets[patrol.currentPatrolIndex];
+            }
+        } else {
+            transform.velocity = offset.normalized() * speed;
+            transform.position = transform.position + (transform.velocity * deltaTime);
+            clampBackgroundPosition(transform, hot, m_worldWidth, m_worldHeight);
+        }
+    } else {
+        // Apply velocity with decay. Not used for Patrol travel or Forage.
+        constexpr float VELOCITY_DECAY = 0.98f; // 2% decay per step
+        constexpr float MIN_VELOCITY_SQ = 0.1f; // Stop if velocity is negligible
+
+        const float velX = transform.velocity.getX();
+        const float velY = transform.velocity.getY();
+        const float velMagSq = velX * velX + velY * velY;
+
+        if (velMagSq > MIN_VELOCITY_SQ) {
+            transform.position = transform.position + (transform.velocity * deltaTime);
+            transform.velocity = transform.velocity * VELOCITY_DECAY;
+        } else {
+            transform.velocity = Vector2D(0.0f, 0.0f);
+        }
+        clampBackgroundPosition(transform, hot, m_worldWidth, m_worldHeight);
+    }
+
+    if (NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(index))) {
+        Behaviors::tickNeed(*need, deltaTime);
     }
 }
 

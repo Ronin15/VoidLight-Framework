@@ -15,8 +15,14 @@
  *
  * Processing differences by tier:
  * - Active: Full AI, collision, rendering (handled by AIManager, CollisionManager)
- * - Background: Position-only updates, no collision, no rendering (this manager)
+ * - Background: Patrol dwell and direct travel when the current behavior is
+ *   Patrol, Forage state held frozen, velocity decay otherwise, and
+ *   Behaviors::tickNeed when an NpcNeedData entry exists. No collision,
+ *   pathfinding, or behavior executors (this manager)
  * - Hibernated: No updates, data stored only
+ *
+ * The main thread publishes move-speed scale, caution scale, and the world box
+ * once per background batch. Workers only read those values.
  *
  * Threading Model (follows AIManager pattern):
  * - Uses WorkerBudget for adaptive batch sizing
@@ -225,6 +231,9 @@ private:
     // Core processing (called when accumulator triggers update)
     void processBackgroundEntities(float fixedDeltaTime);
 
+    // Main thread, before the joined batch. Workers only read the result.
+    void publishBackgroundFrameCaches();
+
     // Batch processing (follows AIManager pattern)
     void processSingleThreaded(float deltaTime, const std::vector<size_t>& indices);
     void processMultiThreaded(float deltaTime, const std::vector<size_t>& indices,
@@ -272,6 +281,13 @@ private:
 
     // Reusable buffers (avoid per-frame allocation)
     std::vector<size_t> m_backgroundIndices;
+
+    // Published on the main thread at the start of each background batch.
+    // Fallback matches AIManager::update when those managers are not up.
+    float m_moveSpeedScale{1.0f};
+    float m_cautionScale{1.0f};
+    float m_worldWidth{32000.0f};
+    float m_worldHeight{32000.0f};
 
     // Performance tracking
     PerfStats m_perf;

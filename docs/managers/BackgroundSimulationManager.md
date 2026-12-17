@@ -13,7 +13,7 @@ BackgroundSimulationManager processes entities that are outside the active camer
 | Tier | Manager | Update Rate | Features |
 |------|---------|-------------|----------|
 | **Active** | AIManager, CollisionManager | 60 Hz | Full AI, collision, rendering |
-| **Background** | BackgroundSimulationManager | 10 Hz | Position-only updates, no collision |
+| **Background** | BackgroundSimulationManager | 10 Hz | Patrol dwell/travel, Forage frozen, velocity decay otherwise, need growth; no collision |
 | **Hibernated** | None | 0 Hz | Data stored only, no processing |
 
 ## Simulation Tier Details
@@ -31,19 +31,27 @@ Entities in the Active tier receive full simulation:
 ### Background Tier
 
 Entities in the Background tier receive reduced simulation:
-- **Position Updates**: Simplified movement (continue current velocity)
-- **No Collision**: Skipped to reduce CPU cost
+- **Previous position**: Every alive Background NPC stores `previousPosition` before the branch.
+- **Patrol**: Only when `BehaviorConfigRef::type` is `Patrol`. Dwell uses `applyCautionScale(waypointCooldown, cautionScale)` (default 0.75 s). Travel is direct toward `patrolTargets[currentPatrolIndex % 4]` at `moveSpeed * moveSpeedScale`, where `moveSpeed` is `behaviorData.moveSpeed`, or `CharacterData::moveSpeed` when behavior move speed is 0. No pathfinding, no teleport, and travel does not apply the 0.98 velocity decay.
+- **Forage**: Frozen. `ForageStateData` is left unchanged, velocity is cleared, and position is not integrated. Returning to Active does not restore the home role; the next Active `executeForage` revalidates the target.
+- **Everyone else**: While speed squared is above 0.1, `position += velocity * dt` and then `velocity *= 0.98`. Otherwise velocity is cleared and position is not integrated. Then the clamp.
+- **Need**: Every alive Background NPC with an `NpcNeedData` entry calls `Behaviors::tickNeed`. That grows pressure and counts the retry cooldown down. It does not switch behavior. Hibernated NPCs are not ticked.
+- **Clamp**: Patrol travel and the velocity-decay path clamp to the pathfinder grid extents when `PathfinderManager` is initialized and the grid is positive, otherwise 32000×32000. A clamped axis zeroes that velocity component. The Forage freeze is not clamped.
+- **No Collision**: Skipped to reduce CPU cost. No `Behaviors::execute*`, harvest enqueue, or path requests.
 - **No Rendering**: Off-screen
-- **Update Rate**: 10 Hz (configurable)
-- **State Preservation**: Behavior state maintained in EDM
+- **Update Rate**: 10 Hz (configurable). One accumulator step advances an index at most once.
+- **State Preservation**: Behavior pools stay with EDM. A tier change does not re-init behavior.
 
-**When to use**: Entities outside the visible area but still in the "active world" zone. Maintains world consistency (NPCs continue patrolling, animals continue grazing) without full simulation cost.
+Scales and the world box are published on the main thread at the start of each background batch (`AIManager::getEnvironmentSnapshot()` when that manager is initialized, otherwise 1). Workers only read the published values. `prepareForStateTransition()` still waits, clears the index buffer, zeroes the accumulator, and resets the published values to 1, 1, 32000, 32000.
+
+**When to use**: Entities outside the visible area but still in the "active world" zone. Maintains world consistency (NPCs continue a patrol route, need keeps growing) without full simulation cost.
 
 **What Background Entities Do**:
 ```cpp
-// Simplified Background tier update (simulateNPC)
-void BackgroundSimulationManager::simulateNPC(float dt, size_t index);
-// Position integration + 0.98 velocity decay at 10 Hz. No AI, no collision.
+// Background tier update (simulateNPC), fixedDt = update interval (0.1 s at 10 Hz)
+void BackgroundSimulationManager::simulateNPC(float fixedDt, size_t index);
+// Forage: freeze. Patrol: dwell or direct travel. Else: velocity decay.
+// Then Behaviors::tickNeed when an NpcNeedData entry exists. No AI executors.
 ```
 
 ### Hibernated Tier
@@ -61,17 +69,17 @@ Entities in the Hibernated tier receive no updates:
 Entities automatically transition between tiers based on distance from the reference point (usually the player):
 
 ```
-Distance from player:
-├─ 0 to activeRadius       → Active (full simulation)
-├─ activeRadius to backgroundRadius → Background (10Hz position)
-└─ > backgroundRadius      → Hibernated (no updates)
+Distance from reference point:
+├─ 0 to activeRadius                → Active (full AI, collision, render)
+├─ activeRadius to backgroundRadius → Background (10 Hz: patrol dwell/travel, Forage frozen, decay otherwise, tickNeed)
+└─ > backgroundRadius               → Hibernated (no updates)
 ```
 
 **Transition Events**:
-- **Active → Background**: Entity leaves visible area, continues with simplified updates
-- **Background → Hibernated**: Entity far enough to stop all processing
-- **Hibernated → Background**: Entity approaching active zone, begin position updates
-- **Background → Active**: Entity visible, resume full AI/collision
+- **Active → Background**: Leaves the active radius. Patrol dwells or travels, Forage stays frozen, other behaviors keep velocity decay, and `tickNeed` runs when an `NpcNeedData` entry exists.
+- **Background → Hibernated**: Far enough that processing stops.
+- **Hibernated → Background**: Enters the background ring. The Background tick starts: patrol dwell/travel, Forage stays frozen, decay otherwise, and `tickNeed` when an entry exists.
+- **Background → Active**: Enters the active radius. The index list changes and behavior is not re-inited. Full AI and collision resume.
 
 ### Tier Configuration
 
@@ -138,7 +146,8 @@ GameEngine::update()
             │   └─► EntityDataManager::updateSimulationTiers()
             │
             └─► Phase 2: Background entity processing (10 Hz)
-                └─► Simplified position updates
+                ├─► Publish scales and world box (main thread)
+                └─► Patrol / Forage freeze / velocity decay + tickNeed
 ```
 
 ## Public API Reference
@@ -315,7 +324,7 @@ backgroundRadius = halfDiagonal * 2.0f;  // Pre-loading zone
 ```
 Distance from reference point:
 ├─ 0 to activeRadius       → Active tier (full processing)
-├─ activeRadius to backgroundRadius → Background tier (10Hz)
+├─ activeRadius to backgroundRadius → Background tier (10 Hz patrol / Forage freeze / decay + tickNeed)
 └─ > backgroundRadius      → Hibernated tier (no processing)
 ```
 

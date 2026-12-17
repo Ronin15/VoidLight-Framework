@@ -117,9 +117,10 @@ slice's scope. Slices 1–5 are implemented (Slice 1 visual confirm leftover).
 Slice 6 (survival/forage) is implemented and reviewed. Slice 6R (cohesion
 corrections to Slices 2–6) is complete. Slice 6S is complete. Slice 6.1
 (harvestable respawn) is complete. Slice 7 (autonomous decision) is complete.
-Slices 9–11 are the core-scale pass and come next, in that order. Slices 8 and
-12 are the feature and controller pass and follow 11. Further feature
-controllers wait until 9–11 have landed. Do not pull a later slice forward. Do
+Slice 9 (background-tier simulation) is complete. Slices 10–11 are the rest of
+the core-scale pass and come next, in that order. Slices 8 and 12 are the
+feature and controller pass and follow 11. Further feature controllers wait
+until 10–11 have landed. Do not pull a later slice forward. Do
 not rebuild the stance table, the need sidecar, the harvestable snapshot, or
 `HarvestCommit`.
 
@@ -457,7 +458,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: `behavior_functionality_tests`, plus harvest tests if the player signal changes
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Implemented and reviewed (two rounds). Round 1 Mediums (rejection/stall loop, same-frame need hitch + whole-world scans, preset loss on Forage return) fixed; round 2 found no production defects — follow-up tests pin the 512 px grid against the commit reserve rule across cell boundaries and the need-seed stagger. Slice-complete gate green. Need is an EDM `SparseSidecar<NpcNeedData>` for civilian (`CreatureCategory::NPC`) Idle/Wander roles assigned by base name with the default config (presets and explicit configs carry no need, so Forage's default-config return never discards them); new entries get a deterministic per-entity pressure stagger (up to 30 s) so co-spawned NPCs do not cross the threshold on one frame. Forage entry is decided inside `executeIdle`/`executeWander` with a candidate pre-check and exponential backoff (15 s doubling, 240 s cap); candidates must keep `NPC_HARVEST_RESERVE` other nodes within 512 px of themselves (the commit's own rule), and a Forage episode gives up after 3 rejected commits or far stalls, so neither empty areas nor rejection/stall loops cause Forage churn. The snapshot is grid-bucketed (512 px cells), so scans touch at most 3×3 cells; exit returns to the recorded Idle/Wander origin, not `homeRole` (Slice 7). Workers read an AIManager harvestable snapshot rebuilt only on WRM version change; harvests commit on the main thread through the world-layer `HarvestCommit::commit`, shared with `HarvestController`. `EventTypeId::Scarcity` fires on any depletion leaving fewer than 2 available nodes (any kind) within 512 px; GamePlayState logs player-relevant ones. **Decision (economy protection):** NPC commits enforce an area reserve `NPC_HARVEST_RESERVE = 1` per 512 px, so NPCs never take the last local node; the player may. There is no respawn until Slice 6.1. `BehaviorType::Forage = 8` shifts `Custom`/`COUNT` (raw `uint8_t` saves need remapping). Background-tier NPCs do not tick need (Slice 9).
+Status: Implemented and reviewed (two rounds). Round 1 Mediums (rejection/stall loop, same-frame need hitch + whole-world scans, preset loss on Forage return) fixed; round 2 found no production defects — follow-up tests pin the 512 px grid against the commit reserve rule across cell boundaries and the need-seed stagger. Slice-complete gate green. Need is an EDM `SparseSidecar<NpcNeedData>` for civilian (`CreatureCategory::NPC`) Idle/Wander roles assigned by base name with the default config (presets and explicit configs carry no need, so Forage's default-config return never discards them); new entries get a deterministic per-entity pressure stagger (up to 30 s) so co-spawned NPCs do not cross the threshold on one frame. Forage entry is decided inside `executeIdle`/`executeWander` with a candidate pre-check and exponential backoff (15 s doubling, 240 s cap); candidates must keep `NPC_HARVEST_RESERVE` other nodes within 512 px of themselves (the commit's own rule), and a Forage episode gives up after 3 rejected commits or far stalls, so neither empty areas nor rejection/stall loops cause Forage churn. The snapshot is grid-bucketed (512 px cells), so scans touch at most 3×3 cells; exit returns to the recorded Idle/Wander origin, not `homeRole` (Slice 7). Workers read an AIManager harvestable snapshot rebuilt only on WRM version change; harvests commit on the main thread through the world-layer `HarvestCommit::commit`, shared with `HarvestController`. `EventTypeId::Scarcity` fires on any depletion leaving fewer than 2 available nodes (any kind) within 512 px; GamePlayState logs player-relevant ones. **Decision (economy protection):** NPC commits enforce an area reserve `NPC_HARVEST_RESERVE = 1` per 512 px, so NPCs never take the last local node; the player may. There is no respawn until Slice 6.1. `BehaviorType::Forage = 8` shifts `Custom`/`COUNT` (raw `uint8_t` saves need remapping). Background-tier need growth is Slice 9.
 
 **Decision (Slice 6R, WP4):** merchant need entries carry a home anchor and a 384 px forage leash (other roles 0 = unleashed). NPC harvest commits pre-check inventory capacity and abandon without depleting the node when the yield would not fit; arbitration picks the lowest harvester EDM index.
 
@@ -699,37 +700,45 @@ Goal: `BackgroundSimulationManager` at 10 Hz advances patrol waypoint progress a
 
 Current foundation:
 
-- `BackgroundSimulationManager::simulateNPC` integrates `position += velocity * dt` with 0.98 velocity decay at 10 Hz (`src/managers/BackgroundSimulationManager.cpp`). `processBatch` already filters by kind/alive. WorkerBudget already applies. `prepareForStateTransition()` exists.
-- Patrol persistent waypoints live in `PatrolStateData` (`patrolTargets[4]`, `currentPatrolIndex`, `patrolMoveTimer`) — not the EDM nav waypoint slot, which pathfinder overwrites (`include/ai/BehaviorStateData.hpp`).
-- Slice 2 population + default Active then BSM retier. Slice 6 need sidecar: `NpcNeedData` in EDM; growth policy is `Behaviors::tickNeed` (pressure **grows** toward 1; it does not decay). Active-tier ticking happens only in the AIManager fused loop, so Background NPCs freeze their need today.
-- Slice 6 Forage state (`ForageStateData`) and the `AICommandBus` harvest channel are Active-tier only; harvest depletion goes through main-thread `HarvestCommit::commit`.
-- Hibernated tier is data-only (no updates). Keep that.
+- `BackgroundSimulationManager::simulateNPC` (`src/managers/BackgroundSimulationManager.cpp:427`) runs on the 10 Hz accumulator (`m_updateInterval`, default 0.1 s). Hibernated NPCs stay off the batch. Returning to Active writes `EntityHotData::tier` and rebuilds the tier index lists (`EntityDataManager::updateSimulationTiers`, `src/managers/EntityDataManager.cpp:4290`); behavior is not re-inited.
+- **Forage** when `BehaviorConfigRef::type == Forage` (`src/managers/BackgroundSimulationManager.cpp:436`): `ForageStateData` is not written, velocity is cleared, and position is not integrated. Need still grows. Retier to Active does not call `restoreHomeRole`, `switchBehavior`, or `initForage`. The next Active `executeForage` revalidates `Moving` and `Harvesting` (`src/ai/behaviors/ForageBehavior.cpp:397`, `:448`).
+- **Patrol** only when the current type is Patrol (`src/managers/BackgroundSimulationManager.cpp:439`). Home role is not read. Dwell is `applyCautionScale(waypointCooldown, cautionScale)` (default 0.75 s). One accumulator step advances the index at most once and leaves the NPC on the waypoint for that step. Travel is direct at `moveSpeed * moveSpeedScale`, where `moveSpeed` is `behaviorData.moveSpeed`, or `CharacterData::moveSpeed` when behavior move speed is 0. No 0.98 decay and no path. `patrolThrottleTimer`, `patrolTargets`, `assignedPosition`, and `PathData` are left alone.
+- **Everyone else** (`src/managers/BackgroundSimulationManager.cpp:466`): while speed squared is above 0.1, `position += velocity * dt` and then `velocity *= 0.98`; otherwise velocity is cleared and position is not integrated. Then the same clamp.
+- **Need:** `Behaviors::tickNeed` when `npcNeedSidecar().get(index)` is non-null (`src/managers/BackgroundSimulationManager.cpp:484`). No entry means no call. It does not switch behavior. Active need ticks stay in the AI fused loop (`src/managers/AIManager.cpp:2400`).
+- Patrol travel and the decay path clamp to the pathfinder grid extents when `PathfinderManager` is initialized and width and height are positive, otherwise 32000×32000 (`publishBackgroundFrameCaches`, `src/managers/BackgroundSimulationManager.cpp:179`). A clamped axis zeroes that velocity component. The Forage freeze is not clamped. Scales come from `AIManager::getEnvironmentSnapshot()` when that manager is initialized, otherwise 1. Those four values are published on the main thread at the start of `processBackgroundEntities` (`src/managers/BackgroundSimulationManager.cpp:203`).
+- `init`, `clean`, and `prepareForStateTransition` reset the four published floats to 1, 1, 32000, 32000. Transition still waits, clears the index buffer, and zeroes the accumulator (`src/managers/BackgroundSimulationManager.cpp:121`).
+- Reader contract: `docs/managers/BackgroundSimulationManager.md`. Need sentence: `docs/ai/BehaviorModes.md`.
 
 Architecture notes:
 
-- Extend `simulateNPC` (not a new function name unless design requires it) to: (1) if the NPC’s current or home behavior is Patrol and `PatrolStateData` is present, advance `patrolMoveTimer` at 10 Hz and, when dwell expires, wrap `currentPatrolIndex` and set position/velocity toward `patrolTargets[index]` without collision or pathfinder; (2) advance Slice 6 need by calling `Behaviors::tickNeed` (do not duplicate the policy in BSM). Do not call Guard/Attack/Forage executors.
-- Background NPCs mid-Forage: do not deplete from the Background tier. Either hold Forage state frozen until the NPC returns to Active (its target is revalidated against the snapshot there), or reset it to `returnBehavior` on retier — decide in design and test it.
-- Clamp the interpolated position to world bounds already cached by other managers; do not query `CollisionManager`.
-- Files: `include/managers/BackgroundSimulationManager.hpp`, `src/managers/BackgroundSimulationManager.cpp`, `docs/managers/BackgroundSimulationManager.md`, `tests/managers/BackgroundSimulationManagerTests.cpp`. Do **not** add background-tick hooks to WorldManager.
-- Out of scope: Hibernated-tier AI, a second simulation manager, stance pulses, spatial-hash rebuilds.
+- No new public function. This tier does not call `Behaviors::execute*`, CollisionManager, a path request, harvest enqueue, or WorldManager.
+- Files: `include/managers/BackgroundSimulationManager.hpp`, `src/managers/BackgroundSimulationManager.cpp`, `docs/managers/BackgroundSimulationManager.md`, `docs/ai/BehaviorModes.md`, `tests/managers/BackgroundSimulationManagerTests.cpp`. No background-tick hook on WorldManager.
+- Out of scope: Hibernated-tier AI, a second simulation manager, stance pulses, spatial-hash rebuilds, Slice 10 inventory consumption, and the `generateRandomWaypoint` pixel multiply.
 
 Checklist:
 
-- [ ] Background tick: patrol progress (`PatrolStateData`) + need growth via `Behaviors::tickNeed`
-- [ ] Background handling of NPCs in Forage (frozen or reset; no Background-tier depletion)
-- [ ] No collision/pathfinding/full executors on Background
-- [ ] Unload / `prepareForStateTransition()` still clears
-- [ ] Owning docs updated
-- [ ] Tests updated in the same change (off-screen patrol index/need advance vs velocity-only; Forage on retier; unload)
+- [x] Background tick: patrol progress (`PatrolStateData`) + need growth via `Behaviors::tickNeed`
+- [x] Background handling of NPCs in Forage (frozen or reset; no Background-tier depletion)
+- [x] No collision/pathfinding/full executors on Background
+- [x] Unload / `prepareForStateTransition()` still clears
+- [x] Owning docs updated
+- [x] Tests updated in the same change (off-screen patrol index/need advance vs velocity-only; Forage on retier; unload)
 
 Acceptance checks:
 
-- [ ] An NPC that leaves Active, spends time in Background, and returns has advanced patrol index and/or need versus velocity-only
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `background_simulation_manager_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] An NPC that leaves Active, spends time in Background, and returns has advanced patrol index and/or need versus velocity-only
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `background_simulation_manager_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 2 and 6. Scheduled after Slice 7. First unit of the core-scale pass.
+Residual notes (ship — not open design):
+
+- Same-frame double need tick when a tier rebuild moves an NPC Active → Background and the 10 Hz step lands in that same `BackgroundSimulationManager::update`. AI already ticked need (`src/managers/AIManager.cpp:2400`) because `GameEngine::update` runs AI before this manager (`src/core/GameEngine.cpp:1150`, `:1190`). `simulateNPC` can tick again (`src/managers/BackgroundSimulationManager.cpp:484`). Existing update order.
+- Pathfinder-extents and environment-scale branches in `publishBackgroundFrameCaches` (`src/managers/BackgroundSimulationManager.cpp:182`, `:190`) are untested. `background_simulation_manager_tests` does not initialize AIManager or PathfinderManager. The clamp test covers the 32000 fallback.
+- `include/entities/EntityHandle.hpp:63` still says Background is "position only, no collision".
+- `generateRandomWaypoint` (`src/ai/behaviors/PatrolBehavior.cpp:27`) multiplies `Behaviors::getCachedWorldBounds`, which `WorldManager::getWorldBounds` already returns in pixels (`src/managers/WorldManager.cpp:604`), by `TILE_SIZE`. Separate PatrolBehavior change.
+
+Status: Complete — implemented and reviewed (no High or Medium findings; the Low tier-diagram drift is folded into `docs/managers/BackgroundSimulationManager.md`). Docs aligned to landed code. Owner commit remaining.
 
 ## Slice 10: NPC inventory consumption
 
