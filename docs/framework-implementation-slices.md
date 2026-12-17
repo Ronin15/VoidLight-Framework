@@ -117,7 +117,9 @@ slice's scope. Slices 1–5 are implemented (Slice 1 visual confirm leftover).
 Slice 6 (survival/forage) is implemented and reviewed. Slice 6R (cohesion
 corrections to Slices 2–6) is complete. Slice 6S is complete. Slice 6.1
 (harvestable respawn) is complete. Slice 7 (autonomous decision) is complete.
-Slices 8–12 stay scheduled in the order below. Do not pull them forward. Do
+Slices 9–11 are the core-scale pass and come next, in that order. Slices 8 and
+12 are the feature and controller pass and follow 11. Further feature
+controllers wait until 9–11 have landed. Do not pull a later slice forward. Do
 not rebuild the stance table, the need sidecar, the harvestable snapshot, or
 `HarvestCommit`.
 
@@ -136,11 +138,11 @@ order; do not pull a later slice forward unless this file is updated first.
 | 6S Static collision reads during grid rebuilds | — | 6R |
 | 6.1 Harvestable respawn | 6, 6S | 6S |
 | 7 Autonomous decision | 2, 4, 5, 6 | 6.1 |
-| 8 Production minimap | 2 (5 for faction-colored dots) | 7 |
-| 9 Background-tier simulation | 2, 6 | 8 |
+| 9 Background-tier simulation | 2, 6 | 7 |
 | 10 NPC inventory consumption | 6 | 9 |
 | 11 Monster and animal faction ids | 5 | 10; before any production `createMonster` / `createAnimal` caller |
-| 12 Weather particle intensity | — | 11 |
+| 8 Production minimap | 2 (5 for faction-colored dots) | 11 |
+| 12 Weather particle intensity | — | 8 |
 
 ## Slice 1: Gameplay HUD ownership and vitals cohesion
 
@@ -689,7 +691,7 @@ Acceptance checks:
 - [ ] Slice reviewed (`game-systems-architect`) before commit
 - [ ] Interactive visual confirmation in `VoidLight_Template`
 
-Status: Not started. Data depends on Slice 2; faction-colored dots depend on Slice 5. Scheduled after Slice 7.
+Status: Not started. Data depends on Slice 2; faction-colored dots depend on Slice 5. Scheduled after Slice 11 (feature and controller pass).
 
 ## Slice 9: Background-tier simulation
 
@@ -727,7 +729,7 @@ Acceptance checks:
 - [ ] Targeted Boost.Test: `background_simulation_manager_tests`
 - [ ] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 2 and 6. Scheduled after Slice 8.
+Status: Not started. Depends on Slices 2 and 6. Scheduled after Slice 7. First unit of the core-scale pass.
 
 ## Slice 10: NPC inventory consumption
 
@@ -743,11 +745,12 @@ Architecture notes:
 
 - Consumption policy (what an NPC consumes, when, and how it lowers need) is `Behaviors::` / AI policy; EDM stays storage (inventory mutation through existing EDM inventory APIs on the main thread, emitting `ResourceChangeEvent` like the harvest commit).
 - Decide in design whether consumption runs on need crossing, on forage abandon for a full inventory, or as a selector option (Slice 7), and whether merchants sell/stock instead of consume.
+- Slice 9 grows need on the Background tier while inventory can stay full. Design states whether consumption runs for a Background NPC on the main thread or only after that NPC returns to Active. Background consumption does not deplete a node and does not run a forage executor.
 - Out of scope: crafting, shop simulation, player economy HUD.
 
 Checklist:
 
-- [ ] Design: consumption trigger, owner, and interaction with the Slice 7 forage score
+- [ ] Design: consumption trigger, owner, interaction with the Slice 7 forage score, and whether a Background NPC (Slice 9) consumes on the main thread or only after returning to Active
 - [ ] Main-thread consumption that frees inventory and lowers need; `ResourceChangeEvent` emitted
 - [ ] Full-inventory foragers resume foraging after consumption instead of retrying every 240 s
 - [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/ai/AIManager.md`, `docs/managers/EntityDataManager.md`)
@@ -828,4 +831,4 @@ Acceptance checks:
 - [ ] Targeted Boost.Test: `particle_manager_weather_tests`, `particle_manager_core_tests`, `particle_manager_threading_tests`
 - [ ] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Scheduled after Slice 11. Follow-up from the post-6R weather variant fix.
+Status: Not started. Scheduled after Slice 8 (feature and controller pass). Follow-up from the post-6R weather variant fix.
