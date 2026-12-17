@@ -22,8 +22,5 @@ bin/
 *.log
 res/*.json
 
-# Claude Code personal settings
-.claude/settings.local.json
-
 # Working design, landing, and review reports
 .grok/reports/
