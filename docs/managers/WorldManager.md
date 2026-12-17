@@ -102,6 +102,15 @@ not a `GamePlayState` tile loop.
   `getPopulatedNpcCount(worldId)` for the populate registry; `getSettlements()`,
   `findSettlementAtTile`, and `findSettlementAtPixel` for the current world
   (same current-world rule as `getTileCopyAt`).
+- Discovery bits live on `WorldData`, not in this manager. `loadNewWorld`
+  allocates them in `WorldGenerator::generateNoiseMaps` immediately after the
+  tile grid. `unloadWorldLocked` calls `clearDiscovery()` (zeroes the bytes,
+  keeps capacity and chunk dimensions) and then destroys the world pointer.
+  Pause does not unload.
+- Forwarders, next to `getSettlements`: `markPlayerDiscovery` (exclusive lock),
+  `copyDiscovery` (shared lock), `restoreDiscovery` (exclusive lock). They do
+  not walk neighbors. The 3×3 mark is `WorldData::markExploredNeighborhood`.
+  `SaveGameManager` does not call these; the caller copies or restores.
 - Debug `R` Warriors spawned from `GamePlayState` via `spawnNpc` are not
   registered in the populated-NPC map. `R` drops the player's standing with
   faction 1 to `AIManager::PLAYER_STANDING_MIN` (`adjustPlayerStanding`) so the

@@ -18,6 +18,8 @@
 #include <memory>
 #include <vector>
 #include <atomic>
+#include <cstdint>
+#include <span>
 
 using namespace VoidLight;
 
@@ -848,6 +850,140 @@ BOOST_AUTO_TEST_CASE(TestChunkCacheClearedOnSeasonChange) {
             BOOST_CHECK(tile.has_value());
         }
     }
+}
+
+bool discoveryBitOn(const WorldData& world, int chunkX, int chunkY) {
+    const int index = chunkY * world.discoveryChunksX + chunkX;
+    const size_t byteIndex = static_cast<size_t>(index / 8);
+    const uint8_t mask = static_cast<uint8_t>(1u << (index % 8));
+    return byteIndex < world.discovery.size() && (world.discovery[byteIndex] & mask) != 0;
+}
+
+bool discoveryBytesClear(const std::vector<uint8_t>& bytes) {
+    for (uint8_t byte : bytes) {
+        if (byte != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+BOOST_AUTO_TEST_CASE(TestDiscoveryGridPacks200By200) {
+    WorldData world;
+    world.worldId = "generated_200";
+    world.allocateDiscovery(200, 200);
+
+    BOOST_CHECK_EQUAL(world.discoveryChunksX, 25);
+    BOOST_CHECK_EQUAL(world.discoveryChunksY, 25);
+    BOOST_CHECK_EQUAL(world.discovery.size(), 79u);
+    BOOST_CHECK(discoveryBytesClear(world.discovery));
+
+    BOOST_REQUIRE(world.markExploredNeighborhood(0, 0));
+    BOOST_CHECK_EQUAL(world.discovery[0], 0x03);
+    BOOST_CHECK(discoveryBitOn(world, 0, 0));
+    BOOST_CHECK(discoveryBitOn(world, 1, 0));
+    BOOST_CHECK(discoveryBitOn(world, 0, 1));
+    BOOST_CHECK(discoveryBitOn(world, 1, 1));
+    BOOST_CHECK(!discoveryBitOn(world, 2, 0));
+    BOOST_CHECK_EQUAL(static_cast<unsigned>(world.discovery[3] & 0x06), 0x06u);
+}
+
+BOOST_AUTO_TEST_CASE(TestMarkExploredNeighborhoodAndClear) {
+    WorldData world;
+    world.worldId = "generated_7";
+    world.allocateDiscovery(200, 200);
+    world.discovery.reserve(128);
+    const size_t capacity = world.discovery.capacity();
+
+    BOOST_CHECK(!world.markExploredNeighborhood(-1, 0));
+    BOOST_CHECK(!world.markExploredNeighborhood(0, -1));
+    BOOST_CHECK(!world.markExploredNeighborhood(200, 0));
+    BOOST_CHECK(!world.markExploredNeighborhood(0, 200));
+    BOOST_CHECK(discoveryBytesClear(world.discovery));
+
+    BOOST_REQUIRE(world.markExploredNeighborhood(0, 0));
+    BOOST_CHECK(!world.markExploredNeighborhood(0, 0));
+    const auto marked = world.discovery;
+
+    BOOST_CHECK(!world.restoreDiscovery("", 25, 25, marked));
+    BOOST_CHECK(world.discovery == marked);
+
+    BOOST_CHECK(!world.restoreDiscovery("other-world", 25, 25, marked));
+    BOOST_CHECK(discoveryBytesClear(world.discovery));
+    BOOST_CHECK_EQUAL(world.discoveryChunksX, 25);
+    BOOST_CHECK_EQUAL(world.discoveryChunksY, 25);
+    BOOST_CHECK_EQUAL(world.discovery.capacity(), capacity);
+
+    BOOST_REQUIRE(world.markExploredNeighborhood(16, 16));
+    const auto again = world.discovery;
+    world.clearDiscovery();
+    BOOST_CHECK(discoveryBytesClear(world.discovery));
+    BOOST_CHECK_EQUAL(world.discoveryChunksX, 25);
+    BOOST_CHECK_EQUAL(world.discovery.capacity(), capacity);
+
+    BOOST_REQUIRE(world.restoreDiscovery(world.worldId, 25, 25, again));
+    BOOST_CHECK(world.discovery == again);
+
+    const std::vector<uint8_t> wrongSize(4, 1);
+    BOOST_CHECK(!world.restoreDiscovery(world.worldId, 25, 25, wrongSize));
+    BOOST_CHECK(discoveryBytesClear(world.discovery));
+    BOOST_CHECK_EQUAL(world.discovery.capacity(), capacity);
+}
+
+BOOST_AUTO_TEST_CASE(TestWorldManagerMarkAndUnloadClearsDiscovery) {
+    std::string worldId;
+    int chunksX = -1;
+    int chunksY = -1;
+    std::vector<uint8_t> bytes;
+    BOOST_CHECK(!worldManager->markPlayerDiscovery(0, 0));
+    BOOST_CHECK(!worldManager->copyDiscovery(worldId, chunksX, chunksY, bytes));
+
+    WorldGenerationConfig config;
+    config.width = 32;
+    config.height = 32;
+    config.seed = 42;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.1f;
+    config.waterLevel = 0.3f;
+    config.mountainLevel = 0.7f;
+    config.populate = false;
+    BOOST_REQUIRE(worldManager->loadNewWorld(config));
+
+    BOOST_REQUIRE(worldManager->markPlayerDiscovery(0, 0));
+    BOOST_CHECK(!worldManager->markPlayerDiscovery(0, 0));
+    BOOST_CHECK(!worldManager->markPlayerDiscovery(-1, 0));
+
+    BOOST_REQUIRE(worldManager->copyDiscovery(worldId, chunksX, chunksY, bytes));
+    BOOST_CHECK_EQUAL(worldId, worldManager->getCurrentWorldId());
+    BOOST_CHECK_EQUAL(chunksX, 4);
+    BOOST_CHECK_EQUAL(chunksY, 4);
+    BOOST_CHECK_EQUAL(bytes.size(), 2u);
+    BOOST_CHECK(!discoveryBytesClear(bytes));
+    const auto marked = bytes;
+
+    BOOST_CHECK(!worldManager->restoreDiscovery("", chunksX, chunksY, marked));
+    BOOST_REQUIRE(worldManager->copyDiscovery(worldId, chunksX, chunksY, bytes));
+    BOOST_CHECK(bytes == marked);
+
+    BOOST_CHECK(!worldManager->restoreDiscovery("not-this-world", chunksX, chunksY, marked));
+    BOOST_REQUIRE(worldManager->copyDiscovery(worldId, chunksX, chunksY, bytes));
+    BOOST_CHECK(discoveryBytesClear(bytes));
+
+    BOOST_REQUIRE(worldManager->restoreDiscovery(worldId, chunksX, chunksY, marked));
+    BOOST_REQUIRE(worldManager->copyDiscovery(worldId, chunksX, chunksY, bytes));
+    BOOST_CHECK(bytes == marked);
+
+    worldManager->unloadWorld();
+    BOOST_CHECK(!worldManager->hasActiveWorld());
+    BOOST_CHECK(!worldManager->copyDiscovery(worldId, chunksX, chunksY, bytes));
+    BOOST_CHECK(!worldManager->markPlayerDiscovery(0, 0));
+
+    BOOST_REQUIRE(worldManager->loadNewWorld(config));
+    BOOST_REQUIRE(worldManager->copyDiscovery(worldId, chunksX, chunksY, bytes));
+    BOOST_CHECK_EQUAL(chunksX, 4);
+    BOOST_CHECK_EQUAL(chunksY, 4);
+    BOOST_CHECK(discoveryBytesClear(bytes));
+    worldManager->unloadWorld();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -15,12 +15,22 @@
 class Player;
 class Vector2D;
 
-// SaveGame header structure - used at the beginning of save files
+// SaveGame header structure - used at the beginning of save files.
+// Layout is unchanged. Writers emit version 2; version 1 remains readable.
 struct SaveGameHeader {
     char signature[9]{'F', 'O', 'R', 'G', 'E', 'S', 'A', 'V', 'E'}; // File signature "FORGESAVE"
-    uint32_t version{1}; // Save format version
+    uint32_t version{2}; // Save format version
     time_t timestamp{0}; // Save timestamp
     uint32_t dataSize{0}; // Size of data section
+};
+
+// Version-2 tail after the player fields. Empty worldId is the two-argument save.
+// SaveGameManager does not apply this to WorldManager; the caller restores it.
+struct DiscoverySaveBlob {
+    std::string worldId;
+    uint16_t chunksX{0};
+    uint16_t chunksY{0};
+    std::vector<uint8_t> bytes;
 };
 
 // SaveGame data structure for metadata access
@@ -61,21 +71,35 @@ public:
     // Check if initialized
     bool isInitialized() const { return m_isInitialized; }
 
-    // Save game data to a file
+    // Save game data to a file. Writes version 2 with an empty discovery blob.
     // Returns true if save was successful
     [[nodiscard]] bool save(const std::string& saveFileName, const Player& player);
+
+    // Save game data plus a discovery tail. Does not call WorldManager.
+    [[nodiscard]] bool save(const std::string& saveFileName, const Player& player,
+        const DiscoverySaveBlob& discovery);
 
     // Save game data to a slot (creates a file with a standard naming convention)
     // Returns true if save was successful
     [[nodiscard]] bool saveToSlot(int slotNumber, const Player& player);
 
-    // Load game data from a file
+    [[nodiscard]] bool saveToSlot(int slotNumber, const Player& player,
+        const DiscoverySaveBlob& discovery);
+
+    // Load game data from a file. Version 2 discovery is read and discarded.
     // Returns true if load was successful
     [[nodiscard]] bool load(const std::string& saveFileName, Player& player) const;
+
+    // Load player fields and the discovery tail. Version 1 returns an empty blob.
+    [[nodiscard]] bool load(const std::string& saveFileName, Player& player,
+        DiscoverySaveBlob& discovery) const;
 
     // Load game data from a slot
     // Returns true if load was successful
     [[nodiscard]] bool loadFromSlot(int slotNumber, Player& player) const;
+
+    [[nodiscard]] bool loadFromSlot(int slotNumber, Player& player,
+        DiscoverySaveBlob& discovery) const;
 
     // Delete a save file
     // Returns true if deletion was successful

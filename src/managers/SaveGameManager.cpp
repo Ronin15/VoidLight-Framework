@@ -51,8 +51,17 @@ bool SaveGameManager::init() {
     return true;
 }
 
+bool SaveGameManager::save(const std::string& saveFileName, const Player& player) {
+    return save(saveFileName, player, DiscoverySaveBlob{});
+}
+
 bool SaveGameManager::save(const std::string& saveFileName,
-    const Player& player) {
+    const Player& player, const DiscoverySaveBlob& discovery) {
+    if (discovery.bytes.size() > 65536) {
+        SAVEGAME_ERROR("Discovery blob exceeds 65536 bytes");
+        return false;
+    }
+
     // No need for null check with references - they're always valid
 
     // Ensure the game_saves subdirectory exists
@@ -122,6 +131,32 @@ bool SaveGameManager::save(const std::string& saveFileName,
             return false;
         }
 
+        if (!writer.writeString(discovery.worldId)) {
+            SAVEGAME_ERROR("Failed to write discovery world id");
+            file.close();
+            return false;
+        }
+        if (!writer.write(discovery.chunksX) || !writer.write(discovery.chunksY)) {
+            SAVEGAME_ERROR("Failed to write discovery dimensions");
+            file.close();
+            return false;
+        }
+        const uint32_t byteCount = static_cast<uint32_t>(discovery.bytes.size());
+        if (!writer.write(byteCount)) {
+            SAVEGAME_ERROR("Failed to write discovery byte count");
+            file.close();
+            return false;
+        }
+        if (byteCount > 0) {
+            file.write(reinterpret_cast<const char*>(discovery.bytes.data()),
+                static_cast<std::streamsize>(byteCount));
+            if (!file.good()) {
+                SAVEGAME_ERROR("Failed to write discovery bytes");
+                file.close();
+                return false;
+            }
+        }
+
         // End of data section - calculate data size
         std::streampos dataEnd = file.tellp();
         uint32_t dataSize = static_cast<uint32_t>(dataEnd - dataStart);
@@ -141,17 +176,28 @@ bool SaveGameManager::save(const std::string& saveFileName,
 }
 
 bool SaveGameManager::saveToSlot(int slotNumber, const Player& player) {
+    return saveToSlot(slotNumber, player, DiscoverySaveBlob{});
+}
+
+bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
+    const DiscoverySaveBlob& discovery) {
     if (slotNumber < 1) {
         SAVEGAME_ERROR(std::format("Invalid slot number: {}", slotNumber));
         return false;
     }
 
     std::string fileName = getSlotFileName(slotNumber);
-    return save(fileName, player);
+    return save(fileName, player, discovery);
+}
+
+bool SaveGameManager::load(const std::string& saveFileName, Player& player) const {
+    DiscoverySaveBlob ignored;
+    return load(saveFileName, player, ignored);
 }
 
 bool SaveGameManager::load(const std::string& saveFileName,
-    Player& player) const {
+    Player& player, DiscoverySaveBlob& discovery) const {
+    discovery = DiscoverySaveBlob{};
     // No need for null check with references - they're always valid
 
     // Check if the file exists
@@ -173,6 +219,12 @@ bool SaveGameManager::load(const std::string& saveFileName,
         SaveGameHeader header;
         if (!readHeader(file, header)) {
             SAVEGAME_ERROR("Invalid save file format");
+            file.close();
+            return false;
+        }
+
+        if (header.version != 1 && header.version != 2) {
+            SAVEGAME_ERROR(std::format("Unsupported save version: {}", header.version));
             file.close();
             return false;
         }
@@ -219,6 +271,44 @@ bool SaveGameManager::load(const std::string& saveFileName,
             return false;
         }
 
+        if (header.version == 1) {
+            file.close();
+            SAVEGAME_INFO(std::format("Game loaded: {}", saveFileName));
+            return true;
+        }
+
+        if (!reader.readString(discovery.worldId)) {
+            SAVEGAME_ERROR("Error reading discovery world id");
+            file.close();
+            return false;
+        }
+        if (!reader.read(discovery.chunksX) || !reader.read(discovery.chunksY)) {
+            SAVEGAME_ERROR("Error reading discovery dimensions");
+            file.close();
+            return false;
+        }
+        uint32_t byteCount = 0;
+        if (!reader.read(byteCount)) {
+            SAVEGAME_ERROR("Error reading discovery byte count");
+            file.close();
+            return false;
+        }
+        if (byteCount > 65536) {
+            SAVEGAME_ERROR(std::format("Discovery byte count exceeds 65536: {}", byteCount));
+            file.close();
+            return false;
+        }
+        discovery.bytes.resize(byteCount);
+        if (byteCount > 0) {
+            file.read(reinterpret_cast<char*>(discovery.bytes.data()),
+                static_cast<std::streamsize>(byteCount));
+            if (!file.good() || file.gcount() != static_cast<std::streamsize>(byteCount)) {
+                SAVEGAME_ERROR("Error reading discovery bytes");
+                file.close();
+                return false;
+            }
+        }
+
         file.close();
 
         SAVEGAME_INFO(std::format("Game loaded: {}", saveFileName));
@@ -230,13 +320,19 @@ bool SaveGameManager::load(const std::string& saveFileName,
 }
 
 bool SaveGameManager::loadFromSlot(int slotNumber, Player& player) const {
+    DiscoverySaveBlob ignored;
+    return loadFromSlot(slotNumber, player, ignored);
+}
+
+bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
+    DiscoverySaveBlob& discovery) const {
     if (slotNumber < 1) {
         SAVEGAME_ERROR(std::format("Invalid slot number: {}", slotNumber));
         return false;
     }
 
     std::string fileName = getSlotFileName(slotNumber);
-    return load(fileName, player);
+    return load(fileName, player, discovery);
 }
 
 bool SaveGameManager::deleteSave(const std::string& saveFileName) const {
@@ -528,6 +624,7 @@ bool SaveGameManager::writeHeader(std::ofstream& file,
     // Initialize signature using the same constant
     std::memcpy(header.signature, SAVE_SIGNATURE,
         SAVE_SIGNATURE_SIZE);
+    header.version = 2;
     header.timestamp =
         std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     header.dataSize = dataSize;

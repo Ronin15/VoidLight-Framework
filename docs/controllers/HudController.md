@@ -2,7 +2,7 @@
 
 ## Role
 
-`HudController` is a **state-scoped** owner of the gameplay **action HUD**: player HP/SP bars, combat target frame, optional hotbar, and harvest progress.
+`HudController` is a **state-scoped** owner of the gameplay **action HUD**: player HP/SP bars, combat target frame, optional hotbar, harvest progress, and the gameplay minimap.
 
 - Creates vitals, target, and harvest widgets in `initializeActionHUD()` via `UIManager` primitives
 - Owns the hotbar UI: 9 slot buttons + key labels/icons/counts created in `initializeHotbarUI()`
@@ -10,7 +10,7 @@
 - Subscribes to `EventTypeId::Combat` to populate the transient target display when the player deals damage
 - Subscribes to `EventTypeId::ResourceChange` so hotbar item counts stay current
 - Updates widgets with dirty-flag `setValue` / `setText` / visibility (no unconditional per-frame writes)
-- Exposes `setVisible(bool)` for pause/resume of **its** subtree (vitals + logical target/harvest + hotbar)
+- Exposes `setVisible(bool)` for pause/resume of **its** subtree (vitals + logical target/harvest + hotbar + minimap). One call hides the minimap; pause does not list minimap ids
 - Exposes `setHarvestProgress(bool, float)` so the state can feed `HarvestController` samples without making this controller a harvest owner
 
 Session chrome (`event_log`, `time_label`, fps) stays on `GamePlayState`. Inventory and trade stay on their controllers. `UIManager` is the widget service only.
@@ -19,22 +19,30 @@ The target display is transient and auto-expires after `TARGET_DISPLAY_DURATION`
 
 ## Public Widget IDs
 
-Stable `hud_*` IDs for tests and documentation. Production pause/resume must not enumerate them; use `setVisible()`.
+Stable `hud_*` IDs are `std::string_view`. Production pause/resume must not enumerate them; use `setVisible()`.
 
 - `HEALTH_LABEL_ID` / `HEALTH_BAR_ID`
 - `STAMINA_LABEL_ID` / `STAMINA_BAR_ID`
 - `TARGET_NAME_ID` / `TARGET_HP_LABEL_ID` / `TARGET_HEALTH_BAR_ID`
 - `HARVEST_LABEL_ID` / `HARVEST_BAR_ID`
+- `MINIMAP_PANEL_ID` / `MINIMAP_PLAYER_ID`
+- `minimapCellId(index)` (`hud_minimap_cell_00` … `80`) and `minimapDotId(index)` (`hud_minimap_dot_00` … `15`). An index outside that range returns an empty view.
 
-Target getters (`hasActiveTarget()`, `getTargetLabel()`, `getTargetHealth()`) are test-only: no production state or controller calls them. The controller applies target widgets itself; production states do not push those values into UI.
+Target state is not a public getter. Tests read the target widgets through `UIManager` (`isComponentVisible`, `getText`, `getValue`). `hasActiveTarget()` is private. The controller applies target widgets itself; production states do not push those values into UI.
+
+## Minimap
+
+`initializeMinimap()` builds a 9×9 chunk panel (`hud_minimap_panel`, 144×144, top-right) plus 81 cells, up to 16 settlement dots, and a player marker. It is idempotent and separate from `initializeActionHUD()`. `GamePlayState::enter` calls it once, immediately after `initializeHotbarUI()`. Cells are ordinary panels. Discovery bits, settlement queries, and faction colors are read from their owners; see [Minimap](../ui/Minimap.md).
+
+`setVisible(false)` hides the panel, and child visibility follows. `setVisible(true)` shows the panel and then `applyMinimap()` hides cells outside the grid and dots whose center chunk is outside the window or unexplored. In-window unexplored cells stay visible. `initializeMinimap()` while the HUD is already hidden creates the widgets and hides the panel.
 
 ## Typical Usage (GamePlayState)
 
 - Add it in `enter()` via `ControllerRegistry` with the shared player pointer: `m_controllers.add<HudController>(mp_Player)`
-- Call `initializeActionHUD()` and `initializeHotbarUI()` after inventory init (both are idempotent)
+- Call `initializeActionHUD()`, `initializeHotbarUI()`, and `initializeMinimap()` after inventory init (all three are idempotent)
 - Call `m_controllers.updateAll(dt)` each frame, then `setHarvestProgress(harvestCtrl.isHarvesting(), harvestCtrl.getProgress())`
 - Call `handleHotbarInput()` from state input handling after command state has been refreshed
-- Toggle `setVisible(false)` on pause, `true` on resume. `setVisible(true)` restores player vitals and hotbar, then applies current logical target/harvest visibility (it does not force-show target/harvest)
+- Toggle `setVisible(false)` on pause, `true` on resume. `setVisible(true)` restores player vitals, hotbar, and the minimap panel, then applies current logical target/harvest visibility (it does not force-show target/harvest) and runs `applyMinimap()`
 - Let `InventoryController` assign and reorder items through `assignHotbarItem()`, `moveHotbarItem()`, and `clearHotbarItem()` instead of mutating UI components directly
 
 `GamePlayState` is the production HUD consumer. Target-state-only tests may add the controller without either init. Hotbar tests may call `initializeHotbarUI()` only.
@@ -56,4 +64,5 @@ Target getters (`hasActiveTarget()`, `getTargetLabel()`, `getTargetHealth()`) ar
 - [CombatController](CombatController.md)
 - [HarvestController](HarvestController.md)
 - [InventoryController](InventoryController.md)
+- [Minimap](../ui/Minimap.md)
 - [EventManager](../events/EventManager.md)

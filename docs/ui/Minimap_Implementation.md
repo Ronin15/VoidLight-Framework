@@ -1,6 +1,6 @@
 # Minimap Implementation Plan for VoidLight-Framework UI Manager
 
-**Historical / superseded.** Slice 8 owns production minimap (HudController or a sibling UI controller, not a UIManager widget). Do not implement this document’s ownership.
+**Historical / superseded.** Production minimap is [Minimap](Minimap.md): `HudController` owns the widgets, discovery bits live on `WorldData`, and `SaveGameManager` stores the packed bytes. Do not implement this document’s `MinimapWidget`.
 
 ## Overview
 

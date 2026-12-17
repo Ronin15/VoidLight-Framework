@@ -269,6 +269,7 @@ std::optional<std::string> WorldManager::unloadWorldLocked() {
     clearPopulatedEntities(worldId);
     WorldResourceManager::Instance().removeWorld(worldId);
 
+    m_currentWorld->clearDiscovery();
     m_currentWorld.reset();
     return worldId;
 }
@@ -632,6 +633,41 @@ std::vector<VoidLight::SettlementRecord> WorldManager::getSettlements() const {
         return {};
     }
     return m_currentWorld->settlements;
+}
+
+bool WorldManager::markPlayerDiscovery(int tileX, int tileY) {
+    std::lock_guard<std::shared_mutex> lock(m_worldMutex);
+    if (!m_currentWorld) {
+        return false;
+    }
+    return m_currentWorld->markExploredNeighborhood(tileX, tileY);
+}
+
+bool WorldManager::copyDiscovery(std::string& worldId, int& chunksX, int& chunksY,
+    std::vector<uint8_t>& bytes) const {
+    std::shared_lock<std::shared_mutex> lock(m_worldMutex);
+    if (!m_currentWorld) {
+        return false;
+    }
+
+    worldId = m_currentWorld->worldId;
+    chunksX = m_currentWorld->discoveryChunksX;
+    chunksY = m_currentWorld->discoveryChunksY;
+    const auto& src = m_currentWorld->discovery;
+    if (bytes.capacity() < src.size()) {
+        bytes.reserve(src.size());
+    }
+    bytes.assign(src.begin(), src.end());
+    return true;
+}
+
+bool WorldManager::restoreDiscovery(const std::string& worldId, int chunksX, int chunksY,
+    std::span<const uint8_t> bytes) {
+    std::lock_guard<std::shared_mutex> lock(m_worldMutex);
+    if (!m_currentWorld) {
+        return false;
+    }
+    return m_currentWorld->restoreDiscovery(worldId, chunksX, chunksY, bytes);
 }
 
 std::optional<VoidLight::SettlementRecord> WorldManager::findSettlementAtTile(

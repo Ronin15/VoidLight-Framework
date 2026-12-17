@@ -7,10 +7,17 @@
 #include <boost/test/unit_test.hpp>
 #include "utils/BinarySerializer.hpp"
 #include "mocks/MockPlayer.hpp"
+#include "entities/Player.hpp"
 #include "managers/EntityDataManager.hpp"
+#include "managers/SaveGameManager.hpp"
+#include "world/WorldData.hpp"
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <thread>
+#include <vector>
 
 // Global fixture for test setup and cleanup
 struct TestFixture {
@@ -42,6 +49,11 @@ struct TestFixture {
             std::filesystem::remove("tests/test_data/test_primitives.dat");
             std::filesystem::remove("tests/test_data/test_vector_int.dat");
             std::filesystem::remove("tests/test_data/test_vector_float.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice8_discovery.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice8_empty.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice8_v1.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice8_v3.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice8_huge.dat");
         } catch (...) {}
 
         EntityDataManager::Instance().clean();
@@ -397,4 +409,149 @@ BOOST_AUTO_TEST_CASE(TestBinarySerializerIntegration) {
     BOOST_CHECK(!std::filesystem::exists("tests/test_data/integration_test.dat"));
 
     std::cout << "BinarySerializer integration test completed successfully" << std::endl;
+}
+
+void prepareSlice8SaveManager() {
+    auto& saves = SaveGameManager::Instance();
+    saves.setSaveDirectory("tests/test_data");
+    BOOST_REQUIRE(saves.init());
+}
+
+void writeLegacySave(const std::string& fileName, uint32_t version, const Player& player,
+    bool oversizedTail) {
+    const std::string fullPath = "tests/test_data/game_saves/" + fileName;
+    std::filesystem::create_directories("tests/test_data/game_saves");
+    std::ofstream file(fullPath, std::ios::binary | std::ios::out);
+    BOOST_REQUIRE(file.is_open());
+    file.seekp(sizeof(SaveGameHeader));
+    const std::streampos dataStart = file.tellp();
+    BinarySerial::Writer writer(file);
+    BOOST_REQUIRE(writer.writeSerializable(player.getPosition()));
+    BOOST_REQUIRE(writer.writeString(player.getTextureID()));
+    BOOST_REQUIRE(writer.writeString(player.getCurrentStateName()));
+    BOOST_REQUIRE(writer.writeString("current_level_id"));
+    if (oversizedTail) {
+        BOOST_REQUIRE(writer.writeString("generated_9"));
+        const uint16_t chunks = 1;
+        const uint32_t byteCount = 65537;
+        BOOST_REQUIRE(writer.write(chunks));
+        BOOST_REQUIRE(writer.write(chunks));
+        BOOST_REQUIRE(writer.write(byteCount));
+    }
+    const std::streampos dataEnd = file.tellp();
+    const uint32_t dataSize = static_cast<uint32_t>(dataEnd - dataStart);
+    file.seekp(0);
+    SaveGameHeader header{};
+    const char signature[9] = {'F', 'O', 'R', 'G', 'E', 'S', 'A', 'V', 'E'};
+    std::memcpy(header.signature, signature, 9);
+    header.version = version;
+    header.timestamp = std::time(nullptr);
+    header.dataSize = dataSize;
+    file.write(reinterpret_cast<const char*>(&header), sizeof(SaveGameHeader));
+    BOOST_REQUIRE(file.good());
+}
+
+BOOST_AUTO_TEST_CASE(TestSaveLoadRestoresDiscoveryForMatchingWorld) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    VoidLight::WorldData world;
+    world.worldId = "generated_99";
+    world.allocateDiscovery(32, 32);
+    BOOST_REQUIRE(world.markExploredNeighborhood(8, 8));
+
+    DiscoverySaveBlob blob;
+    blob.worldId = world.worldId;
+    blob.chunksX = static_cast<uint16_t>(world.discoveryChunksX);
+    blob.chunksY = static_cast<uint16_t>(world.discoveryChunksY);
+    blob.bytes = world.discovery;
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice8_discovery.dat", player, blob));
+
+    world.clearDiscovery();
+    Player loaded;
+    loaded.setPosition(Vector2D(0.0f, 0.0f));
+    DiscoverySaveBlob loadedBlob;
+    BOOST_REQUIRE(saves.load("slice8_discovery.dat", loaded, loadedBlob));
+    BOOST_CHECK_CLOSE(loaded.getPosition().getX(), 40.0f, 0.001f);
+    BOOST_CHECK_CLOSE(loaded.getPosition().getY(), 72.0f, 0.001f);
+    BOOST_REQUIRE(world.restoreDiscovery(loadedBlob.worldId, loadedBlob.chunksX,
+        loadedBlob.chunksY, loadedBlob.bytes));
+    BOOST_CHECK(world.discovery == blob.bytes);
+
+    VoidLight::WorldData other;
+    other.worldId = "generated_100";
+    other.allocateDiscovery(32, 32);
+    BOOST_REQUIRE(other.markExploredNeighborhood(0, 0));
+    BOOST_CHECK(!other.restoreDiscovery(loadedBlob.worldId, loadedBlob.chunksX,
+        loadedBlob.chunksY, loadedBlob.bytes));
+    for (uint8_t byte : other.discovery) {
+        BOOST_CHECK_EQUAL(byte, 0);
+    }
+
+    Player emptyPlayer;
+    emptyPlayer.setPosition(Vector2D(9.0f, 8.0f));
+    BOOST_REQUIRE(saves.save("slice8_empty.dat", emptyPlayer));
+    DiscoverySaveBlob emptyBlob;
+    Player emptyLoaded;
+    BOOST_REQUIRE(saves.load("slice8_empty.dat", emptyLoaded, emptyBlob));
+    BOOST_CHECK_CLOSE(emptyLoaded.getPosition().getX(), 9.0f, 0.001f);
+    BOOST_CHECK(emptyBlob.worldId.empty());
+    BOOST_CHECK(emptyBlob.bytes.empty());
+    BOOST_CHECK_EQUAL(emptyBlob.chunksX, 0);
+    BOOST_CHECK_EQUAL(emptyBlob.chunksY, 0);
+
+    const auto kept = world.discovery;
+    BOOST_CHECK(!world.restoreDiscovery(emptyBlob.worldId, emptyBlob.chunksX,
+        emptyBlob.chunksY, emptyBlob.bytes));
+    BOOST_CHECK(world.discovery == kept);
+
+    writeLegacySave("slice8_huge.dat", 2, player, true);
+    DiscoverySaveBlob huge;
+    Player hugePlayer;
+    BOOST_CHECK(!saves.load("slice8_huge.dat", hugePlayer, huge));
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion1SaveLoadsPlayerWithoutDiscovery) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeLegacySave("slice8_v1.dat", 1, source, false);
+
+    Player loaded;
+    loaded.setPosition(Vector2D(0.0f, 0.0f));
+    DiscoverySaveBlob blob;
+    BOOST_REQUIRE(saves.load("slice8_v1.dat", loaded, blob));
+    BOOST_CHECK_CLOSE(loaded.getPosition().getX(), 15.0f, 0.001f);
+    BOOST_CHECK_CLOSE(loaded.getPosition().getY(), 25.0f, 0.001f);
+    BOOST_CHECK(blob.worldId.empty());
+    BOOST_CHECK(blob.bytes.empty());
+    BOOST_CHECK_EQUAL(blob.chunksX, 0);
+    BOOST_CHECK_EQUAL(blob.chunksY, 0);
+
+    Player twoArg;
+    twoArg.setPosition(Vector2D(1.0f, 1.0f));
+    BOOST_REQUIRE(saves.load("slice8_v1.dat", twoArg));
+    BOOST_CHECK_CLOSE(twoArg.getPosition().getX(), 15.0f, 0.001f);
+    BOOST_CHECK_CLOSE(twoArg.getPosition().getY(), 25.0f, 0.001f);
+
+    VoidLight::WorldData world;
+    world.worldId = "generated_99";
+    world.allocateDiscovery(32, 32);
+    BOOST_REQUIRE(world.markExploredNeighborhood(0, 0));
+    const auto kept = world.discovery;
+    BOOST_CHECK(!world.restoreDiscovery(blob.worldId, blob.chunksX, blob.chunksY, blob.bytes));
+    BOOST_CHECK(world.discovery == kept);
+
+    writeLegacySave("slice8_v3.dat", 3, source, false);
+    Player rejected;
+    rejected.setPosition(Vector2D(4.0f, 5.0f));
+    DiscoverySaveBlob rejectedBlob;
+    BOOST_CHECK(!saves.load("slice8_v3.dat", rejected, rejectedBlob));
+    BOOST_CHECK_CLOSE(rejected.getPosition().getX(), 4.0f, 0.001f);
+    BOOST_CHECK_CLOSE(rejected.getPosition().getY(), 5.0f, 0.001f);
 }

@@ -119,7 +119,8 @@ corrections to Slices 2–6) is complete. Slice 6S is complete. Slice 6.1
 (harvestable respawn) is complete. Slice 7 (autonomous decision) is complete.
 Slices 9–11 (background-tier simulation, NPC inventory consumption, and
 monster and animal faction ids) are complete. That core-scale pass is done.
-Slices 8 and 12 are the feature and controller pass and come next, 8 then 12.
+Slice 8 (production minimap) is complete except interactive visual
+confirmation. Slice 12 (weather particle intensity) is next.
 Do not pull a later slice forward. Do not rebuild the stance table, the need
 sidecar, the harvestable snapshot, or `HarvestCommit`.
 
@@ -655,43 +656,48 @@ Goal: GamePlayState shows a gameplay minimap: local area, discovery grid, player
 
 Current foundation:
 
-- Slice 1: `HudController::initializeActionHUD`, `setVisible`, public `hud_*` ids. Session chrome stays on `GamePlayState`. Do not kitchen-sink unrelated widgets into the action HUD.
-- OverlayDemo was removed in Slice 1. `docs/ui/Minimap_Implementation.md` is a superseded widget-in-UIManager plan — do not implement that document’s ownership.
-- Slice 2 settlements (query by worldId). Slice 5 faction for optional dot color.
-- `SaveGameManager` (`docs/managers/SaveGameManager.md`) is player-slot binary (`FORGESAVE`); it has **no** world blob today. Discovery that dies on process exit is not this slice’s done state.
-- `TILE_SIZE = 32`. Production world 200×200 tiles.
+- `HudController` owns the minimap. `initializeMinimap()` (`src/controllers/ui/HudController.cpp:625`) is idempotent and separate from the action HUD. `GamePlayState::enter` calls it once, immediately after `initializeHotbarUI()` (`src/gameStates/GamePlayState.cpp:206`). Pause and resume call `setVisible` (`src/gameStates/GamePlayState.cpp:667`, `:710`) and do not list minimap ids. `setVisible(false)` hides the panel and children follow. `setVisible(true)` shows the panel, then `applyMinimap()` hides cells outside the grid and dots whose center chunk is outside the window or unexplored. In-window unexplored cells stay visible. Creating the minimap while the HUD is already hidden still builds the widgets and hides the panel.
+- The view is a fixed 9×9 chunk window. Panel `hud_minimap_panel` is 144×144, `TOP_RIGHT`, 12 px from the right, top at `STATUS_BAR_HEIGHT + 12` (52). Cells are 16×16 and do not move with the player. The marker is 4×4 and steps 2 px per tile from the cell's top-left. Dots are 6×6 with a 5 px inset. Border width is 0 on cells, dots, and the marker. The panel border is 1 and is covered by the cells. Z-order after `linkToParent` is cells 1, dots 2, player 3. Reader contract: `docs/ui/Minimap.md`. `docs/ui/Minimap_Implementation.md` stays historical. `MinimapWidget` was not implemented.
+- `update` runs `applyActionHUDWidgets()` then `applyMinimap()` (`src/controllers/ui/HudController.cpp:256`). `applyMinimap` returns unless the minimap exists and the HUD is visible. The tile is `floor(pixel / TILE_SIZE)`. On a tile change, when `WorldManager` is initialized, it calls `markPlayerDiscovery`. With no world, every cell stays unexplored and the marker still moves. The window origin is `playerChunk - 4`, clamped on an axis only when that axis is larger than 9 chunks.
+- Discovery is a packed bit grid on `WorldData` (`src/world/WorldDiscovery.cpp`). Chunk edge is 8 tiles. A 200×200 world is 25×25 chunks, 625 bits, 79 bytes, least-significant bit first. `allocateDiscovery` runs in `generateNoiseMaps` immediately after `grid.resize` (`src/world/WorldGenerator.cpp:302`). `markExploredNeighborhood` marks the player's chunk and the eight in-grid neighbors and does not allocate. `unloadWorldLocked` calls `clearDiscovery()` before `m_currentWorld.reset()` (`src/managers/WorldManager.cpp:272`). `WorldManager` only locks and forwards (`markPlayerDiscovery` exclusive, `copyDiscovery` shared, `restoreDiscovery` exclusive).
+- The HUD copies discovery when `getWorldVersion()` changes, the centered chunk changes, or the mark flipped a bit. `getWorldVersion()` increments in `fireTileChangedEvent` and `fireWorldLoadedEvent` (`src/managers/WorldManager.cpp:501`, `:530`). `copyDiscovery` reserves the HUD vector when its capacity is short, then assigns (`src/managers/WorldManager.cpp:657`). `getSettlements()` runs only when the world id string changes. A dot is shown when its center chunk is inside the window and explored. More than 16 keeps the 16 smallest squared chunk-distances, lower `SettlementRecord::id` first on a tie. Color is `AIManager::getPlayerRelation` when that manager is initialized; otherwise Neutral. `setStyle` runs only when the cell bit or the dot color key changes.
+- `SaveGameManager` still writes `FORGESAVE`. `writeHeader` sets version 2 (`src/managers/SaveGameManager.cpp:627`). After the player fields the tail is `worldId`, `uint16_t chunksX`, `uint16_t chunksY`, `uint32_t byteCount`, then that many bytes. A blob larger than 65536 bytes fails the save (`src/managers/SaveGameManager.cpp:60`). `byteCount` above 65536 fails the load (`:296`). Only versions 1 and 2 load (`:226`). Version 1 stops after the level id, loads the player, and returns an empty blob. Version 2 requires a complete tail. The two-argument save writes an empty blob (`:55`, `:179`). The two-argument load reads a version-2 tail and discards it. The three-argument overloads pass `DiscoverySaveBlob`. `SaveGameManager` does not call `WorldManager`. An empty `worldId` leaves bits. A mismatched id or size clears them (`src/world/WorldDiscovery.cpp:86`). `extractSaveInfo` stops after the level id. Reader contract: `docs/managers/SaveGameManager.md`.
+- Public HUD ids are `std::string_view`. `hasActiveTarget()` is private. `getTargetHealth` and `getTargetLabel` are gone. `UIManager::isComponentVisible` reports that component's `m_visible` only (`src/managers/UIManager.cpp:605`).
+- Tests: `hud_controller_tests` (`TestMinimapWidgetsAndPauseVisibility`, `TestMinimapMarkerTracksPlayerTile`, `TestMinimapExploredCellDiffersAndSettlementDotColors`), `world_manager_tests` (`TestDiscoveryGridPacks200By200`, `TestMarkExploredNeighborhoodAndClear`, `TestWorldManagerMarkAndUnloadClearsDiscovery`), `save_manager_tests` (`TestSaveLoadRestoresDiscoveryForMatchingWorld`, `TestVersion1SaveLoadsPlayerWithoutDiscovery`).
 
 Architecture notes:
 
-- Discovery: bit grid on `WorldData` keyed with the world (chunk size 8 tiles → 25×25 bits for 200×200, packed bytes, no per-frame allocation). Update from player tile position on the main thread (mark the player’s chunk and 8-neighbors explored). Clear with the world on `unloadWorldLocked`. Do **not** dump minimap policy or discovery mutation loops into `WorldManager`; it only owns world lifetime/clear.
-- Persist discovery in this slice: extend `SaveGameManager` with `worldId` + packed discovery bytes (and restore them on load into the matching `WorldData`). If the loaded worldId does not match, start unexplored.
-- Widgets via `UIManager` primitives (panel + GPU vertices through the existing UI path). Ids under a `hud_minimap_*` prefix. `cpp-design-specialist` picks `HudController` vs a sibling UI controller; pause/resume must hide the minimap with one visibility call, not a new id list on `GamePlayState`.
-- Markers: player from the controller’s player handle; settlements from Slice 2 records (downsampled, not all EDM NPCs). Faction-colored dots only if Slice 5 stance/faction is present; otherwise a single settlement color.
-- Files: `include/world/WorldData.hpp` (discovery), `include/managers/SaveGameManager.hpp/.cpp`, `include/controllers/ui/HudController.hpp/.cpp` (or new `include/controllers/ui/` controller), `src/gameStates/GamePlayState.cpp` only for layout/init of the chosen controller, `docs/controllers/HudController.md` or the new controller doc, `docs/ui/`, `tests/controllers/HudControllerTests.cpp` (or the new controller tests), save tests.
-- HUD follow-up from Slice 6R (same controller and tests this slice touches): `HudController` widget ids are `static constexpr const char*`; make them `std::string_view` (and give new `hud_minimap_*` ids the same type). Trim the test-only target getters (`hasActiveTarget`, `getTargetHealth`, `getTargetLabel`); tests then assert target widgets through `UIManager`, which needs a public component-visibility query (add it to `UIManager`, not a HUD-side mirror).
-- Out of scope: implementing `Minimap_Implementation.md`’s `MinimapWidget` class inside `UIManager`.
+- `HudController` owns the widgets. `GamePlayState` only calls `initializeMinimap()`. `WorldManager` only locks and forwards. The 3×3 mark stays on `WorldData`. `SaveGameManager` does not call `WorldManager`.
+- Out of scope: `MinimapWidget`, per-tile discovery, biome blits, NPC dots, click-to-ping, zoom, a pause-menu save button, autosave on exit, Slice 12.
 
 Checklist:
 
-- [ ] `cpp-design-specialist` picks HudController vs sibling controller
-- [ ] Discovery bit grid on `WorldData`; update from player tile; clear on unload
-- [ ] Save/load discovery with `SaveGameManager` keyed by `worldId`
-- [ ] Minimap widgets + player marker + settlement dots; pause/resume via one `setVisible`
-- [ ] HUD ids `const char*` → `std::string_view`; target-getter trim backed by a `UIManager` visibility query (Slice 6R follow-up)
-- [ ] Owning docs updated
-- [ ] Tests updated in the same change (discovery mark, visibility, save/load restore)
+- [x] `cpp-design-specialist` picks HudController vs sibling controller
+- [x] Discovery bit grid on `WorldData`; update from player tile; clear on unload
+- [x] Save/load discovery with `SaveGameManager` keyed by `worldId`
+- [x] Minimap widgets + player marker + settlement dots; pause/resume via one `setVisible`
+- [x] HUD ids `const char*` → `std::string_view`; target-getter trim backed by a `UIManager` visibility query (Slice 6R follow-up)
+- [x] Owning docs updated
+- [x] Tests updated in the same change (discovery mark, visibility, save/load restore)
 
 Acceptance checks:
 
-- [ ] GamePlayState minimap tracks player motion
-- [ ] Explored vs unexplored differs; reload of the same save restores discovery
-- [ ] Action HUD pause still hides the minimap
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test for the HUD/minimap controller and save coverage
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] GamePlayState minimap tracks player motion
+- [x] Explored vs unexplored differs; reload of the same save restores discovery
+- [x] Action HUD pause still hides the minimap
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test for the HUD/minimap controller and save coverage
+- [x] Slice reviewed (`game-systems-architect`) before commit
 - [ ] Interactive visual confirmation in `VoidLight_Template`
 
-Status: Not started. Data depends on Slice 2; faction-colored dots depend on Slice 5. Scheduled after Slice 11 (feature and controller pass).
+Residual notes (ship — not open design):
+
+- The panel border is covered by the cells. `initializeMinimap` builds a 144×144 panel (`src/controllers/ui/HudController.cpp:634`) with border width 1 (`:635`), then fills it with 81 cells of 16×16 at z-order 1. The panel stays at `ZORDER_PANEL` 0. `addBorder` draws that 1 px border inside the panel bounds (`src/managers/UIManager.cpp:2709`). The cells occupy the same rectangle and draw later, so the gray border is stored and covered. Leave that for the open visual check.
+- The player marker extends 2 px past the cell on local tile 7. A 4×4 marker steps 2 px per tile from the cell's top-left (`src/controllers/ui/HudController.cpp:939`). Tile 7 starts at 14 px and the marker ends at 18 px. The same step is on both axes.
+- No production caller of the three-argument `save` / `saveToSlot` (`include/managers/SaveGameManager.hpp:79`, `:86`). The two-argument entry points write an empty blob (`src/managers/SaveGameManager.cpp:55`, `:179`). The round trip is `TestSaveLoadRestoresDiscoveryForMatchingWorld`.
+- Chunk size 8 is a private `kDiscoveryChunkTiles` in `src/world/WorldDiscovery.cpp:15` and `src/controllers/ui/HudController.cpp:63`.
+
+Status: Complete except interactive visual confirmation in `VoidLight_Template`. Implemented and reviewed (no High or Medium findings). Docs aligned to landed code. Review: `.grok/reports/slice8-minimap-review.md`.
 
 ## Slice 9: Background-tier simulation
 
@@ -827,7 +833,7 @@ Residual notes (ship — not open design):
 - A settlement authored as faction 14 would share the monster row. Populate forwards `settlement.faction` (`src/world/WorldPopulation.cpp:136`). World generation writes 0 (`src/world/WorldGenerator.cpp:901`).
 - The forage timing flakes were the selector home-restoring a live episode when loyalty outscored need. That hold is in `selectBehaviorIfNeeded`, not the faction row. Villager faction 0 still has no Hostile cell (`src/managers/AIManager.cpp:1355`).
 
-Status: Complete — implemented and reviewed (Pass 1 Medium failed-load registries and Low standing comment folded; Pass 2 clean). Docs aligned to landed code. Owner commit remaining. Landing gate: `ninja -C build`; `ai_manager_edm_integration_tests` (54 cases, 2646 assertions); `behavior_functionality_tests` (133 cases; assertion totals move with forage frame loops); `world_population_tests` (14 cases, 351 assertions). Review: `.grok/reports/slice11-faction-ids-review.md`.
+Status: Complete — implemented and reviewed (Pass 1 Medium failed-load registries and Low standing comment folded; Pass 2 clean). Docs aligned to landed code. Committed as `cc74055b`. Landing gate: `ninja -C build`; `ai_manager_edm_integration_tests` (54 cases, 2646 assertions); `behavior_functionality_tests` (133 cases; assertion totals move with forage frame loops); `world_population_tests` (14 cases, 351 assertions). Review: `.grok/reports/slice11-faction-ids-review.md`.
 
 ## Slice 12: Weather particle intensity
 

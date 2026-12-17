@@ -72,7 +72,8 @@ the SDL3_GPU rendering path.
 - [UIConstants Reference](ui/UIConstants.md)
 - [Auto-Sizing System](ui/Auto_Sizing_System.md)
 - [DPI-Aware Font System](ui/DPI_Aware_Font_System.md)
-- [Minimap Implementation](ui/Minimap_Implementation.md) (superseded plan; Slice 8 owns production minimap)
+- [Minimap](ui/Minimap.md)
+- [Minimap Implementation](ui/Minimap_Implementation.md) (historical; do not implement `MinimapWidget`)
 - [SDL3 Logical Presentation Modes](ui/SDL3_Logical_Presentation_Modes.md)
 
 ## Entities and GameStates
