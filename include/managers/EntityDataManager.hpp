@@ -162,7 +162,7 @@ public:
      * @param monsterType Monster type name (e.g., "Goblin", "Skeleton", "Dragon")
      * @param variant Variant name (e.g., "Scout", "Brute", "Boss")
      * @param sex Optional sex (default Unknown)
-     * @param factionOverride Optional faction override (0xFF = use type default, usually Enemy)
+     * @param factionOverride Optional faction override (0xFF = use type default, kMonsterFactionId)
      * @return Handle to the created entity, or invalid handle if type/variant not found
      */
     EntityHandle createMonster(const Vector2D& position,
@@ -177,7 +177,7 @@ public:
      * @param species Species name (e.g., "Wolf", "Bear", "Deer")
      * @param role Role name (e.g., "Pup", "Adult", "Alpha")
      * @param sex Optional sex (default Unknown)
-     * @param factionOverride Optional faction override (0xFF = use role default, usually Neutral)
+     * @param factionOverride Optional faction override (0xFF = use role default, kAnimalFactionId)
      * @return Handle to the created entity, or invalid handle if species/role not found
      */
     EntityHandle createAnimal(const Vector2D& position,

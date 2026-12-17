@@ -406,7 +406,7 @@ BOOST_AUTO_TEST_CASE(TestPlayerTheftLowersStandingNotStance) {
     controller.reportTheft(player->getHandle(), victim, breadHandle, 1);
 
     for (uint8_t faction = 0; faction < AIManager::MAX_FACTIONS; ++faction) {
-        BOOST_CHECK(!aiMgr.factionRowHasHostile(faction));
+        BOOST_CHECK_EQUAL(aiMgr.factionRowHasHostile(faction), faction == kMonsterFactionId);
     }
     BOOST_CHECK_LT(controller.getRelationshipLevel(victim), relationshipBefore);
     BOOST_CHECK_EQUAL(controller.getPlayerFactionStanding(1),
@@ -476,8 +476,12 @@ BOOST_AUTO_TEST_CASE(TestGiftRaisesStandingNotStance) {
     BOOST_REQUIRE(controller.tryGift(npc, breadHandle, 1));
     for (uint8_t faction = 0; faction < AIManager::MAX_FACTIONS; ++faction) {
         for (uint8_t toward = 0; toward < AIManager::MAX_FACTIONS; ++toward) {
-            const FactionStance expected =
-                faction == toward ? FactionStance::Allied : FactionStance::Neutral;
+            FactionStance expected = FactionStance::Neutral;
+            if (faction == toward) {
+                expected = FactionStance::Allied;
+            } else if (faction == kMonsterFactionId && toward != kAnimalFactionId) {
+                expected = FactionStance::Hostile;
+            }
             BOOST_CHECK(aiMgr.getStance(faction, toward) == expected);
         }
     }

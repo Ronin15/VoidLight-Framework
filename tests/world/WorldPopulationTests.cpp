@@ -134,6 +134,7 @@ BOOST_AUTO_TEST_CASE(TestLoadNewWorldPopulatesSettlementNpcs) {
     for (const auto& npc : npcs) {
         BOOST_CHECK_EQUAL(npc.behaviorType, npc.homeRole);
         BOOST_CHECK_NE(npc.homeRole, static_cast<uint8_t>(BehaviorType::None));
+        BOOST_CHECK(npc.faction == 0 || npc.faction == 1);
         if (npc.merchant) {
             ++merchantCount;
         }
@@ -158,6 +159,8 @@ BOOST_AUTO_TEST_CASE(TestLoadNewWorldPopulatesSettlementNpcs) {
     BOOST_CHECK_EQUAL(guardCount, 2 * settlements.size());
     BOOST_CHECK_EQUAL(wanderCount, 4 * settlements.size());
     BOOST_CHECK_LE(wildernessCount, WorldPopulation::MAX_WILDERNESS_NPCS_PER_WORLD);
+    BOOST_CHECK(AIManager::Instance().getStance(kMonsterFactionId, 0) == FactionStance::Hostile);
+    BOOST_CHECK(AIManager::Instance().getStance(kMonsterFactionId, 1) == FactionStance::Hostile);
 }
 
 BOOST_AUTO_TEST_CASE(TestUnloadThenReloadReplacesPopulatedNpcs) {

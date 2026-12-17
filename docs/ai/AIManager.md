@@ -90,7 +90,9 @@ Crowd queries (`include/ai/internal/Crowd.hpp`): `AIInternal::CountNearbyEntitie
 Defaults after `resetFactionStances()`:
 
 - `stance[i][i] = Allied`
-- every other pair = Neutral
+- `kMonsterFactionId` (14) is Hostile toward factions 0–13 and Neutral toward `kAnimalFactionId` (15)
+- every other pair is Neutral, including animals toward everyone else and humanoid factions toward monsters and animals
+- Those cells are written directly (`src/managers/AIManager.cpp:1355`). Reset does not call `setStance` and emits nothing. `refreshFactionHasHostile` then runs for every row (`:1367`), so `m_factionHasHostile[14]` is true and `scanHostileInRadius` from faction 14 does not take the empty early-out (`:1608`). Humanoid rows and the animal row have no Hostile cell, so their flags stay false
 
 Public APIs (main-thread writes; workers bind a const-ref `BehaviorContext` row plus a per-faction hostile flag, or `scanAlliedInRadius` / `scanHostileInRadius`):
 
@@ -138,7 +140,7 @@ int8_t getPlayerStanding(EntityHandle playerHandle, uint8_t faction) const;
 FactionStance getPlayerRelation(uint8_t faction) const; // for the current player handle
 ```
 
-All writes are main-thread only. Deltas: Assault `-10` (only while the relation is not already Hostile), Kill `-30` (always), Theft `-25`, Gift `+15`. Standing is clamped to `[-100, 100]`; the relation is derived: `<= -50` Hostile, `>= +50` Allied, else Neutral. `recordPlayerIncident` is a no-op for an invalid or non-`EntityKind::Player` player, a non-`EntityKind::NPC` target, or a faction `>= MAX_FACTIONS`, and takes the settlement id from `queryTerritoryAtPixel` at the NPC. `adjustPlayerStanding` (tests, debug R) uses the same path with settlement 0.
+All writes are main-thread only. Deltas: Assault `-10` (only while the relation is not already Hostile), Kill `-30` (always), Theft `-25`, Gift `+15`. Standing is clamped to `[-100, 100]`; the relation is derived: `<= -50` Hostile, `>= +50` Allied, else Neutral. `recordPlayerIncident` returns after the `EntityKind::NPC` check and before the faction read when the victim's `CreatureCategory` is `Monster` or `Animal` (`src/managers/AIManager.cpp:1414`). That gate is category, not faction id, so a monster or animal with `factionOverride` onto a humanoid id still cannot move that faction's standing. It is also a no-op for an invalid or non-`EntityKind::Player` player, a non-`EntityKind::NPC` target, or a faction `>= MAX_FACTIONS`, and takes the settlement id from `queryTerritoryAtPixel` at the NPC. Kind stays `EntityKind::NPC`. A Monster or Animal incident writes no standing, so factions 14 and 15 stay at 0 unless another writer moves them. `adjustPlayerStanding` (`:1449`, tests and debug R) has no category gate. It still applies a raw delta, including to factions 14 and 15, through `applyPlayerStandingDelta` with settlement 0. Collision grouping stays standing-derived (`getPlayerRelation`, `:1521`), so monsters and animals stay off `Layer_Enemy` while that standing is 0.
 
 When a delta changes the derived relation, AIManager resyncs that faction's collision (current player handle only) and emits `StanceChangedEvent` with `isTowardPlayer() == true`, `fromFaction` = the NPC faction, `towardFaction = NO_FACTION`, old/new relation, and the incident settlement. `setPlayerHandle` resyncs all 16 factions after releasing its lock.
 

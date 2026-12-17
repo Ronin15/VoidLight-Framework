@@ -239,6 +239,11 @@ enum class CreatureCategory : uint8_t {
     Animal = 2 // Wildlife (species + role)
 };
 
+// Reserved stance-table ids. Humanoid classes stay on classes.json.
+// AIManager::resetFactionStances owns the rows; factories do not force these.
+static constexpr uint8_t kMonsterFactionId = 14;
+static constexpr uint8_t kAnimalFactionId = 15;
+
 /**
  * @brief Character data for Player, NPC, Monster, and Animal entities
  *
@@ -688,8 +693,9 @@ struct MonsterTypeInfo {
     // Size
     float sizeMultiplier{1.0f};
 
-    // Default faction id. Collision grouping is stance-vs-player, not this id.
-    uint8_t defaultFaction{1};
+    // Default faction id (kMonsterFactionId). Collision grouping is
+    // standing-derived getPlayerRelation, not stance-vs-player.
+    uint8_t defaultFaction{kMonsterFactionId};
 };
 
 /**
@@ -765,8 +771,8 @@ struct AnimalRoleInfo {
     std::string suggestedBehavior;
     uint8_t basePriority{5};
 
-    // Animals are neutral by default
-    uint8_t defaultFaction{2};
+    // Default faction id (kAnimalFactionId).
+    uint8_t defaultFaction{kAnimalFactionId};
 };
 
 // ============================================================================

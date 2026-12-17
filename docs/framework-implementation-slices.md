@@ -117,12 +117,11 @@ slice's scope. Slices 1–5 are implemented (Slice 1 visual confirm leftover).
 Slice 6 (survival/forage) is implemented and reviewed. Slice 6R (cohesion
 corrections to Slices 2–6) is complete. Slice 6S is complete. Slice 6.1
 (harvestable respawn) is complete. Slice 7 (autonomous decision) is complete.
-Slice 9 (background-tier simulation) is complete. Slice 10 (NPC inventory
-consumption) is complete. Slice 11 is the remaining core-scale slice and comes
-next. Slices 8 and 12 are the feature and controller pass and follow 11.
-Further feature controllers wait until 11 has landed. Do not pull a later
-slice forward. Do not rebuild the stance table, the need sidecar, the
-harvestable snapshot, or `HarvestCommit`.
+Slices 9–11 (background-tier simulation, NPC inventory consumption, and
+monster and animal faction ids) are complete. That core-scale pass is done.
+Slices 8 and 12 are the feature and controller pass and come next, 8 then 12.
+Do not pull a later slice forward. Do not rebuild the stance table, the need
+sidecar, the harvestable snapshot, or `HarvestCommit`.
 
 Scheduled order (do not skip ahead). Data deps may be narrower than schedule
 order; do not pull a later slice forward unless this file is updated first.
@@ -784,7 +783,7 @@ Residual notes (ship — not open design):
 - A rollback that fails `addToInventory` is untested (`src/ai/behaviors/ForageBehavior.cpp:399`).
 - `tests/BehaviorFunctionalityTest.cpp:1178` says the third node is outside the forager's search radius. The seed is `start + (-300, 400)` (`:1181`) from `(600, 600)`, 500 px away. The search radius is `SCARCITY_RADIUS` 512 px (`include/world/HarvestCommit.hpp:36`), so the node is inside that radius. The first trip still prefers `target` at 96 px.
 
-Status: Complete — implemented and reviewed (no High or Medium findings). Docs aligned to landed code. Owner commit remaining. Landing gate: `ninja -C build`; `behavior_functionality_tests` (132 cases, 6124 assertions); `ai_manager_edm_integration_tests` (53 cases, 1799 assertions). Review: `.grok/reports/slice10-inventory-consumption-review.md`.
+Status: Complete — implemented and reviewed (no High or Medium findings). Docs aligned to landed code. Committed as `c012d85b`. Landing gate: `ninja -C build`; `behavior_functionality_tests` (132 cases, 6124 assertions); `ai_manager_edm_integration_tests` (53 cases, 1799 assertions). Review: `.grok/reports/slice10-inventory-consumption-review.md`.
 
 ## Slice 11: Monster and animal faction ids
 
@@ -792,32 +791,43 @@ Goal: Monsters and animals have faction ids distinct from humanoid classes, so p
 
 Current foundation:
 
-- Faction ids are shared: `monster_types.json` uses `defaultFaction` 1, the same as the Warrior class (and wilderness Warriors' override 1); `animal_roles.json` uses 2, the same as the Mage class.
-- Player standing is per NPC faction (EDM `SparseSidecar<PlayerFactionStanding>`, `AIManager::recordPlayerIncident`). Killing a monster applies the Kill delta to faction 1, so once monsters spawn in production, killing them would lower standing with Warriors (and animal kills with faction 2).
-- `createMonster` / `createAnimal` have no production callers today (tests and demos only).
+- `kMonsterFactionId` is 14 and `kAnimalFactionId` is 15 (`include/managers/EntityDataTypes.hpp:244`). `AIManager::MAX_FACTIONS` is 16 (`include/ai/FactionStance.hpp:25`). `resetFactionStances` static-asserts both ids are in range and distinct (`src/managers/AIManager.cpp:1348`).
+- `monster_types.json` `defaultFaction` is 14 (Goblin, Skeleton, Slime, Dragon). `animal_roles.json` `defaultFaction` is 15 (Pup, Adult, Alpha). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:698`, `:775`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:4828`, `:5041`). A failed load uses it on the hardcoded rows: Goblin, Skeleton, Slime, and Dragon (`:4846`); Pup, Adult, and Alpha (`:5057`).
+- `createMonster` / `createAnimal` store `factionOverride` when it is not `0xFF`, otherwise the registry default (`src/managers/EntityDataManager.cpp:891`, `:996`). Kind stays `EntityKind::NPC` (`:646`). Category is `Monster` or `Animal`. Create still calls `setNpcCollisionAsEnemy(index, false)` (`:894`, `:999`). There is still no production caller.
+- `resetFactionStances()` fills Neutral, sets the Allied diagonal, then writes the monster row directly: Hostile toward 0–13, Neutral toward 15, Allied on the diagonal (`src/managers/AIManager.cpp:1355`). It does not call `setStance` and emits nothing. `refreshFactionHasHostile` runs for every row (`:1367`), so only `m_factionHasHostile[14]` is true and `scanHostileInRadius` from faction 14 does not early-out (`:1608`). Humanoid rows and the animal row have no Hostile cell. The NPC-vs-NPC combat handler is unchanged (`:230`).
+- `recordPlayerIncident` returns after the `EntityKind::NPC` check and before the faction read when `CreatureCategory` is `Monster` or `Animal` (`src/managers/AIManager.cpp:1414`). The gate is category, not faction id, so a goblin overridden onto faction 1 does not move Warrior standing. `adjustPlayerStanding` (`:1449`) has no category gate and can still move factions 14 and 15. Incidents leave those standings at 0. Collision follows standing-derived `getPlayerRelation` (`:1521`), so wildlife stays off `Layer_Enemy` while that standing is 0.
+- `WorldGenerator` writes settlement faction 0 (`src/world/WorldGenerator.cpp:901`). Populate forwards `settlement.faction` and passes wilderness Warriors faction 1 (`src/world/WorldPopulation.cpp:136`, `:195`). Generated populated NPCs are 0 or 1. `getStance(14, 0)` and `getStance(14, 1)` are Hostile. Humanoid rows stay Neutral toward monsters and animals.
+- No behavior-executor faction branch. Reader contracts: `docs/ai/AIManager.md`, `docs/managers/EntityDataManager.md`, `docs/world/WorldPopulation.md`.
 
 Architecture notes:
 
-- Assign dedicated faction ids (within `AIManager::MAX_FACTIONS`) for monster and animal groups in the JSON data; set their stance rows (e.g. monsters Hostile toward NPC factions) through the existing stance table API, not faction-id special cases in behaviors.
-- Decide whether incidents against monsters/animals adjust player standing at all (e.g. no Assault/Kill delta for hostile wildlife) — policy on `AIManager`, main thread.
-- Out of scope: new faction manager, save/load of standing.
+- EDM stores the id. `AIManager` owns the stance defaults and the incident gate. Cells are written inside `resetFactionStances`, not through `setStance`. No faction-id branch in behavior executors.
+- Monster hostility is the actor row. Humanoid rows stay Neutral toward monsters and animals. The first non-player hit still runs the existing combat handler and sets both directions Hostile between the two factions involved.
+- Out of scope: a new faction manager, save/load of standing, production `createMonster` / `createAnimal` callers, per-species factions, seeding monster standing so wildlife starts hostile to the player, Slice 8 minimap, Slice 12 weather.
 
 Checklist:
 
-- [ ] Distinct faction ids for monsters and animals (data + any factory override)
-- [ ] Stance rows for the new factions via the stance table
-- [ ] Player-incident policy for monster/animal victims
-- [ ] Owning docs updated (`docs/ai/AIManager.md`, `docs/managers/EntityDataManager.md`, `docs/world/WorldPopulation.md`)
-- [ ] Tests updated in the same change
+- [x] Distinct faction ids for monsters and animals (data + any factory override)
+- [x] Stance rows for the new factions via the stance table
+- [x] Player-incident policy for monster/animal victims
+- [x] Owning docs updated (`docs/ai/AIManager.md`, `docs/managers/EntityDataManager.md`, `docs/world/WorldPopulation.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Killing a monster or animal leaves player standing with Warriors (faction 1) and faction 2 unchanged
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `ai_manager_edm_integration_tests`, `world_population_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Killing a monster or animal leaves player standing with Warriors (faction 1) and faction 2 unchanged
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `behavior_functionality_tests`, `ai_manager_edm_integration_tests`, `world_population_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slice 5; scheduled after Slice 10 and before any production `createMonster` / `createAnimal` caller. Deferred from Slice 6R (risk noted in the 6R plan).
+Residual notes (ship — not open design):
+
+- The failed-load registries are untested. The constants are on the aggregates (`src/managers/EntityDataManager.cpp:4846`, `:4850`, `:4854`, `:4858`, `:5057`, `:5061`, `:5065`).
+- `adjustPlayerStanding` can still move factions 14 and 15 (`src/managers/AIManager.cpp:1449`). It has no Monster/Animal gate.
+- A settlement authored as faction 14 would share the monster row. Populate forwards `settlement.faction` (`src/world/WorldPopulation.cpp:136`). World generation writes 0 (`src/world/WorldGenerator.cpp:901`).
+- `ForageRejectedCommitsAreBounded` and `ForageScarcityReturnsToRole` timing flakes are unrelated. Villager faction 0 has no Hostile cell (`src/managers/AIManager.cpp:1355`).
+
+Status: Complete — implemented and reviewed (Pass 1 Medium failed-load registries and Low standing comment folded; Pass 2 clean). Docs aligned to landed code. Owner commit remaining. Landing gate: `ninja -C build`; `ai_manager_edm_integration_tests` (54 cases, 2646 assertions); `behavior_functionality_tests` (133 cases; assertion totals move with forage frame loops); `world_population_tests` (14 cases, 351 assertions). Review: `.grok/reports/slice11-faction-ids-review.md`.
 
 ## Slice 12: Weather particle intensity
 

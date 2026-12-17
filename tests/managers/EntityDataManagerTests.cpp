@@ -237,6 +237,8 @@ BOOST_AUTO_TEST_CASE(TestCreateMonsterAndAnimalAutoRegisterSuggestedBehavior) {
     const auto& monsterData = edm->getCharacterDataByIndex(monsterIdx);
     BOOST_CHECK_EQUAL(monsterData.behaviorType, static_cast<uint8_t>(BehaviorType::Chase));
     BOOST_CHECK_EQUAL(monsterData.homeRole, static_cast<uint8_t>(BehaviorType::Chase));
+    BOOST_CHECK_EQUAL(monsterData.faction, kMonsterFactionId);
+    BOOST_CHECK(monsterData.category == CreatureCategory::Monster);
 
     EntityHandle animal = edm->createAnimal(Vector2D(20.0f, 10.0f), "Wolf", "Pup");
     BOOST_REQUIRE(animal.isValid());
@@ -245,6 +247,17 @@ BOOST_AUTO_TEST_CASE(TestCreateMonsterAndAnimalAutoRegisterSuggestedBehavior) {
     const auto& animalData = edm->getCharacterDataByIndex(animalIdx);
     BOOST_CHECK_EQUAL(animalData.behaviorType, static_cast<uint8_t>(BehaviorType::Follow));
     BOOST_CHECK_EQUAL(animalData.homeRole, static_cast<uint8_t>(BehaviorType::Follow));
+    BOOST_CHECK_EQUAL(animalData.faction, kAnimalFactionId);
+    BOOST_CHECK(animalData.category == CreatureCategory::Animal);
+
+    EntityHandle overridden = edm->createMonster(
+        Vector2D(30.0f, 10.0f), "Goblin", "Scout", Sex::Unknown, 7);
+    BOOST_REQUIRE(overridden.isValid());
+    const size_t overrideIdx = edm->getIndex(overridden);
+    BOOST_REQUIRE_NE(overrideIdx, SIZE_MAX);
+    const auto& overrideData = edm->getCharacterDataByIndex(overrideIdx);
+    BOOST_CHECK_EQUAL(overrideData.faction, 7);
+    BOOST_CHECK(overrideData.category == CreatureCategory::Monster);
 }
 
 BOOST_AUTO_TEST_CASE(TestCreatePlayer) {

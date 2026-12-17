@@ -20,7 +20,7 @@
         "speed": 100
       },
       "sizeMultiplier": 0.7,
-      "defaultFaction": 1
+      "defaultFaction": 14
     },
     {
       "id": "Skeleton",
@@ -42,7 +42,7 @@
         "speed": 150
       },
       "sizeMultiplier": 0.9,
-      "defaultFaction": 1
+      "defaultFaction": 14
     },
     {
       "id": "Slime",
@@ -64,7 +64,7 @@
         "speed": 200
       },
       "sizeMultiplier": 0.5,
-      "defaultFaction": 1
+      "defaultFaction": 14
     },
     {
       "id": "Dragon",
@@ -86,7 +86,7 @@
         "speed": 100
       },
       "sizeMultiplier": 2.0,
-      "defaultFaction": 1
+      "defaultFaction": 14
     }
   ]
 }

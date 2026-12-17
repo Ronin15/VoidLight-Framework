@@ -1345,11 +1345,28 @@ void AIManager::worsenStance(uint8_t fromFaction, uint8_t towardFaction) {
 }
 
 void AIManager::resetFactionStances() {
+    static_assert(kMonsterFactionId < MAX_FACTIONS,
+        "kMonsterFactionId must fit the stance table");
+    static_assert(kAnimalFactionId < MAX_FACTIONS,
+        "kAnimalFactionId must fit the stance table");
+    static_assert(kMonsterFactionId != kAnimalFactionId,
+        "monster and animal faction ids must be distinct");
+
     for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
         m_factionStances[faction].fill(FactionStance::Neutral);
         m_factionStances[faction][faction] = FactionStance::Allied;
     }
-    m_factionHasHostile.fill(false);
+    // Direct writes. setStance emits StanceChangedEvent; reset emits nothing.
+    // Hostile toward humanoid factions, Neutral toward animals, Allied on the diagonal.
+    for (uint8_t toward = 0; toward < MAX_FACTIONS; ++toward) {
+        if (toward == kMonsterFactionId || toward == kAnimalFactionId) {
+            continue;
+        }
+        m_factionStances[kMonsterFactionId][toward] = FactionStance::Hostile;
+    }
+    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+        refreshFactionHasHostile(faction);
+    }
 }
 
 void AIManager::commitDirectedStance(uint8_t fromFaction, uint8_t towardFaction,
@@ -1391,7 +1408,14 @@ void AIManager::recordPlayerIncident(PlayerIncident incident, EntityHandle playe
     if (npcHot.kind != EntityKind::NPC) {
         return;
     }
-    const uint8_t faction = edm.getCharacterDataByIndex(npcIdx).faction;
+    const auto& character = edm.getCharacterDataByIndex(npcIdx);
+    // Category, not faction id: a goblin overridden onto faction 1 still
+    // must not move Warrior standing.
+    if (character.category == CreatureCategory::Monster ||
+        character.category == CreatureCategory::Animal) {
+        return;
+    }
+    const uint8_t faction = character.faction;
     if (faction >= MAX_FACTIONS) {
         return;
     }

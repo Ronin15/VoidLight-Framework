@@ -9,7 +9,7 @@
             "attackDamageMult": 0.3,
             "suggestedBehavior": "Follow",
             "basePriority": 2,
-            "defaultFaction": 2
+            "defaultFaction": 15
         },
         {
             "id": "Adult",
@@ -20,7 +20,7 @@
             "attackDamageMult": 1.0,
             "suggestedBehavior": "Wander",
             "basePriority": 4,
-            "defaultFaction": 2
+            "defaultFaction": 15
         },
         {
             "id": "Alpha",
@@ -31,7 +31,7 @@
             "attackDamageMult": 1.5,
             "suggestedBehavior": "Guard",
             "basePriority": 7,
-            "defaultFaction": 2
+            "defaultFaction": 15
         }
     ]
 }

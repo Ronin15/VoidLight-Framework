@@ -213,7 +213,12 @@ public:
     [[nodiscard]] bool isAlliedTo(uint8_t fromFaction, uint8_t towardFaction) const;
     /** Allied → Neutral → Hostile. Out-of-range or diagonal is a no-op. */
     void worsenStance(uint8_t fromFaction, uint8_t towardFaction);
-    /** Fill Neutral, then set the diagonal to Allied. Main-thread lifecycle reset. */
+    /**
+     * @brief Allied diagonal, Neutral elsewhere, then Hostile from
+     *        kMonsterFactionId toward every other faction except
+     *        kAnimalFactionId. Direct cell writes; emits nothing.
+     *        Main-thread lifecycle reset.
+     */
     void resetFactionStances();
 
     // Player relations. The player has no faction (CharacterData::NO_FACTION);
@@ -240,7 +245,8 @@ public:
    * @brief Apply a player incident against an NPC to the player's standing
    *        with that NPC's faction. Main thread only.
    * @details No-op for an invalid or non-EntityKind::Player player, a target
-   *          that is not EntityKind::NPC, or a faction >= MAX_FACTIONS.
+   *          that is not EntityKind::NPC, a Monster or Animal category (the
+   *          gate is category, not faction id), or a faction >= MAX_FACTIONS.
    *          Never writes the stance table. A derived relation change emits
    *          StanceChangedEvent (towardPlayer, settlement at the NPC) and, for
    *          the current player handle, resyncs that faction's collision.

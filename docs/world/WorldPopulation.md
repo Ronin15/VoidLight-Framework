@@ -48,6 +48,15 @@ populate registry), and `NPCSpawnEvent::execute`.
 `EventManager::spawnMerchant` stays event sugar; populate does not go through
 deferred MerchantSpawn.
 
+`WorldGenerator` writes `SettlementRecord::faction` 0
+(`src/world/WorldGenerator.cpp:901`). Populate forwards `settlement.faction`
+for merchants, guards, and villagers (`src/world/WorldPopulation.cpp:136`,
+`:155`, `:169`). Wilderness Warriors pass faction 1 (`:195`). Generated
+populated NPCs are therefore faction 0 or 1, not `kMonsterFactionId` (14) or
+`kAnimalFactionId` (15). After `resetFactionStances()`, `getStance(14, 0)`
+and `getStance(14, 1)` are Hostile. Humanoid rows, including wilderness
+Warriors, stay Neutral toward monsters and animals.
+
 Settlement merchants (Idle, `FLAG_MERCHANT`) get a survival-need entry at
 registration whose forage leash is anchored at their spawn position with
 `Behaviors::MERCHANT_FORAGE_LEASH_RADIUS` (384 px), which is defined as

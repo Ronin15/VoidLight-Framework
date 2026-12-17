@@ -4825,7 +4825,7 @@ void EntityDataManager::initializeMonsterTypeRegistry() {
                 info.idleAnim = {0, 1, 150};
                 info.moveAnim = {0, 2, 100};
                 info.sizeMultiplier = t.hasKey("sizeMultiplier") ? static_cast<float>(t["sizeMultiplier"].asNumber()) : 1.0f;
-                info.defaultFaction = t.hasKey("defaultFaction") ? static_cast<uint8_t>(t["defaultFaction"].asInt()) : 1;
+                info.defaultFaction = t.hasKey("defaultFaction") ? static_cast<uint8_t>(t["defaultFaction"].asInt()) : kMonsterFactionId;
 
                 uint8_t typeId = static_cast<uint8_t>(m_monsterTypeIdToName.size());
                 m_monsterTypeRegistry[id] = info;
@@ -4843,19 +4843,19 @@ void EntityDataManager::initializeMonsterTypeRegistry() {
     AnimationConfig idle{0, 1, 150};
     AnimationConfig move{0, 2, 100};
 
-    m_monsterTypeRegistry["Goblin"] = {"Goblin", 40, 80, 90, 8, 40, 0, 0, 64, 32, idle, move, 0.8f, 1};
+    m_monsterTypeRegistry["Goblin"] = {"Goblin", 40, 80, 90, 8, 40, 0, 0, 64, 32, idle, move, 0.8f, kMonsterFactionId};
     m_monsterTypeNameToId["Goblin"] = 0;
     m_monsterTypeIdToName.push_back("Goblin");
 
-    m_monsterTypeRegistry["Skeleton"] = {"Skeleton", 60, 60, 70, 12, 50, 0, 32, 64, 32, idle, move, 1.0f, 1};
+    m_monsterTypeRegistry["Skeleton"] = {"Skeleton", 60, 60, 70, 12, 50, 0, 32, 64, 32, idle, move, 1.0f, kMonsterFactionId};
     m_monsterTypeNameToId["Skeleton"] = 1;
     m_monsterTypeIdToName.push_back("Skeleton");
 
-    m_monsterTypeRegistry["Slime"] = {"Slime", 30, 100, 50, 5, 30, 0, 64, 64, 32, idle, move, 0.6f, 1};
+    m_monsterTypeRegistry["Slime"] = {"Slime", 30, 100, 50, 5, 30, 0, 64, 64, 32, idle, move, 0.6f, kMonsterFactionId};
     m_monsterTypeNameToId["Slime"] = 2;
     m_monsterTypeIdToName.push_back("Slime");
 
-    m_monsterTypeRegistry["Dragon"] = {"Dragon", 500, 200, 60, 50, 100, 0, 96, 128, 64, idle, move, 2.0f, 1};
+    m_monsterTypeRegistry["Dragon"] = {"Dragon", 500, 200, 60, 50, 100, 0, 96, 128, 64, idle, move, 2.0f, kMonsterFactionId};
     m_monsterTypeNameToId["Dragon"] = 3;
     m_monsterTypeIdToName.push_back("Dragon");
 
@@ -5038,7 +5038,7 @@ void EntityDataManager::initializeAnimalRoleRegistry() {
                 info.attackDamageMult = r.hasKey("attackDamageMult") ? static_cast<float>(r["attackDamageMult"].asNumber()) : 1.0f;
                 info.suggestedBehavior = r.hasKey("suggestedBehavior") ? r["suggestedBehavior"].asString() : "Wander";
                 info.basePriority = r.hasKey("basePriority") ? static_cast<uint8_t>(r["basePriority"].asInt()) : 5;
-                info.defaultFaction = r.hasKey("defaultFaction") ? static_cast<uint8_t>(r["defaultFaction"].asInt()) : 2;
+                info.defaultFaction = r.hasKey("defaultFaction") ? static_cast<uint8_t>(r["defaultFaction"].asInt()) : kAnimalFactionId;
 
                 uint8_t roleId = static_cast<uint8_t>(m_animalRoleIdToName.size());
                 m_animalRoleRegistry[id] = info;
@@ -5054,15 +5054,15 @@ void EntityDataManager::initializeAnimalRoleRegistry() {
     // Fallback defaults
     ENTITY_WARN(std::format("Failed to load animal roles from {}, using defaults", jsonPath));
 
-    m_animalRoleRegistry["Pup"] = {"Pup", 0.5f, 0.8f, 1.1f, 0.4f, "Wander", 3, 2};
+    m_animalRoleRegistry["Pup"] = {"Pup", 0.5f, 0.8f, 1.1f, 0.4f, "Wander", 3, kAnimalFactionId};
     m_animalRoleNameToId["Pup"] = 0;
     m_animalRoleIdToName.push_back("Pup");
 
-    m_animalRoleRegistry["Adult"] = {"Adult", 1.0f, 1.0f, 1.0f, 1.0f, "Wander", 5, 2};
+    m_animalRoleRegistry["Adult"] = {"Adult", 1.0f, 1.0f, 1.0f, 1.0f, "Wander", 5, kAnimalFactionId};
     m_animalRoleNameToId["Adult"] = 1;
     m_animalRoleIdToName.push_back("Adult");
 
-    m_animalRoleRegistry["Alpha"] = {"Alpha", 1.5f, 1.2f, 1.1f, 1.5f, "Guard", 7, 2};
+    m_animalRoleRegistry["Alpha"] = {"Alpha", 1.5f, 1.2f, 1.1f, 1.5f, "Guard", 7, kAnimalFactionId};
     m_animalRoleNameToId["Alpha"] = 2;
     m_animalRoleIdToName.push_back("Alpha");
 

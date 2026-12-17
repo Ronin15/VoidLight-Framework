@@ -2364,8 +2364,9 @@ BOOST_AUTO_TEST_CASE(TestAttackAcquiresPlayerAfterDirectCombatHit) {
     EventManager::Instance().dispatchEvent(damageEvent, EventManager::DispatchMode::Immediate);
 
     // The hit is a player incident: standing only, no stance-table write.
+    // Faction 14 is the one row that resets Hostile.
     for (uint8_t faction = 0; faction < AIManager::MAX_FACTIONS; ++faction) {
-        BOOST_CHECK(!aiMgr.factionRowHasHostile(faction));
+        BOOST_CHECK_EQUAL(aiMgr.factionRowHasHostile(faction), faction == kMonsterFactionId);
     }
     BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(playerHandle, 1),
         AIManager::PLAYER_STANDING_ASSAULT_DELTA);
@@ -2463,7 +2464,7 @@ BOOST_AUTO_TEST_CASE(TestPlayerAssaultErodesStandingUntilHostileAndKillAlwaysApp
     // The stance table is never written by player incidents.
     BOOST_CHECK_EQUAL(factionStanceEvents, 0);
     for (uint8_t faction = 0; faction < AIManager::MAX_FACTIONS; ++faction) {
-        BOOST_CHECK(!aiMgr.factionRowHasHostile(faction));
+        BOOST_CHECK_EQUAL(aiMgr.factionRowHasHostile(faction), faction == kMonsterFactionId);
     }
 
     // Standing is not mixed into the per-NPC relationship level.
@@ -2712,7 +2713,7 @@ BOOST_AUTO_TEST_CASE(TestPlayerHasNoFactionMembership) {
     BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(playerHandle, villagerFaction),
         AIManager::PLAYER_STANDING_ASSAULT_DELTA);
     for (uint8_t faction = 0; faction < AIManager::MAX_FACTIONS; ++faction) {
-        BOOST_CHECK(!aiMgr.factionRowHasHostile(faction));
+        BOOST_CHECK_EQUAL(aiMgr.factionRowHasHostile(faction), faction == kMonsterFactionId);
         if (faction != villagerFaction) {
             BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(playerHandle, faction), 0);
         }
@@ -2929,6 +2930,45 @@ BOOST_AUTO_TEST_CASE(TestChaseReengagesHostilePlayerInRange) {
     }
 
     BOOST_CHECK(edm.getBehaviorConfigRef(chaseIdx).type == BehaviorType::Attack);
+}
+
+BOOST_AUTO_TEST_CASE(TestMonsterDefaultFactionEngagesHumanoid) {
+    auto& edm = EntityDataManager::Instance();
+    GameTimeManager::Instance().setGameHour(12.0f);
+
+    // Far from the fixture guards and the player. 80 px is inside engage
+    // range and outside goblin attack range for a few short updates.
+    const Vector2D origin(1600.0f, 1600.0f);
+    const EntityHandle goblin = edm.createMonster(origin, "Goblin", "Scout");
+    const EntityHandle villager = edm.createNPCWithRaceClass(
+        origin + Vector2D(80.0f, 0.0f), "Human", "Villager");
+    const EntityHandle deer = edm.createAnimal(
+        origin + Vector2D(0.0f, 80.0f), "Deer", "Adult");
+    BOOST_REQUIRE(goblin.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    BOOST_REQUIRE(deer.isValid());
+
+    const size_t goblinIdx = edm.getIndex(goblin);
+    const size_t villagerIdx = edm.getIndex(villager);
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE(goblinIdx != SIZE_MAX);
+    BOOST_REQUIRE(villagerIdx != SIZE_MAX);
+    BOOST_REQUIRE(deerIdx != SIZE_MAX);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(goblinIdx).faction, kMonsterFactionId);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(villagerIdx).faction, 0);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(deerIdx).faction, kAnimalFactionId);
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(goblinIdx).type == BehaviorType::Chase);
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(deerIdx).type == BehaviorType::Wander);
+
+    for (int i = 0; i < 4; ++i) {
+        updateAI(0.016f, origin);
+    }
+
+    BOOST_CHECK(edm.getBehaviorConfigRef(goblinIdx).type == BehaviorType::Attack);
+    BOOST_CHECK(edm.getMemoryData(goblinIdx).lastTarget == villager);
+    BOOST_CHECK(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
+    BOOST_CHECK(edm.getBehaviorConfigRef(deerIdx).type == BehaviorType::Wander);
 }
 
 BOOST_AUTO_TEST_CASE(TestWanderReengagesHostilePlayerInRange) {

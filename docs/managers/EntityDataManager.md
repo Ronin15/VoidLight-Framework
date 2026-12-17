@@ -196,7 +196,11 @@ EntityHandle createProjectile(const Vector2D& position, const Vector2D& velocity
 EntityHandle createAreaEffect(const Vector2D& position, float radius, EntityHandle owner, float damage, float duration);
 EntityHandle createStaticBody(const Vector2D& position, float halfWidth, float halfHeight);
 EntityHandle createTrigger(const Vector2D& position, float halfWidth, float halfHeight, TriggerTag tag, TriggerType type);
+```
 
+`createMonster` stores `monster_types.json` `defaultFaction` (`kMonsterFactionId`, 14) unless `factionOverride != 0xFF` (`src/managers/EntityDataManager.cpp:891`). `createAnimal` stores `animal_roles.json` `defaultFaction` (`kAnimalFactionId`, 15) the same way (`:996`). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:698`, `:775`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:4828`, `:5041`). If `monster_types.json` fails to load, the hardcoded Goblin, Skeleton, Slime, and Dragon rows use `kMonsterFactionId` (`:4846`). If `animal_roles.json` fails to load, Pup, Adult, and Alpha use `kAnimalFactionId` (`:5057`). The factories do not force the id. Kind stays `EntityKind::NPC` (`createNPC`, `:646`); `CreatureCategory` is `Monster` or `Animal`.
+
+```cpp
 // Entity destruction
 void destroyEntity(EntityHandle handle);
 void processDestructionQueue();  // GameEngine frame-end, public unloadWorld, prepareForStateTransition
