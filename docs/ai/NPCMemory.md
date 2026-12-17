@@ -15,6 +15,7 @@ EDM owns storage for:
 - location history
 - combat totals such as damage dealt/received
 - last attacker / last target bookkeeping
+- `PersonalityTraits` and `NPCMemoryData::selectorCooldown` (Slice 7; persists across behavior changes; cleared in `NPCMemoryData::clear`)
 
 EDM should remain a storage and aggregation layer.
 
@@ -25,8 +26,9 @@ AI-layer behavior code owns interpretation:
 - witnessed-combat falloff and alert/flee decision policy
 - alert/fear/aggression responses
 - emotional **decay** in the AI batch fused loop (`edm.updateEmotionalDecay`)
+- selector cooldown arming/ticking and retaliation keep-window policy (`RETALIATION_KEEP_SECONDS`); controllers never clear `lastAttacker`
 
-Personality-scaled emotion deltas and an emotional contagion pre-pass are **not** implemented. `recordCombatEvent()` is personality-agnostic. Social emotion writes in `AIManager::applySocialInteraction` use fixed deltas.
+Personality-scaled emotion deltas and an emotional contagion pre-pass are **not** implemented. `recordCombatEvent()` is personality-agnostic. Social emotion writes in `AIManager::applySocialInteraction` use fixed deltas. Personality **does** scale Slice 7 selector flee/attack/home weights (bravery, aggression, loyalty).
 
 ## Common Flows
 

@@ -35,6 +35,7 @@
 #include "world/HarvestCommit.hpp" // For HARVEST_RANGE (shared forage reach)
 #include "world/WorldData.hpp" // For VILLAGE_RADIUS, TILE_SIZE (merchant forage leash)
 #include <array>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -250,6 +251,12 @@ inline constexpr float NEED_ENTRY_STAGGER_SECONDS = 30.0f;
 inline constexpr float MERCHANT_FORAGE_LEASH_RADIUS =
     static_cast<float>(VoidLight::VILLAGE_RADIUS) * VoidLight::TILE_SIZE;
 
+// Slice 7 autonomous selector (cross-behavior preemption in the fused loop).
+inline constexpr float SELECTOR_HYSTERESIS = 0.15f;
+inline constexpr float SELECTOR_COOLDOWN_SECONDS = 2.0f;
+inline constexpr float RETALIATION_KEEP_SECONDS = COMBAT_TIMEOUT_SECONDS;
+inline constexpr uint64_t SELECTOR_STAGGER_MOD = 8;
+
 /**
  * @brief Initialize a newly created need entry (main thread)
  *
@@ -269,9 +276,40 @@ void seedNeed(NpcNeedData& need, EntityHandle::IDType entityId, const Vector2D& 
  * Called by AIManager::commitQueuedHarvests() when the pre-commit capacity
  * check fails, before any depletion. Sets the retry cooldown to the backoff cap
  * (FORAGE_RETRY_COOLDOWN << FORAGE_MAX_BACKOFF_SHIFT), counts a failure, and
- * switches the forager back to need.returnBehavior. Pressure is not reset.
+ * restores the assign-time home role via restoreHomeRole. Pressure is not reset.
  */
 void abandonForageInventoryFull(size_t edmIndex, NpcNeedData& need);
+
+/**
+ * @brief Count down NPCMemoryData::selectorCooldown (every entity, every frame).
+ */
+void tickSelectorCooldown(NPCMemoryData& memory, float dt);
+
+/**
+ * @brief True when the Slice 6 forage candidate filter finds a node in range.
+ *
+ * Same filter as shouldStartForage / Forage Searching (SCARCITY_RADIUS, reserve,
+ * leash). Requires a need entry on ctx.
+ */
+[[nodiscard]] bool hasForageCandidate(const BehaviorContext& ctx);
+
+/**
+ * @brief Restore the assign-time home role/config (Slice 7 Forage exit owner).
+ *
+ * Enqueues switchBehavior with AIManager::getHomeConfig. Falls back to
+ * need.returnBehavior when homeRole is None / no storage, else Idle default.
+ */
+void restoreHomeRole(size_t edmIndex);
+
+/**
+ * @brief Staggered cross-behavior preemption (flee / attack / forage / home).
+ *
+ * Called from AIManager::processBatch after tickNeed and context build, before
+ * execute*, on edmIndex % 8 == frameCounter % 8. May enqueue a transition;
+ * in-behavior switches remain same-frame competitors (latest sequence wins).
+ * @return true if a transition was enqueued
+ */
+[[nodiscard]] bool selectBehaviorIfNeeded(BehaviorContext& ctx);
 
 /**
  * @brief Advance an NPC's survival need by one tick (worker-safe, own entry only)
@@ -553,16 +591,18 @@ EntityHandle getLastAttacker(const BehaviorContext& ctx);
 [[nodiscard]] bool isHostileTowardTarget(const BehaviorContext& ctx, size_t targetIdx,
     EntityHandle target);
 /**
- * @brief Keep a remembered combat target only while it is this entity's last
- *        attacker (retaliation is exempt) or still hostile per isHostileTowardTarget.
+ * @brief Keep a remembered combat target while it is this entity's last attacker
+ *        and still inside RETALIATION_KEEP_SECONDS, or still hostile per
+ *        isHostileTowardTarget.
  */
 [[nodiscard]] bool shouldKeepCombatTarget(const BehaviorContext& ctx, size_t targetIdx,
     EntityHandle target);
 /**
- * @brief Switch to Attack if the live player (when ctx.hostileTowardPlayer) or a
- *        Hostile faction member is within
- *        HOSTILE_ENGAGE_RANGE * ctx.envSnapshot.detectionScale.
- *        Returns false immediately when neither can be hostile.
+ * @brief Switch to Attack if a Hostile faction member is within
+ *        HOSTILE_ENGAGE_RANGE * ctx.envSnapshot.detectionScale, or (for
+ *        non-NPC categories only) the live player when ctx.hostileTowardPlayer.
+ *        Civilian NPCs leave player engage to the selector. Returns false
+ *        immediately when neither path can engage.
  * @return true if a transition was queued
  */
 bool tryEngageHostileInRange(BehaviorContext& ctx);

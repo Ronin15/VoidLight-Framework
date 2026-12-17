@@ -8,9 +8,21 @@ The behavior system uses a data-oriented pipeline:
 2. **pre-batch** main-thread command-bus commit (faction, transitions, messages) so workers see this frame's assignments, then the environment snapshot and the harvestable snapshot (`refreshHarvestableSnapshot()`, rebuilt only when `WorldResourceManager::getHarvestableVersion()` changed)
 3. a single `getBatchStrategy` call against the full workload chooses batch count/size
 4. each worker batch runs `processBatch` over a contiguous slice of the index buffer
-5. inside `processBatch`, one fused loop runs emotional decay + survival need tick (`Behaviors::tickNeed` on the entity's own `NpcNeedData` entry, if present) + behavior dispatch + SIMD movement per entity — a `switch` on the per-entity `BehaviorConfigRef::type` calls the direct typed executor (`Behaviors::executeIdle`, `executeWander`, ...) with the variant's dense config and state pool entries
+5. inside `processBatch`, one fused loop runs emotional decay + survival need tick (`Behaviors::tickNeed` on the entity's own `NpcNeedData` entry, if present) + **autonomous selector** (`Behaviors::tickSelectorCooldown` every entity; staggered `Behaviors::selectBehaviorIfNeeded` when `edmIndex % 8 == frameCounter % 8`) + behavior dispatch + SIMD movement per entity — a `switch` on the per-entity `BehaviorConfigRef::type` calls the direct typed executor (`Behaviors::executeIdle`, `executeWander`, ...) with the variant's dense config and state pool entries
 6. worker code emits command-bus changes and deferred events
 7. **post-batch** main-thread commit of remaining command-bus outputs (ranged attacks, then harvests via `commitQueuedHarvests()`, then behavior transitions) and deferred event drain
+
+## Autonomous selector (Slice 7)
+
+`Behaviors::selectBehaviorIfNeeded(ctx)` is the **cross-behavior preemption** path. It scores Flee / Attack / Forage / Home in `[0,1]` from health, fear, stance/`hostileTowardPlayer`, need pressure + forage candidate filter, and `PersonalityTraits` (bravery lowers flee, aggression raises attack, loyalty raises home). There is **no crowd term** on selector scores (Crowd queries still run only inside Chase/Flee; `shouldFleeFromFear` / `shouldRetaliate` keep their existing crowd bonus when those caches are filled).
+
+Hysteresis: leave home when `overrideScore >= homeScore + 0.15`; return when `homeScore >= overrideScore + 0.15`. After a selector enqueue, `NPCMemoryData::selectorCooldown` is set to 2.0 s (ticked every frame, not only on stagger). Follow is never a selector enter target. Existing in-behavior switches stay; same-frame conflicts resolve by command-bus **latest sequence wins**. Mid-Forage with pressure still above threshold but no candidate keeps the forage motive high so the selector does not restore home before Forage's scarcity backoff. Combat hold (`liveCombatHold`): active Attack, and temporary Chase (or other away-from-home non-scored types), are not home-restored while `attackRaw >= 1` (live Hostile engage) **or** while `isUnderRecentAttack(..., RETALIATION_KEEP_SECONDS)` (retaliation window after de-escalation; equals `COMBAT_TIMEOUT_SECONDS` = 5.0 s). Personality-scaled attack scores would otherwise lose to the home baseline on the next stagger.
+
+**Home restore:** `AIManager::assignBehavior` snapshots the assigned config into `EntityStorage::homeConfigs`. `Behaviors::restoreHomeRole(edmIndex)` enqueues that snapshot (presets survive). It is the **single Forage-exit owner** for scarcity, max failures, inventory-full abandon, successful harvest commit, and selector return; `NpcNeedData.returnBehavior` remains a diagnostics/fallback when `homeRole == None`.
+
+**Civilian player engage:** for `CreatureCategory::NPC`, `tryEngageHostileInRange` skips the player branch so Idle/Wander/Forage civilians are not forced into Attack; the selector chooses Flee vs Attack from scores. Monsters/Animals keep the player engage branch. NPC↔NPC Hostile-row engage is unchanged.
+
+**AoE friendly fire:** when Attack `aoeRadius > 0` and `avoidFriendlyFire`, the player is skipped unless `ctx.hostileTowardPlayer` (the player has no faction). Default `aoeRadius` remains `0` (AoE disabled).
 
 ## BehaviorContext
 

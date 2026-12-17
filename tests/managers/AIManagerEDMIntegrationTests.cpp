@@ -25,6 +25,7 @@
 #include "ai/AICommandBus.hpp"
 #include "ai/BehaviorExecutors.hpp"
 #include "collisions/CollisionBody.hpp"
+#include "entities/Player.hpp"
 #include "events/EntityEvents.hpp"
 #include "events/StanceChangedEvent.hpp"
 #include "managers/AIManager.hpp"
@@ -525,6 +526,50 @@ BOOST_AUTO_TEST_CASE(TestBehaviorSwitching) {
     BOOST_CHECK(AIManager::Instance().hasBehavior(handle));
 }
 
+BOOST_AUTO_TEST_CASE(TestAssignBehaviorSetsHomeRoleAndHomeConfig) {
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+
+    auto named = AITestNPC::create(Vector2D(100.0f, 100.0f));
+    const EntityHandle namedHandle = named->getHandle();
+    const size_t namedIdx = edm.getIndex(namedHandle);
+    BOOST_REQUIRE(namedIdx != SIZE_MAX);
+
+    ai.assignBehavior(namedHandle, "Wander");
+    BOOST_CHECK_EQUAL(edm.getCharacterDataByIndex(namedIdx).homeRole,
+        static_cast<uint8_t>(BehaviorType::Wander));
+    BOOST_CHECK(ai.getHomeConfig(namedIdx).type == BehaviorType::Wander);
+    BOOST_CHECK(ai.homeWasDefaultConfig(namedIdx));
+
+    auto preset = AITestNPC::create(Vector2D(150.0f, 100.0f));
+    const EntityHandle presetHandle = preset->getHandle();
+    const size_t presetIdx = edm.getIndex(presetHandle);
+    BOOST_REQUIRE(presetIdx != SIZE_MAX);
+
+    ai.assignBehavior(presetHandle, "SmallWander");
+    BOOST_CHECK_EQUAL(edm.getCharacterDataByIndex(presetIdx).homeRole,
+        static_cast<uint8_t>(BehaviorType::Wander));
+    const auto home = ai.getHomeConfig(presetIdx);
+    BOOST_CHECK(home.type == BehaviorType::Wander);
+    BOOST_CHECK_CLOSE(home.params.wander.changeDirectionIntervalMin,
+        VoidLight::WanderBehaviorConfig::createSmallWander().changeDirectionIntervalMin, 0.01f);
+    BOOST_CHECK(!ai.homeWasDefaultConfig(presetIdx));
+
+    auto explicitNpc = AITestNPC::create(Vector2D(200.0f, 100.0f));
+    const EntityHandle explicitHandle = explicitNpc->getHandle();
+    const size_t explicitIdx = edm.getIndex(explicitHandle);
+    BOOST_REQUIRE(explicitIdx != SIZE_MAX);
+
+    const auto idleConfig = VoidLight::IdleBehaviorConfig::createStationary();
+    ai.assignBehavior(explicitHandle, VoidLight::BehaviorConfigData::makeIdle(idleConfig));
+    BOOST_CHECK_EQUAL(edm.getCharacterDataByIndex(explicitIdx).homeRole,
+        static_cast<uint8_t>(BehaviorType::Idle));
+    BOOST_CHECK(ai.getHomeConfig(explicitIdx).type == BehaviorType::Idle);
+    BOOST_CHECK_EQUAL(static_cast<int>(ai.getHomeConfig(explicitIdx).params.idle.mode),
+        static_cast<int>(VoidLight::IdleBehaviorConfig::IdleMode::STATIONARY));
+    BOOST_CHECK(!ai.homeWasDefaultConfig(explicitIdx));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // ============================================================================
@@ -822,9 +867,20 @@ BOOST_AUTO_TEST_CASE(RuntimeSwitchBehaviorUpdatesGuardQueries) {
     aiMgr.scanGuardsInRadius(Vector2D(300.0f, 300.0f), 1000.0f, results, false);
     BOOST_REQUIRE(std::find(results.begin(), results.end(), idx) != results.end());
 
-    // Simulate runtime transition from behavior execution path (bypasses AIManager assignment APIs)
+    // Runtime Attack must stick against selector home-restore: keep a Hostile
+    // player in engage range so attackRaw stays 1 (Slice 7 holdAttack).
+    auto player = std::make_shared<Player>();
+    player->setPosition(Vector2D(320.0f, 300.0f));
+    const EntityHandle playerHandle = player->getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    aiMgr.setPlayerHandle(playerHandle);
+    edm.setFaction(npc->getHandle(), 1);
+    aiMgr.adjustPlayerStanding(playerHandle, 1, AIManager::PLAYER_STANDING_MIN);
+    BOOST_REQUIRE(aiMgr.getPlayerRelation(1) == FactionStance::Hostile);
+
     Behaviors::switchBehavior(idx, BehaviorType::Attack);
     aiMgr.update(0.016f); // Commit queued transition
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(idx).type == BehaviorType::Attack);
     results.clear();
     aiMgr.scanGuardsInRadius(Vector2D(300.0f, 300.0f), 1000.0f, results, false);
     BOOST_CHECK(std::find(results.begin(), results.end(), idx) == results.end());
@@ -875,6 +931,13 @@ BOOST_AUTO_TEST_CASE(StaleHigherSequenceTransitionDoesNotSuppressValidTransition
     aiMgr.assignBehavior(currentHandle, "Idle");
     BOOST_REQUIRE(edm.getBehaviorConfigRef(reusedIndex).type == BehaviorType::Idle);
 
+    // Keep Attack against selector home-restore for this commit check.
+    auto player = std::make_shared<Player>();
+    player->setPosition(edm.getTransformByIndex(reusedIndex).position + Vector2D(20.0f, 0.0f));
+    aiMgr.setPlayerHandle(player->getHandle());
+    edm.setFaction(currentHandle, 1);
+    aiMgr.adjustPlayerStanding(player->getHandle(), 1, AIManager::PLAYER_STANDING_MIN);
+
     // Valid transition first (older sequence): should still apply even if a stale
     // command with newer sequence is enqueued after it.
     Behaviors::switchBehavior(reusedIndex, BehaviorType::Attack);
@@ -891,6 +954,10 @@ BOOST_AUTO_TEST_CASE(StaleHigherSequenceTransitionDoesNotSuppressValidTransition
 BOOST_AUTO_TEST_CASE(StaleTransitionSuppressionStressLoop) {
     auto& edm = EntityDataManager::Instance();
     auto& aiMgr = AIManager::Instance();
+
+    auto player = std::make_shared<Player>();
+    player->setPosition(Vector2D(500.0f, 500.0f));
+    aiMgr.setPlayerHandle(player->getHandle());
 
     for (int iter = 0; iter < 8; ++iter) {
         auto original = AITestNPC::create(Vector2D(300.0f + iter * 5.0f, 300.0f));
@@ -923,6 +990,10 @@ BOOST_AUTO_TEST_CASE(StaleTransitionSuppressionStressLoop) {
 
         aiMgr.assignBehavior(currentHandle, "Idle");
         BOOST_REQUIRE(edm.getBehaviorConfigRef(reusedIndex).type == BehaviorType::Idle);
+
+        player->setPosition(edm.getTransformByIndex(reusedIndex).position + Vector2D(20.0f, 0.0f));
+        edm.setFaction(currentHandle, 1);
+        aiMgr.adjustPlayerStanding(player->getHandle(), 1, AIManager::PLAYER_STANDING_MIN);
 
         Behaviors::switchBehavior(reusedIndex, BehaviorType::Attack);
 
@@ -1507,13 +1578,13 @@ BOOST_AUTO_TEST_CASE(HarvestableSnapshotClearedOnStateTransition) {
     BOOST_CHECK(!isDepleted(nodeFar));
 
     // Positive control: the same command committed without a transition depletes
-    // the node, resets need, and returns the forager to its origin behavior.
+    // the node, resets need, and restores the assign-time home role (Wander).
     // Pressure stays below FORAGE_ENTER_THRESHOLD so the Wander executor does not
-    // start foraging (and overwrite returnBehavior) in the same frame.
+    // start foraging in the same frame.
     NpcNeedData& need = edm.ensureNpcNeed(villagerIdx);
     need.pressure = 0.5f;
     need.failCount = 2;
-    need.returnBehavior = BehaviorType::Idle;
+    need.returnBehavior = BehaviorType::Idle; // diagnostic only; restore uses homeRole
     edm.getTransformByIndex(villagerIdx).position = Vector2D(100.0f, 100.0f);
     bus.enqueueHarvest(villager, villagerIdx, nodeNear, static_cast<uint32_t>(nearIdx));
     step();
@@ -1521,7 +1592,7 @@ BOOST_AUTO_TEST_CASE(HarvestableSnapshotClearedOnStateTransition) {
     BOOST_CHECK(!isDepleted(nodeFar));
     BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(villagerIdx), 0.0f);
     BOOST_CHECK_EQUAL(edm.npcNeedSidecar().get(static_cast<uint32_t>(villagerIdx))->failCount, 0);
-    BOOST_CHECK(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Idle);
+    BOOST_CHECK(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
     const uint32_t invIdx = edm.getCharacterDataByIndex(villagerIdx).inventoryIndex;
     BOOST_REQUIRE(invIdx != INVALID_INVENTORY_INDEX);
     BOOST_CHECK_EQUAL(edm.getInventoryQuantity(invIdx, oreHandle), 2);

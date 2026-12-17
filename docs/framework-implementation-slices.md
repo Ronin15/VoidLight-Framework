@@ -116,9 +116,10 @@ Implement from these sections, not from chat notes. Implement only the open
 slice's scope. Slices 1–5 are implemented (Slice 1 visual confirm leftover).
 Slice 6 (survival/forage) is implemented and reviewed. Slice 6R (cohesion
 corrections to Slices 2–6) is complete. Slice 6S is complete. Slice 6.1
-(harvestable respawn) is complete. Slices 7–12 stay scheduled in the order
-below. Do not pull them forward. Do not rebuild the stance table, the need
-sidecar, the harvestable snapshot, or `HarvestCommit`.
+(harvestable respawn) is complete. Slice 7 (autonomous decision) is complete.
+Slices 8–12 stay scheduled in the order below. Do not pull them forward. Do
+not rebuild the stance table, the need sidecar, the harvestable snapshot, or
+`HarvestCommit`.
 
 Scheduled order (do not skip ahead). Data deps may be narrower than schedule
 order; do not pull a later slice forward unless this file is updated first.
@@ -599,57 +600,52 @@ Goal: In `AIManager::processBatch`, a staggered selector can `switchBehavior` fr
 
 Current foundation:
 
-- `Behaviors::switchBehavior` + `AICommandBus`. Idle/Patrol/Guard already contain hardcoded switches (`src/ai/behaviors/*`). `AIManager::commitQueuedBehaviorTransitions()` clears behavior data before `init()`; new state is set after that commit (`AGENTS.md`).
-- Slice 2 writes home role at populate/assign. Slices 4–6 supply environment, stance, need.
-- `PersonalityTraits` on `NPCMemoryData` (bravery, aggression, composure, loyalty) — written at spawn, read every frame.
-- Slice 6 need: EDM `SparseSidecar<NpcNeedData>` (`pressure`, `retryCooldown`, `failCount`, `returnBehavior`, plus Slice 6R `home` anchor and `leashRadius` — merchants 384 px, others 0 = unleashed) exists only for civilian Idle/Wander roles assigned by base name with the default config (`AIManager::syncNeedForRole`), or is seeded by `initForage` when missing. `Behaviors::tickNeed` grows pressure in the fused loop; `Behaviors::shouldStartForage(ctx, currentType)` is the hardcoded Forage entry inside `executeIdle`/`executeWander` (threshold `FORAGE_ENTER_THRESHOLD`, candidate pre-check, exponential backoff). Forage exits to `NpcNeedData.returnBehavior` with the default config, not to `homeRole`.
-- Workers read Forage candidates from `BehaviorContext::harvestables` (`HarvestableSnapshotView`, 512 px grid). Forage never touches WRM from workers.
+- `Behaviors::selectBehaviorIfNeeded` in the fused loop after `tickNeed` / context build, before typed `execute*`: `tickSelectorCooldown` every entity; stagger `edmIndex % 8 == frameCounter % 8`. Hysteresis 0.15, cooldown 2.0 s on `NPCMemoryData::selectorCooldown`. Motives: Flee / Attack / Forage / Home; Follow is never a selector enter target. In-behavior switches remain; latest command-bus sequence wins.
+- Both `assignBehavior` overloads write `CharacterData::homeRole` and snapshot the assigned config into `AIManager::EntityStorage::homeConfigs` (`getHomeConfig` / `homeWasDefaultConfig`). `Behaviors::restoreHomeRole` is the single Forage-exit owner (scarcity, max failures, inventory-full abandon, successful harvest commit, selector return); `NpcNeedData.returnBehavior` is diagnostics/fallback when `homeRole == None` only.
+- Personality scales selector weights (bravery ↓ flee, aggression ↑ attack, loyalty ↑ home). No crowd term on selector scores (Crowd still Chase/Flee only).
+- Retaliation: `shouldKeepCombatTarget` and Attack/Chase `lastAttacker` re-acquire are bound by `RETALIATION_KEEP_SECONDS` (= `COMBAT_TIMEOUT_SECONDS` = 5.0 s). Controllers never clear EDM `lastAttacker`.
+- Civilian NPCs: `tryEngageHostileInRange` skips the player branch; selector chooses Flee vs Attack under `ctx.hostileTowardPlayer`. Monsters/Animals keep player engage. Merchant return-to-post: `initIdle` / `initWander` anchor/bias toward `need.home` when leashed. AoE: player skipped under `avoidFriendlyFire` when `!hostileTowardPlayer`; default `aoeRadius` stays 0.
+- Combat hold (`liveCombatHold`): do not home-restore active Attack or temporary Chase (away-from-scored) while `attackRaw >= 1` or under recent attack within the retaliation window.
+- Docs: `docs/ai/BehaviorExecutionPipeline.md`, `docs/ai/BehaviorModes.md`, `docs/ai/AIManager.md`, `docs/managers/EntityDataManager.md`. Tests: `behavior_functionality_tests`, `ai_manager_edm_integration_tests`.
+- Out of scope (deferred): GOAP/HTN/BT; removing in-behavior switches; Follow as a selector target; enabling AoE by default; selector Crowd courage term.
 
-Architecture notes:
+Architecture notes (landed decisions):
 
-- Read home role from the field Slice 2 stored. Populate/debug `R` / tests that `assignBehavior` without going through populate must set home role too (assign path, not only the village helper).
-- Add `Behaviors::selectBehaviorIfNeeded(ctx)` called from the fused loop on stagger `edmIndex % 8 == frameCounter % 8`. Hysteresis: require override score ≥ home score + 0.15 to leave, and home ≥ override + 0.15 to return. Cooldown 2.0 s in shared or per-variant state after a switch.
-- Slice 6R player relations: the player has no faction. NPC-faction relations toward the player come from EDM player standing (`AIManager::getPlayerRelation`, main thread) and reach workers only as the by-value `ctx.hostileTowardPlayer`; the stance table is NPC-faction ↔ NPC-faction only. Retaliation keeps `memoryData.lastAttacker` as a target via `Behaviors::shouldKeepCombatTarget`.
-- Scores (0–1, then scaled by personality): flee from fear/health; attack from Hostile stance toward NPC targets (stance row) or `ctx.hostileTowardPlayer` for the player (standing, never the stance row) + aggression; forage from need sidecar `pressure` ≥ `FORAGE_ENTER_THRESHOLD` **and** a candidate from the snapshot view (reuse the Slice 6 candidate/reserve filter and respect `retryCooldown`, so the selector cannot re-enter Forage in empty areas); else home role. Entities without a need entry score forage 0. Bravery lowers flee weight; aggression raises attack; loyalty raises home.
-- Restore home role through `switchBehavior`. Set restored config/state after the transition commit.
-- Do not remove existing in-behavior switches this slice; the selector is the cross-behavior preemption. Follow stays a scripted/assign-only role (not a selector target).
-- Reconcile the two Forage exits: Slice 6 returns to `returnBehavior` with the default config; the selector restores `homeRole`. Decide in design whether the selector owns the Forage exit (and `returnBehavior` becomes a fallback) — do not let both fire in one frame (latest-sequence transition wins).
-- Home-role restore must restore the assigned config (presets/explicit configs), not `getDefaultConfig`, or preset NPCs lose their tuning; `syncNeedForRole` must stay consistent with whatever the restore path assigns.
-- Follow-ups from Slice 6R (decision-layer policy, owned here):
-  - Retaliation time bound: nothing clears `memoryData.lastAttacker` (its only writer is `EDM::recordCombatEvent`), so an NPC the player hit keeps retaliating even at Allied standing. Bound retaliation in AI policy (e.g. by `lastCombatTime`), not by clearing EDM memory from controllers. `TestAttackKeepsRetaliatingAgainstLastAttackerAfterDeescalation` pins today's behavior; update it with the change.
-  - Civilian flee-vs-attack: when player standing is Hostile, Forage/Idle/Wander civilians (merchants included) switch to Attack through `tryEngageHostileInRange`. The selector decides flee vs attack for civilians (category, bravery, aggression).
-  - Merchant return-to-post: after Forage, merchants return to `returnBehavior` wherever they stopped; home-role restore walks them back to `NpcNeedData.home`.
-  - Crowd courage (found after Slice 6S): only Chase and Flee run Crowd queries and fill `cachedNearbyCount` / `cachedClusterCenter`; Idle, Wander, Patrol, Follow, Forage, and Attack read the cleared value (0), so the crowd term in `shouldFleeFromFear` / `shouldRetaliate` never applies for them. Decide in design whether the selector's bravery/flee score uses an NPC-only Crowd query (cached per frame, `Crowd.cpp`) or drops the term; keep Flee's per-NPC scan cost in mind (O(active entities) every 0.25 s per fleeing NPC).
-  - AoE friendly fire: when Attack AoE is enabled (`aoeRadius` is always 0 today), skip the player under `avoidFriendlyFire` when `!ctx.hostileTowardPlayer` (the player has no faction, so `isAlliedTowardFaction` no longer excludes it).
-- Files: `include/ai/BehaviorExecutors.hpp`, `src/ai/BehaviorExecutors.cpp`, `src/managers/AIManager.cpp` fused loop, home-role field if assign path still needs it, `docs/ai/BehaviorExecutionPipeline.md`, `tests/BehaviorFunctionalityTest.cpp`, `tests/managers/AIManagerEDMIntegrationTests.cpp`.
-- Out of scope: GOAP, HTN, behavior trees, new planner types.
+- Mid-Forage with pressure ≥ threshold, `retryCooldown == 0`, but no candidate: selector still scores `forageRaw = pressure` so home-restore does not race Forage scarcity backoff.
+- `syncNeedForRole` stays assign-only; need entries persist across override round-trips (transition commit does not re-sync).
 
 Checklist:
 
-- [ ] Home role set on every `assignBehavior` path that populate uses; debug/test assigns included
-- [ ] Selector in fused loop with stagger 8, hysteresis 0.15, cooldown 2 s
-- [ ] Preemption flee/attack/forage (forage via Slice 6 need + snapshot candidate filter); restore home role post-commit with its assigned config
-- [ ] Single owner for the Forage exit (selector vs `returnBehavior`), documented
-- [ ] PersonalityTraits scale weights
-- [ ] Retaliation time bound (update `TestAttackKeepsRetaliatingAgainstLastAttackerAfterDeescalation`)
-- [ ] Civilian flee-vs-attack under Hostile player standing (merchants included)
-- [ ] Merchant return-to-post after Forage (walk back to `NpcNeedData.home`)
-- [ ] AoE `avoidFriendlyFire` skips the player when `!ctx.hostileTowardPlayer`, or document that AoE stays disabled
-- [ ] Owning docs updated
-- [ ] Tests updated in the same change (no flicker, preemption, return-to-role, personality difference)
+- [x] Home role set on every `assignBehavior` path that populate uses; debug/test assigns included
+- [x] Selector in fused loop with stagger 8, hysteresis 0.15, cooldown 2 s
+- [x] Preemption flee/attack/forage (forage via Slice 6 need + snapshot candidate filter); restore home role post-commit with its assigned config
+- [x] Single owner for the Forage exit (selector vs `returnBehavior`), documented
+- [x] PersonalityTraits scale weights
+- [x] Retaliation time bound (update `TestAttackKeepsRetaliatingAgainstLastAttackerAfterDeescalation`)
+- [x] Civilian flee-vs-attack under Hostile player standing (merchants included)
+- [x] Merchant return-to-post after Forage (walk back to `NpcNeedData.home`)
+- [x] AoE `avoidFriendlyFire` skips the player when `!ctx.hostileTowardPlayer`, or document that AoE stays disabled
+- [x] Owning docs updated
+- [x] Tests updated in the same change (no flicker, preemption, return-to-role, personality difference)
 
 Acceptance checks:
 
-- [ ] NPCs leave home role under threat/need and return when the override ends
-- [ ] No A↔B flicker on consecutive frames under stable inputs
-- [ ] Personality differences are observable in identical setups
-- [ ] An NPC the player hit stops retaliating after the bound once standing is no longer Hostile
-- [ ] Civilians under Hostile player standing flee or fight by selector policy, not unconditionally Attack
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `ai_manager_edm_integration_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] NPCs leave home role under threat/need and return when the override ends
+- [x] No A↔B flicker on consecutive frames under stable inputs
+- [x] Personality differences are observable in identical setups
+- [x] An NPC the player hit stops retaliating after the bound once standing is no longer Hostile
+- [x] Civilians under Hostile player standing flee or fight by selector policy, not unconditionally Attack
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `behavior_functionality_tests`, `ai_manager_edm_integration_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 2–6; scheduled after 6.1 so the forage motive has respawning nodes to target.
+Residual notes (ship / Branch-PR watch — not open design):
+
+- Mid-band civilians with Hostile standing but no fear/damage can ignore the player (intentional scoring; Low from review).
+- `TestSelectorHoldsTemporaryChaseUnderHostileEngage` relies on Chase catch/min-range dead zone — brittle if those knobs move.
+- `ForageRejectedCommitsAreBounded` timing flake watch under ASan/TSan at Branch/PR (observed once; passed alone and on full-suite rerun).
+
+Status: Complete — implemented and reviewed (Pass 2 clean; High/Medium review fixes folded: Chase combat hold, Chase lastAttacker bound, Attack hold through retaliation window). Docs aligned to landed code. Owner commit remaining.
 
 ## Slice 8: Production minimap
 

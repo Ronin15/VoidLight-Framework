@@ -36,9 +36,9 @@ Responsibilities:
 3. **pre-batch main-thread commit** of the command bus (faction, melee fallback, queued transitions, messages) — required so workers see this frame's assignments
 4. ask `WorkerBudgetManager` for a batch strategy against the full active workload
 5. run each contiguous batch through `processBatch(...)`
-6. in the per-entity fused loop, apply emotional **decay** (`edm.updateEmotionalDecay`), tick survival need (`Behaviors::tickNeed`) for entities with an `NpcNeedData` entry, switch on `BehaviorConfigRef::type`, call the typed executor, process movement, and consume knockback sidecar state. There is no emotional contagion pre-pass.
+6. in the per-entity fused loop, apply emotional **decay** (`edm.updateEmotionalDecay`), tick survival need (`Behaviors::tickNeed`) for entities with an `NpcNeedData` entry, tick `Behaviors::tickSelectorCooldown` every entity and call staggered `Behaviors::selectBehaviorIfNeeded` when `edmIndex % 8 == frameCounter % 8` (value passed into `processBatch` before the end-of-frame increment), then switch on `BehaviorConfigRef::type`, call the typed executor, process movement, and consume knockback sidecar state. There is no emotional contagion pre-pass. Selector details: [Behavior Execution Pipeline](BehaviorExecutionPipeline.md#autonomous-selector-slice-7).
 7. flush deferred `EventManager::DeferredEvent` batches
-8. **post-batch** main-thread commit of command-bus outputs (ranged spawns, equipment, `commitQueuedHarvests()`, transitions, messages). Harvests commit before transitions so a successful forager's switch back to its return behavior lands in the same frame
+8. **post-batch** main-thread commit of command-bus outputs (ranged spawns, equipment, `commitQueuedHarvests()`, transitions, messages). Harvests commit before transitions so a successful forager's `restoreHomeRole` enqueue lands in the same frame
 
 `BehaviorContext` pre-fetches shared state needed by the typed executors, including the EDM knockback sidecar and a by-value `envSnapshot`. Worker threads may read/update their entity's behavior state, but structural behavior changes and sidecar removal are committed on the main thread. Workers must not call `GameTimeManager`, `WeatherController`, or `AIManager::getEnvironmentSnapshot()`.
 
@@ -65,7 +65,7 @@ aiMgr.assignBehavior(handle, cfg);
 ```
 
 Do not use a `clone()`-based behavior instance model.
-`assignBehavior(...)` stores the config in EDM's per-variant dense config pool and creates the matching per-variant state slot. Runtime dispatch uses `BehaviorConfigRef`, not a virtual behavior object.
+`assignBehavior(...)` stores the config in EDM's per-variant dense config pool and creates the matching per-variant state slot. Runtime dispatch uses `BehaviorConfigRef`, not a virtual behavior object. Both overloads also snapshot the assigned config into `EntityStorage::homeConfigs` (and `homeDefaultConfig`), write `CharacterData::homeRole` / `behaviorType`, and call `syncNeedForRole`. `getHomeConfig` / `homeWasDefaultConfig` expose that snapshot for `Behaviors::restoreHomeRole`.
 
 ## Spatial Queries
 
@@ -194,11 +194,13 @@ main-thread snapshot of the active world's harvestables:
   node. It then pre-checks capacity with
   `EDM::canAddToInventory(inventory, yieldResource, max(yieldMin, yieldMax))`;
   on failure it calls `Behaviors::abandonForageInventoryFull` (cooldown to the
-  240 s cap, switch to `returnBehavior`, pressure kept) and the node is not
+  240 s cap, `restoreHomeRole`, pressure kept) and the node is not
   depleted. Otherwise it calls
   `HarvestCommit::commit(node, harvester, NPC_HARVEST_RESERVE)`. On a yield it
   adds to the NPC inventory, dispatches `ResourceChangeEvent` ("harvested"),
-  resets the need, and switches the NPC to its `returnBehavior`.
+  resets the need, and calls `Behaviors::restoreHomeRole` (assign-time home
+  config; `returnBehavior` is diagnostics/fallback only when `homeRole` is
+  None).
 - `prepareForStateTransition()` and `clean()` clear the snapshot, scratch, and
   pending harvests and reset the cached version; `AICommandBus::clearAll()`
   clears queued harvests. Commit-time generation checks cover leftovers.

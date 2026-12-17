@@ -1093,7 +1093,8 @@ struct alignas(64) NPCMemoryData {
     float lastCombatTime{NO_COMBAT_HISTORY}; // 4 B   (updated per frame in decay)
     float lastDecayTime{0.0f}; // 4 B   (updated per frame)
     uint8_t flags{0}; // 1 B   (FLAG_VALID, FLAG_HAS_OVERFLOW)
-    uint8_t _pad1[7]{}; // 7 B   → first 64 B exact
+    uint8_t _pad1[3]{}; // 3 B   → align selectorCooldown to 60
+    float selectorCooldown{0.0f}; // 4 B   → first 64 B exact (Slice 7 selector)
 
     // Next 64 B — read every frame by combat-tracking behaviors (Chase/Attack/Follow/Guard).
     // Kept adjacent so combat behaviors fault one extra cache line, not multiple.
@@ -1126,6 +1127,7 @@ struct alignas(64) NPCMemoryData {
         lastCombatTime = NO_COMBAT_HISTORY;
         lastDecayTime = 0.0f;
         flags = 0;
+        selectorCooldown = 0.0f;
         for (auto& m : memories) m.clear();
         std::fill(std::begin(locationHistory), std::end(locationHistory), Vector2D{});
         lastTarget = EntityHandle{};

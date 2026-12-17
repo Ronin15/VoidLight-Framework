@@ -134,11 +134,22 @@ void initIdle(size_t edmIndex, const VoidLight::IdleBehaviorConfig& config, Void
     edm.initBehaviorData(edmIndex, BehaviorType::Idle);
     auto& sharedState = edm.getBehaviorData(edmIndex);
     const auto& hotData = edm.getHotDataByIndex(edmIndex);
+    const auto& charData = edm.getCharacterDataByIndex(edmIndex);
 
     // Cache moveSpeed from CharacterData (one-time cost)
-    sharedState.moveSpeed = edm.getCharacterDataByIndex(edmIndex).moveSpeed;
+    sharedState.moveSpeed = charData.moveSpeed;
 
-    initializeIdleState(hotData.transform.position, state, config);
+    Vector2D anchor = hotData.transform.position;
+    // Merchant return-to-post: after home restore, walk Idle burst motion toward
+    // need.home when leashed (Slice 7).
+    if (charData.isMerchant()) {
+        if (const NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(edmIndex))) {
+            if (need->leashRadius > 0.0f) {
+                anchor = need->home;
+            }
+        }
+    }
+    initializeIdleState(anchor, state, config);
     sharedState.setInitialized(true);
 }
 

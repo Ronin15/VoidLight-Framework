@@ -8,6 +8,7 @@
 #include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/WorldManager.hpp"
+#include <algorithm>
 #include <cmath>
 #include <iterator>
 #include <numeric>
@@ -226,7 +227,8 @@ bool isHostileTowardTarget(const BehaviorContext& ctx, size_t targetIdx, EntityH
 }
 
 bool shouldKeepCombatTarget(const BehaviorContext& ctx, size_t targetIdx, EntityHandle target) {
-    return target == ctx.memoryData.lastAttacker ||
+    return (target == ctx.memoryData.lastAttacker &&
+               isUnderRecentAttack(ctx, RETALIATION_KEEP_SECONDS)) ||
         isHostileTowardTarget(ctx, targetIdx, target);
 }
 
@@ -238,7 +240,11 @@ bool tryEngageHostileInRange(BehaviorContext& ctx) {
     const float engageRange = HOSTILE_ENGAGE_RANGE * ctx.envSnapshot.detectionScale;
     const float rangeSq = engageRange * engageRange;
     auto& edm = EntityDataManager::Instance();
-    if (ctx.hostileTowardPlayer && ctx.playerHandle.isValid()) {
+    // Civilian NPCs leave player engage to the selector (flee vs attack by score).
+    // Monsters and animals keep the unconditional player Attack branch.
+    const bool allowPlayerEngage =
+        ctx.characterData.category != CreatureCategory::NPC;
+    if (allowPlayerEngage && ctx.hostileTowardPlayer && ctx.playerHandle.isValid()) {
         const size_t playerIdx = edm.getIndex(ctx.playerHandle);
         const float distSq =
             Vector2D::distanceSquared(ctx.transform.position, ctx.playerPosition);
@@ -265,6 +271,197 @@ bool tryEngageHostileInRange(BehaviorContext& ctx) {
     ctx.memoryData.lastTarget = edm.getHandle(s_hostileScanBuffer.front());
     switchBehavior(ctx.edmIndex, BehaviorType::Attack);
     return true;
+}
+
+void tickSelectorCooldown(NPCMemoryData& memory, float dt) {
+    if (memory.selectorCooldown > 0.0f) {
+        memory.selectorCooldown = std::max(0.0f, memory.selectorCooldown - dt);
+    }
+}
+
+void restoreHomeRole(size_t edmIndex) {
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const auto& charData = edm.getCharacterDataByIndex(edmIndex);
+    if (charData.homeRole != static_cast<uint8_t>(BehaviorType::None)) {
+        const auto homeConfig = ai.getHomeConfig(edmIndex);
+        if (homeConfig.type != BehaviorType::None &&
+            homeConfig.type != BehaviorType::COUNT) {
+            switchBehavior(edmIndex, homeConfig);
+            return;
+        }
+    }
+    if (auto* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(edmIndex))) {
+        switchBehavior(edmIndex, need->returnBehavior);
+        return;
+    }
+    switchBehavior(edmIndex, BehaviorType::Idle);
+}
+
+namespace {
+
+float clamp01(float v) {
+    return std::clamp(v, 0.0f, 1.0f);
+}
+
+bool isScoredOverrideType(BehaviorType type) {
+    return type == BehaviorType::Flee || type == BehaviorType::Attack ||
+        type == BehaviorType::Forage;
+}
+
+BehaviorType argmaxOverride(float fleeScore, float attackScore, float forageScore) {
+    // Ties: Flee > Attack > Forage
+    BehaviorType best = BehaviorType::Flee;
+    float bestScore = fleeScore;
+    if (attackScore > bestScore) {
+        best = BehaviorType::Attack;
+        bestScore = attackScore;
+    }
+    if (forageScore > bestScore) {
+        best = BehaviorType::Forage;
+    }
+    return best;
+}
+
+float scoreForOverrideType(BehaviorType type, float fleeScore, float attackScore,
+    float forageScore) {
+    switch (type) {
+        case BehaviorType::Flee:
+            return fleeScore;
+        case BehaviorType::Attack:
+            return attackScore;
+        case BehaviorType::Forage:
+            return forageScore;
+        default:
+            return 0.0f;
+    }
+}
+
+} // namespace
+
+bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
+    if (ctx.memoryData.selectorCooldown > 0.0f) {
+        return false;
+    }
+
+    const auto& personality = ctx.memoryData.personality;
+    const auto& emotions = ctx.memoryData.emotions;
+    const float maxHealth = std::max(ctx.characterData.maxHealth, 1e-3f);
+    const float healthFrac =
+        clamp01(ctx.characterData.health / maxHealth);
+    const float caution = std::max(0.0f, ctx.envSnapshot.cautionScale);
+
+    const float fleeRaw = std::max(emotions.fear, 1.0f - healthFrac);
+    float attackRaw = 0.0f;
+    const float engageRange = HOSTILE_ENGAGE_RANGE * ctx.envSnapshot.detectionScale;
+    const float rangeSq = engageRange * engageRange;
+    auto& edm = EntityDataManager::Instance();
+    if (ctx.hostileTowardPlayer && ctx.playerHandle.isValid()) {
+        const size_t playerIdx = edm.getIndex(ctx.playerHandle);
+        const float distSq =
+            Vector2D::distanceSquared(ctx.transform.position, ctx.playerPosition);
+        if (playerIdx != SIZE_MAX && edm.getHotDataByIndex(playerIdx).isAlive() &&
+            distSq <= rangeSq) {
+            attackRaw = 1.0f;
+        }
+    }
+    if (attackRaw < 1.0f && ctx.hasHostileInRow) {
+        thread_local std::vector<size_t> s_selectorHostileScan;
+        AIManager::Instance().scanHostileInRadius(
+            ctx.characterData.faction, ctx.transform.position, engageRange,
+            s_selectorHostileScan);
+        if (!s_selectorHostileScan.empty()) {
+            attackRaw = 1.0f;
+        }
+    }
+
+    const BehaviorType currentType = edm.getBehaviorConfigRef(ctx.edmIndex).type;
+    float forageRaw = 0.0f;
+    if (const NpcNeedData* need =
+            ctx.needs.get(static_cast<uint32_t>(ctx.edmIndex))) {
+        if (need->pressure >= FORAGE_ENTER_THRESHOLD && need->retryCooldown <= 0.0f) {
+            if (hasForageCandidate(ctx)) {
+                forageRaw = need->pressure;
+            } else if (currentType == BehaviorType::Forage) {
+                // Mid-episode with no candidate: keep forage motive high so the
+                // selector does not restore home before Forage's scarcity backoff.
+                forageRaw = need->pressure;
+            }
+        }
+    }
+
+    constexpr float homeRaw = 0.5f;
+    const float fleeScore =
+        clamp01(fleeRaw * (1.0f - personality.bravery) * caution);
+    const float attackScore = clamp01(
+        attackRaw * personality.aggression * (0.5f + 0.5f * emotions.aggression));
+    const float forageScore = forageRaw;
+    const float homeScore = clamp01(homeRaw + 0.5f * personality.loyalty);
+
+    const float overrideScore = std::max({fleeScore, attackScore, forageScore});
+    const BehaviorType overrideType =
+        argmaxOverride(fleeScore, attackScore, forageScore);
+
+    const BehaviorType homeRole =
+        static_cast<BehaviorType>(ctx.characterData.homeRole);
+    const bool atHome = (currentType == homeRole);
+
+    auto armCooldown = [&]() {
+        ctx.memoryData.selectorCooldown = SELECTOR_COOLDOWN_SECONDS;
+    };
+
+    if (atHome) {
+        if (overrideScore >= homeScore + SELECTOR_HYSTERESIS) {
+            switchBehavior(ctx.edmIndex, overrideType);
+            armCooldown();
+            return true;
+        }
+        return false;
+    }
+
+    // Hold temporary combat while a live Hostile engage remains and/or while
+    // inside the retaliation window (Allied standing still keeps Attack/Chase).
+    const bool liveCombatHold =
+        attackRaw >= 1.0f || isUnderRecentAttack(ctx, RETALIATION_KEEP_SECONDS);
+
+    if (isScoredOverrideType(currentType)) {
+        // Keep Attack while engage/retaliation is live so tryEngage / selector
+        // Attack is not undone by personality-scaled scores against the home
+        // baseline on the next stagger tick.
+        const bool holdCombat =
+            (currentType == BehaviorType::Attack) && liveCombatHold;
+        if (!holdCombat && homeScore >= overrideScore + SELECTOR_HYSTERESIS) {
+            restoreHomeRole(ctx.edmIndex);
+            armCooldown();
+            return true;
+        }
+        const float currentOverrideEstimate =
+            scoreForOverrideType(currentType, fleeScore, attackScore, forageScore);
+        if (overrideType != currentType &&
+            overrideScore >= currentOverrideEstimate + SELECTOR_HYSTERESIS) {
+            switchBehavior(ctx.edmIndex, overrideType);
+            armCooldown();
+            return true;
+        }
+        return false;
+    }
+
+    // Chase/Guard/Patrol/Follow/etc. — away from the scored override set.
+    // Treat temporary Chase like Attack for hold: do not home-restore under
+    // live Hostile engage or within RETALIATION_KEEP_SECONDS.
+    if (overrideScore >= homeScore + SELECTOR_HYSTERESIS) {
+        switchBehavior(ctx.edmIndex, overrideType);
+        armCooldown();
+        return true;
+    }
+    if (!liveCombatHold && homeRole != BehaviorType::None &&
+        homeRole != BehaviorType::COUNT &&
+        homeScore >= overrideScore + SELECTOR_HYSTERESIS && currentType != homeRole) {
+        restoreHomeRole(ctx.edmIndex);
+        armCooldown();
+        return true;
+    }
+    return false;
 }
 
 Vector2D normalizeDirection(const Vector2D& vector) {

@@ -263,9 +263,10 @@ void initWander(size_t edmIndex, const VoidLight::WanderBehaviorConfig&,
     auto& edm = EntityDataManager::Instance();
     edm.initBehaviorData(edmIndex, BehaviorType::Wander);
     auto& shared = edm.getBehaviorData(edmIndex);
+    const auto& charData = edm.getCharacterDataByIndex(edmIndex);
 
     // Cache moveSpeed from CharacterData (one-time cost)
-    shared.moveSpeed = edm.getCharacterDataByIndex(edmIndex).moveSpeed;
+    shared.moveSpeed = charData.moveSpeed;
 
     state.directionChangeTimer = 0.0f;
     state.lastDirectionFlip = 0.0f;
@@ -279,6 +280,20 @@ void initWander(size_t edmIndex, const VoidLight::WanderBehaviorConfig&,
 
     float angle = s_angleDistribution(s_rng);
     state.currentDirection = Vector2D(std::cos(angle), std::sin(angle));
+    // Merchant return-to-post: bias first wander direction toward need.home.
+    if (charData.isMerchant()) {
+        if (const NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(edmIndex))) {
+            if (need->leashRadius > 0.0f) {
+                const Vector2D pos = edm.getHotDataByIndex(edmIndex).transform.position;
+                const Vector2D toHome = need->home - pos;
+                const float lenSq = toHome.lengthSquared();
+                if (lenSq > 1.0f) {
+                    const float invLen = 1.0f / std::sqrt(lenSq);
+                    state.currentDirection = Vector2D(toHome.getX() * invLen, toHome.getY() * invLen);
+                }
+            }
+        }
+    }
     state.previousVelocity = Vector2D{0, 0};
 
     shared.setInitialized(true);

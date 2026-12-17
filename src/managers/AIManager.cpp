@@ -338,6 +338,8 @@ void AIManager::clean() {
         m_storage.handles.clear();
         m_storage.lastUpdateTimes.clear();
         m_storage.edmIndices.clear();
+        m_storage.homeConfigs.clear();
+        m_storage.homeDefaultConfig.clear();
 
         m_handleToIndex.clear();
         m_edmToStorageIndex.clear();
@@ -382,6 +384,8 @@ void AIManager::prepareForStateTransition() {
         m_storage.handles.clear();
         m_storage.lastUpdateTimes.clear();
         m_storage.edmIndices.clear();
+        m_storage.homeConfigs.clear();
+        m_storage.homeDefaultConfig.clear();
         m_handleToIndex.clear();
         m_edmToStorageIndex.clear();
         m_activeIndicesBuffer.clear();
@@ -560,11 +564,13 @@ void AIManager::update(float deltaTime) {
             m_singleBatchEvents.clear();
             m_singleBatchKnockbackClears.clear();
             m_singleBatchMessages.clear();
+            const uint64_t frameCounter =
+                m_frameCounter.load(std::memory_order_relaxed);
             processBatch(m_activeIndicesBuffer, 0, entityCount, deltaTime,
                 worldWidth, worldHeight, cachedPlayerHandle,
                 cachedPlayerPosition, cachedPlayerVelocity,
                 cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
-                cachedHarvestables,
+                cachedHarvestables, frameCounter,
                 m_singleBatchEvents,
                 m_singleBatchKnockbackClears,
                 m_singleBatchMessages);
@@ -609,6 +615,8 @@ void AIManager::update(float deltaTime) {
             m_batchFutures.clear();
             m_batchFutures.reserve(totalBatchCount);
 
+            const uint64_t frameCounter =
+                m_frameCounter.load(std::memory_order_relaxed);
             for (size_t i = 0; i < totalBatchCount; ++i) {
                 const size_t bStart = i * entitiesPerBatch;
                 const size_t bEnd = bStart + entitiesPerBatch + (i == totalBatchCount - 1 ? remainder : 0);
@@ -616,12 +624,12 @@ void AIManager::update(float deltaTime) {
                     [this, i, bStart, bEnd, deltaTime, worldWidth, worldHeight,
                         cachedPlayerHandle, cachedPlayerPosition, cachedPlayerVelocity,
                         cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
-                        cachedHarvestables]() {
+                        cachedHarvestables, frameCounter]() {
                         processBatch(m_activeIndicesBuffer, bStart, bEnd, deltaTime,
                             worldWidth, worldHeight, cachedPlayerHandle,
                             cachedPlayerPosition, cachedPlayerVelocity,
                             cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
-                            cachedHarvestables,
+                            cachedHarvestables, frameCounter,
                             m_batchEventBuffers[i],
                             m_batchKnockbackClears[i],
                             m_batchMessageBuffers[i]);
@@ -864,6 +872,8 @@ void AIManager::assignBehavior(EntityHandle handle,
         m_storage.handles.push_back(handle);
         m_storage.lastUpdateTimes.push_back(0.0f);
         m_storage.edmIndices.push_back(edmIndex);
+        m_storage.homeConfigs.push_back(config);
+        m_storage.homeDefaultConfig.push_back(1);
 
         if (m_edmToStorageIndex.size() <= edmIndex) {
             m_edmToStorageIndex.resize(edmIndex + 1, SIZE_MAX);
@@ -878,6 +888,14 @@ void AIManager::assignBehavior(EntityHandle handle,
     // Set config in EDM and initialize state (after old indices removed)
     edm.reassignBehaviorConfig(edmIndex, config);
     Behaviors::init(edmIndex, config);
+
+    {
+        const size_t storageIdx = m_edmToStorageIndex[edmIndex];
+        if (storageIdx < m_storage.homeConfigs.size()) {
+            m_storage.homeConfigs[storageIdx] = config;
+            m_storage.homeDefaultConfig[storageIdx] = 1;
+        }
+    }
 
     auto& charData = edm.getCharacterDataByIndex(edmIndex);
     charData.homeRole = static_cast<uint8_t>(behaviorType);
@@ -943,6 +961,8 @@ void AIManager::assignBehavior(EntityHandle handle,
         m_storage.handles.push_back(handle);
         m_storage.lastUpdateTimes.push_back(0.0f);
         m_storage.edmIndices.push_back(edmIndex);
+        m_storage.homeConfigs.push_back(config);
+        m_storage.homeDefaultConfig.push_back(0);
 
         if (m_edmToStorageIndex.size() <= edmIndex) {
             m_edmToStorageIndex.resize(edmIndex + 1, SIZE_MAX);
@@ -958,6 +978,14 @@ void AIManager::assignBehavior(EntityHandle handle,
     edm.reassignBehaviorConfig(edmIndex, config);
     Behaviors::init(edmIndex, config);
 
+    {
+        const size_t storageIdx = m_edmToStorageIndex[edmIndex];
+        if (storageIdx < m_storage.homeConfigs.size()) {
+            m_storage.homeConfigs[storageIdx] = config;
+            m_storage.homeDefaultConfig[storageIdx] = 0;
+        }
+    }
+
     auto& charData = edm.getCharacterDataByIndex(edmIndex);
     charData.homeRole = static_cast<uint8_t>(config.type);
     charData.behaviorType = static_cast<uint8_t>(config.type);
@@ -969,6 +997,28 @@ void AIManager::assignBehavior(EntityHandle handle,
     syncNpcCollisionTowardPlayer(edmIndex);
 
     m_totalAssignmentCount.fetch_add(1, std::memory_order_relaxed);
+}
+
+VoidLight::BehaviorConfigData AIManager::getHomeConfig(size_t edmIndex) const {
+    std::shared_lock<std::shared_mutex> lock(m_entitiesMutex);
+    if (edmIndex < m_edmToStorageIndex.size()) {
+        const size_t storageIdx = m_edmToStorageIndex[edmIndex];
+        if (storageIdx < m_storage.homeConfigs.size()) {
+            return m_storage.homeConfigs[storageIdx];
+        }
+    }
+    return Behaviors::getDefaultConfig(BehaviorType::Idle);
+}
+
+bool AIManager::homeWasDefaultConfig(size_t edmIndex) const {
+    std::shared_lock<std::shared_mutex> lock(m_entitiesMutex);
+    if (edmIndex < m_edmToStorageIndex.size()) {
+        const size_t storageIdx = m_edmToStorageIndex[edmIndex];
+        if (storageIdx < m_storage.homeDefaultConfig.size()) {
+            return m_storage.homeDefaultConfig[storageIdx] != 0;
+        }
+    }
+    return false;
 }
 
 void AIManager::unassignBehavior(EntityHandle handle) {
@@ -1813,7 +1863,7 @@ void AIManager::commitQueuedHarvests() {
             need->pressure = 0.0f;
             need->failCount = 0;
             need->retryCooldown = 0.0f;
-            Behaviors::switchBehavior(harvesterIdx, need->returnBehavior);
+            Behaviors::restoreHomeRole(harvesterIdx);
         }
     }
 }
@@ -2139,6 +2189,8 @@ void AIManager::resetBehaviors() {
     m_storage.handles.clear();
     m_storage.lastUpdateTimes.clear();
     m_storage.edmIndices.clear();
+    m_storage.homeConfigs.clear();
+    m_storage.homeDefaultConfig.clear();
     m_handleToIndex.clear();
     m_edmToStorageIndex.clear();
     m_guardEdmIndices.clear();
@@ -2178,6 +2230,7 @@ void AIManager::processBatch(
     float gameTime,
     EnvironmentSnapshot envSnapshot,
     const HarvestableSnapshotView& harvestables,
+    uint64_t frameCounter,
     std::vector<EventManager::DeferredEvent>& outEvents,
     std::vector<uint32_t>& outKnockbackClears,
     std::vector<VoidLight::AICommandBus::BehaviorMessageCommand>& outMessages) {
@@ -2374,6 +2427,12 @@ void AIManager::processBatch(
             0.0f, 0.0f, worldWidth, worldHeight, true, gameTime,
             stanceRow, hostileTowardPlayer, hasHostileInRow,
             knockbackSidecar, needSidecar, envSnapshot, harvestables);
+
+        Behaviors::tickSelectorCooldown(memoryData, deltaTime);
+        if ((edmIdx % Behaviors::SELECTOR_STAGGER_MOD) ==
+            (frameCounter % Behaviors::SELECTOR_STAGGER_MOD)) {
+            Behaviors::selectBehaviorIfNeeded(ctx);
+        }
 
         switch (ref.type) {
             case BehaviorType::Idle:

@@ -163,7 +163,7 @@ void failAttempt(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfig& co
     if (++state.failedAttempts >= Behaviors::FORAGE_MAX_FAILED_ATTEMPTS) {
         ctx.transform.velocity = Vector2D(0.0f, 0.0f);
         applyForageBackoff(need);
-        Behaviors::switchBehavior(ctx.edmIndex, need.returnBehavior);
+        Behaviors::restoreHomeRole(ctx.edmIndex);
         return;
     }
     retarget(ctx, config, state);
@@ -234,6 +234,16 @@ void tickNeed(NpcNeedData& need, float deltaTime) {
     }
 }
 
+bool hasForageCandidate(const BehaviorContext& ctx) {
+    const NpcNeedData* need = ctx.needs.get(static_cast<uint32_t>(ctx.edmIndex));
+    if (!need) {
+        return false;
+    }
+    return findForageTarget(ctx.harvestables, ctx.transform.position,
+               VoidLight::HarvestCommit::SCARCITY_RADIUS, EntityHandle{}, *need) !=
+        SIZE_MAX;
+}
+
 bool shouldStartForage(BehaviorContext& ctx, BehaviorType currentType) {
     NpcNeedData* need = ctx.needs.get(static_cast<uint32_t>(ctx.edmIndex));
     if (!need || need->pressure < FORAGE_ENTER_THRESHOLD || need->retryCooldown > 0.0f) {
@@ -243,8 +253,7 @@ bool shouldStartForage(BehaviorContext& ctx, BehaviorType currentType) {
     // Pre-check: only enter Forage when some node in range can be taken without
     // breaking its area reserve; otherwise back off so an exhausted area causes
     // no Forage churn.
-    if (findForageTarget(ctx.harvestables, ctx.transform.position,
-            VoidLight::HarvestCommit::SCARCITY_RADIUS, EntityHandle{}, *need) != SIZE_MAX) {
+    if (hasForageCandidate(ctx)) {
         need->returnBehavior = currentType;
         switchBehavior(ctx.edmIndex, BehaviorType::Forage);
         return true;
@@ -269,7 +278,7 @@ void abandonForageInventoryFull(size_t edmIndex, NpcNeedData& need) {
     if (need.failCount < UINT8_MAX) {
         ++need.failCount;
     }
-    switchBehavior(edmIndex, need.returnBehavior);
+    restoreHomeRole(edmIndex);
 }
 
 void initForage(size_t edmIndex, const VoidLight::ForageBehaviorConfig&,
@@ -377,10 +386,10 @@ void executeForage(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfig& 
                 return;
             }
 
-            // Scarcity reaction: nothing to spare nearby. Back off and resume the
-            // role the forager came from.
+            // Scarcity reaction: nothing to spare nearby. Back off and restore
+            // the assign-time home role (Slice 7 single Forage-exit owner).
             applyForageBackoff(*need);
-            switchBehavior(ctx.edmIndex, need->returnBehavior);
+            restoreHomeRole(ctx.edmIndex);
             return;
         }
 

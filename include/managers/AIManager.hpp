@@ -143,6 +143,17 @@ public:
     void unassignBehavior(EntityHandle handle);
 
     /**
+   * @brief Assign-time home config snapshot for edmIndex (Slice 7 restore).
+   *        Returns Idle default when the entity has no AI storage slot.
+   */
+    [[nodiscard]] VoidLight::BehaviorConfigData getHomeConfig(size_t edmIndex) const;
+
+    /**
+   * @brief True when assign used the base-name default-config path (need-eligible).
+   */
+    [[nodiscard]] bool homeWasDefaultConfig(size_t edmIndex) const;
+
+    /**
    * @brief Checks if an entity has an assigned behavior
    */
     bool hasBehavior(EntityHandle handle) const;
@@ -347,12 +358,17 @@ private:
         std::vector<EntityHandle> handles; // 8 bytes each
         std::vector<float> lastUpdateTimes;
         std::vector<size_t> edmIndices; // Cached for O(1) batch access
+        // Assign-time home config snapshot (Slice 7 restore). Parallel to handles.
+        std::vector<VoidLight::BehaviorConfigData> homeConfigs;
+        std::vector<uint8_t> homeDefaultConfig; // 1 = assign used default-config path
 
         size_t size() const { return handles.size(); }
         void reserve(size_t capacity) {
             handles.reserve(capacity);
             lastUpdateTimes.reserve(capacity);
             edmIndices.reserve(capacity);
+            homeConfigs.reserve(capacity);
+            homeDefaultConfig.reserve(capacity);
         }
     };
 
@@ -497,6 +513,7 @@ private:
         float gameTime,
         EnvironmentSnapshot envSnapshot,
         const HarvestableSnapshotView& harvestables,
+        uint64_t frameCounter,
         std::vector<EventManager::DeferredEvent>& outEvents,
         std::vector<uint32_t>& outKnockbackClears,
         std::vector<VoidLight::AICommandBus::BehaviorMessageCommand>& outMessages);

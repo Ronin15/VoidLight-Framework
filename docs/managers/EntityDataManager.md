@@ -351,9 +351,9 @@ Storage only; the single source of truth for NPC-faction relations toward the pl
 
 The player has no faction: `registerPlayer` sets `CharacterData::faction = CharacterData::NO_FACTION` (0xFF), and `setFaction` rejects `EntityKind::Player` with a warning. (The factory `factionOverride = 0xFF` "no override" parameter is unrelated.)
 
-### Behavior Role Fields (Slice 7 scaffolding)
+### Behavior Role Fields (Slice 7)
 
-`CharacterData::behaviorType` and `CharacterData::homeRole` are written by `AIManager` only: both on behavior assignment, and `behaviorType` again on each transition commit. No production code reads either field yet; production AI reads `BehaviorConfig.type`. They are scaffolding for the Slice 7 selector (`homeRole` is the role to restore to, not the current type) and are checked only by tests today.
+`CharacterData::behaviorType` and `CharacterData::homeRole` are written by `AIManager` only: both on every `assignBehavior` path, and `behaviorType` again on each transition commit. Production dispatch still reads the current type from `BehaviorConfig.type`. `homeRole` is the assign-time role to restore to (not the live type). `Behaviors::restoreHomeRole` / `Behaviors::selectBehaviorIfNeeded` read `homeRole` with the assign-time home config snapshot on `AIManager::EntityStorage::homeConfigs` (`AIManager::getHomeConfig`); the snapshot is written on both `assignBehavior` overloads and is not cleared by transition commit.
 
 ### NPC Collision Grouping
 
