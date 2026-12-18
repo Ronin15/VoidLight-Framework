@@ -222,9 +222,10 @@ public:
      */
     void resetFactionStances();
 
-    // Player relations. The player has no faction (CharacterData::NO_FACTION);
-    // per-faction standing (EDM PlayerFactionStanding sidecar) is the single
-    // source of truth. The stance table above stays NPC-faction only.
+    // Player relations. The player has no faction (CharacterData::NO_FACTION).
+    // Humanoid standing is the EDM PlayerFactionStanding sidecar. Monster and
+    // Animal player relation is the EDM PlayerCreatureRelation sidecar.
+    // The stance table above stays NPC-faction only.
     static constexpr int8_t PLAYER_STANDING_MIN = -100;
     static constexpr int8_t PLAYER_STANDING_MAX = 100;
     static constexpr int8_t PLAYER_STANDING_ASSAULT_DELTA = -10;
@@ -243,14 +244,17 @@ public:
     };
 
     /**
-   * @brief Apply a player incident against an NPC to the player's standing
-   *        with that NPC's faction. Main thread only.
+   * @brief Apply a player incident against an NPC. Main thread only.
    * @details No-op for an invalid or non-EntityKind::Player player, a target
-   *          that is not EntityKind::NPC, a Monster or Animal category (the
-   *          gate is category, not faction id), or a faction >= MAX_FACTIONS.
-   *          Never writes the stance table. A derived relation change emits
-   *          StanceChangedEvent (towardPlayer, settlement at the NPC) and, for
-   *          the current player handle, resyncs that faction's collision.
+   *          that is not EntityKind::NPC, or a humanoid faction >= MAX_FACTIONS.
+   *          Humanoids write the player faction sidecar. Monster and Animal
+   *          write that creature's score (category gate, not faction id) and
+   *          never write PlayerFactionStanding. Wildlife Assault lands on
+   *          PLAYER_STANDING_HOSTILE_AT while the creature is not already
+   *          Hostile. Never writes the stance table. A derived relation change
+   *          emits StanceChangedEvent (towardPlayer, settlement at the NPC)
+   *          and, for the current player handle, resyncs collision: the
+   *          faction for a humanoid, that creature only for wildlife.
    */
     void recordPlayerIncident(PlayerIncident incident, EntityHandle player, EntityHandle npc);
     /**
@@ -268,6 +272,16 @@ public:
    *        LoadingState worker populate path).
    */
     [[nodiscard]] FactionStance getPlayerRelation(uint8_t faction) const;
+    /**
+   * @brief Live player score for a Monster or Animal. 0 when the sidecar is
+   *        absent. Main thread, or the load worker inside the exclusive window.
+   */
+    [[nodiscard]] int8_t getPlayerCreatureScore(size_t edmIndex) const;
+    /**
+   * @brief Derived player relation from the creature score. Neutral when the
+   *        sidecar is absent.
+   */
+    [[nodiscard]] FactionStance getPlayerCreatureRelation(size_t edmIndex) const;
 
     /**
    * @brief True if fromFaction's row contains any Hostile cell.
@@ -353,6 +367,12 @@ public:
      *        publishCoarseFrameCaches / update fill. Worker-safe after publish.
      */
     [[nodiscard]] bool isFactionHostileTowardPlayer(uint8_t faction) const;
+
+    /**
+     * @brief True when the published creature-score bit is Hostile toward the
+     *        player. Worker-safe after publish. False when edmIndex is oob.
+     */
+    [[nodiscard]] bool isCreatureHostileTowardPlayer(size_t edmIndex) const;
 
     [[nodiscard]] EntityHandle getCoarsePlayerHandle() const noexcept { return m_coarsePlayerHandle; }
     [[nodiscard]] Vector2D getCoarsePlayerPosition() const noexcept { return m_coarsePlayerPosition; }
@@ -530,6 +550,9 @@ private:
     // Per-frame "faction is Hostile toward the player" from standing, rebuilt in
     // update() before batches; workers read it by value via BehaviorContext.
     std::array<bool, MAX_FACTIONS> m_playerHostileByFaction{};
+    // Per-slot Hostile bit from the creature-score sidecar. assign() keeps
+    // capacity. Workers read by edm index after publish.
+    std::vector<uint8_t> m_creatureHostileTowardPlayer;
 
     // Directed 16×16 Allied/Neutral/Hostile table. Main-thread writes only;
     // workers bind a const-ref to the matching row (or kNeutralFactionStanceRow)
@@ -587,6 +610,9 @@ private:
         uint32_t settlementId, bool towardPlayer);
     void applyPlayerStandingDelta(EntityHandle player, size_t playerIdx,
         uint8_t faction, int8_t delta, uint32_t settlementId);
+    void seedPlayerCreatureRelationIfAbsent(size_t edmIndex);
+    void applyPlayerCreatureIncident(EntityHandle player, size_t npcIdx,
+        PlayerIncident incident);
     void syncNpcCollisionTowardPlayer(size_t edmIndex);
     void syncFactionCollisionTowardPlayer(uint8_t faction);
     void commitQueuedFactionChanges();

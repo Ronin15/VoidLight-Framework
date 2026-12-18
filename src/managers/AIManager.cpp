@@ -337,6 +337,7 @@ void AIManager::clean() {
     m_environmentSnapshot = {};
     resetFactionStances();
     m_playerHostileByFaction.fill(false);
+    m_creatureHostileTowardPlayer.clear();
 
     {
         std::unique_lock<std::shared_mutex> entitiesLock(m_entitiesMutex);
@@ -421,6 +422,7 @@ void AIManager::prepareForStateTransition() {
 
     resetFactionStances();
     m_playerHostileByFaction.fill(false);
+    m_creatureHostileTowardPlayer.clear();
     m_lastWeatherType = 0;
     m_environmentSnapshot = {};
 
@@ -895,6 +897,7 @@ void AIManager::assignBehavior(EntityHandle handle,
 
     // Add to guard/faction indices for the new behavior
     addToIndices(edmIndex, behaviorType);
+    seedPlayerCreatureRelationIfAbsent(edmIndex);
     syncNpcCollisionTowardPlayer(edmIndex);
 
     m_totalAssignmentCount.fetch_add(1, std::memory_order_relaxed);
@@ -985,6 +988,7 @@ void AIManager::assignBehavior(EntityHandle handle,
 
     // Add to guard/faction indices for the new behavior
     addToIndices(edmIndex, config.type);
+    seedPlayerCreatureRelationIfAbsent(edmIndex);
     syncNpcCollisionTowardPlayer(edmIndex);
 
     m_totalAssignmentCount.fetch_add(1, std::memory_order_relaxed);
@@ -1065,6 +1069,11 @@ void AIManager::setPlayerHandle(EntityHandle player) {
     // Collision grouping follows the new player's relations.
     for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
         syncFactionCollisionTowardPlayer(faction);
+    }
+    auto& edm = EntityDataManager::Instance();
+    const auto owners = edm.playerCreatureRelationSidecar().owners();
+    for (uint32_t edmIdx : owners) {
+        syncNpcCollisionTowardPlayer(edmIdx);
     }
 }
 
@@ -1412,6 +1421,7 @@ void AIManager::recordPlayerIncident(PlayerIncident incident, EntityHandle playe
     // must not move Warrior standing.
     if (character.category == CreatureCategory::Monster ||
         character.category == CreatureCategory::Animal) {
+        applyPlayerCreatureIncident(player, npcIdx, incident);
         return;
     }
     const uint8_t faction = character.faction;
@@ -1485,6 +1495,102 @@ void AIManager::applyPlayerStandingDelta(EntityHandle player, size_t playerIdx,
         settlementId, true);
 }
 
+void AIManager::seedPlayerCreatureRelationIfAbsent(size_t edmIndex) {
+    auto& edm = EntityDataManager::Instance();
+    if (edmIndex >= edm.getHotDataArray().size()) {
+        return;
+    }
+    const auto& character = edm.getCharacterDataByIndex(edmIndex);
+    if (character.category != CreatureCategory::Monster &&
+        character.category != CreatureCategory::Animal) {
+        return;
+    }
+    if (edm.hasPlayerCreatureRelation(edmIndex)) {
+        return;
+    }
+
+    int8_t score = 0;
+    if (character.category == CreatureCategory::Monster) {
+        const MonsterTypeInfo* info = edm.getMonsterTypeInfoById(character.typeId);
+        const bool hostile = info == nullptr || info->hostileToPlayer;
+        score = hostile ? PLAYER_STANDING_HOSTILE_AT : static_cast<int8_t>(0);
+    } else {
+        const SpeciesInfo* info = edm.getSpeciesInfoById(character.typeId);
+        const bool predator = info != nullptr && info->predator;
+        score = predator ? PLAYER_STANDING_HOSTILE_AT : static_cast<int8_t>(0);
+    }
+    edm.applyPlayerCreatureRelation(edmIndex).score = score;
+}
+
+void AIManager::applyPlayerCreatureIncident(EntityHandle player, size_t npcIdx,
+    PlayerIncident incident) {
+    auto& edm = EntityDataManager::Instance();
+    seedPlayerCreatureRelationIfAbsent(npcIdx);
+    if (!edm.hasPlayerCreatureRelation(npcIdx)) {
+        return;
+    }
+
+    PlayerCreatureRelation& relation = edm.applyPlayerCreatureRelation(npcIdx);
+    const int8_t current = relation.score;
+    const FactionStance oldRelation = relationFromStanding(current);
+
+    int8_t next = current;
+    switch (incident) {
+        case PlayerIncident::Assault:
+            if (oldRelation == FactionStance::Hostile) {
+                return;
+            }
+            next = PLAYER_STANDING_HOSTILE_AT;
+            break;
+        case PlayerIncident::Kill:
+        case PlayerIncident::Theft:
+        case PlayerIncident::Gift: {
+            int8_t delta = 0;
+            if (incident == PlayerIncident::Kill) {
+                delta = PLAYER_STANDING_KILL_DELTA;
+            } else if (incident == PlayerIncident::Theft) {
+                delta = PLAYER_STANDING_THEFT_DELTA;
+            } else {
+                delta = PLAYER_STANDING_GIFT_DELTA;
+            }
+            const int16_t clamped = std::clamp(
+                static_cast<int16_t>(static_cast<int16_t>(current) + delta),
+                static_cast<int16_t>(PLAYER_STANDING_MIN),
+                static_cast<int16_t>(PLAYER_STANDING_MAX));
+            next = static_cast<int8_t>(clamped);
+            break;
+        }
+    }
+
+    if (next == current) {
+        return;
+    }
+    relation.score = next;
+
+    const FactionStance newRelation = relationFromStanding(next);
+    if (oldRelation == newRelation) {
+        return;
+    }
+    if (player == m_playerHandle) {
+        syncNpcCollisionTowardPlayer(npcIdx);
+    }
+    const uint8_t fromFaction = edm.getCharacterDataByIndex(npcIdx).faction;
+    const Vector2D& npcPos = edm.getHotDataByIndex(npcIdx).transform.position;
+    const auto territory = queryTerritoryAtPixel(npcPos.getX(), npcPos.getY());
+    emitStanceChanged(fromFaction, CharacterData::NO_FACTION, oldRelation, newRelation,
+        territory ? territory->settlementId : 0, true);
+}
+
+int8_t AIManager::getPlayerCreatureScore(size_t edmIndex) const {
+    const PlayerCreatureRelation* relation =
+        EntityDataManager::Instance().getPlayerCreatureRelation(edmIndex);
+    return relation ? relation->score : static_cast<int8_t>(0);
+}
+
+FactionStance AIManager::getPlayerCreatureRelation(size_t edmIndex) const {
+    return relationFromStanding(getPlayerCreatureScore(edmIndex));
+}
+
 int8_t AIManager::getPlayerStanding(EntityHandle playerHandle, uint8_t faction) const {
     if (!playerHandle.isValid() || faction >= MAX_FACTIONS) {
         return 0;
@@ -1512,7 +1618,15 @@ void AIManager::syncNpcCollisionTowardPlayer(size_t edmIndex) {
         return;
     }
 
-    const uint8_t npcFaction = edm.getCharacterDataByIndex(edmIndex).faction;
+    const auto& character = edm.getCharacterDataByIndex(edmIndex);
+    if (character.category == CreatureCategory::Monster ||
+        character.category == CreatureCategory::Animal) {
+        edm.setNpcCollisionAsEnemy(edmIndex,
+            getPlayerCreatureRelation(edmIndex) == FactionStance::Hostile);
+        return;
+    }
+
+    const uint8_t npcFaction = character.faction;
     if (npcFaction >= MAX_FACTIONS) {
         return;
     }
@@ -1527,10 +1641,16 @@ void AIManager::syncFactionCollisionTowardPlayer(uint8_t faction) {
     auto& edm = EntityDataManager::Instance();
     const bool asEnemy = getPlayerRelation(faction) == FactionStance::Hostile;
     for (size_t edmIdx : m_factionEdmIndices[faction]) {
-        if (edmIdx < edm.getHotDataArray().size() &&
-            edm.getHotDataByIndex(edmIdx).kind == EntityKind::NPC) {
-            edm.setNpcCollisionAsEnemy(edmIdx, asEnemy);
+        if (edmIdx >= edm.getHotDataArray().size() ||
+            edm.getHotDataByIndex(edmIdx).kind != EntityKind::NPC) {
+            continue;
         }
+        const auto category = edm.getCharacterDataByIndex(edmIdx).category;
+        if (category == CreatureCategory::Monster ||
+            category == CreatureCategory::Animal) {
+            continue;
+        }
+        edm.setNpcCollisionAsEnemy(edmIdx, asEnemy);
     }
 }
 
@@ -1643,6 +1763,18 @@ void AIManager::publishCoarseFrameCaches() {
             m_playerHostileByFaction[faction] =
                 relationFromStanding(edm.getPlayerFactionStanding(
                     m_cachedPlayerEdmIdx, faction)) == FactionStance::Hostile;
+        }
+    }
+
+    const size_t slotCount = edm.getHotDataArray().size();
+    m_creatureHostileTowardPlayer.assign(slotCount, 0);
+    const auto scores = edm.playerCreatureRelationSidecar().dense();
+    const auto owners = edm.playerCreatureRelationSidecar().owners();
+    for (size_t i = 0; i < scores.size(); ++i) {
+        const uint32_t edmIdx = owners[i];
+        if (edmIdx < slotCount &&
+            relationFromStanding(scores[i].score) == FactionStance::Hostile) {
+            m_creatureHostileTowardPlayer[edmIdx] = 1;
         }
     }
 
@@ -1805,6 +1937,11 @@ void AIManager::emitFactionScanHits(uint8_t fromFaction, FactionStance requiredS
 
 bool AIManager::isFactionHostileTowardPlayer(uint8_t faction) const {
     return faction < MAX_FACTIONS && m_playerHostileByFaction[faction];
+}
+
+bool AIManager::isCreatureHostileTowardPlayer(size_t edmIndex) const {
+    return edmIndex < m_creatureHostileTowardPlayer.size() &&
+        m_creatureHostileTowardPlayer[edmIndex] != 0;
 }
 
 HarvestableSnapshotView AIManager::getHarvestableSnapshotView() const {
@@ -2677,8 +2814,9 @@ void AIManager::processBatch(
         const bool factionInRange = characterData.faction < MAX_FACTIONS;
         const auto& stanceRow = factionInRange ? m_factionStances[characterData.faction] : kNeutralFactionStanceRow;
         const bool hasHostileInRow = factionInRange && m_factionHasHostile[characterData.faction];
-        const bool hostileTowardPlayer =
-            playerValid && factionInRange && m_playerHostileByFaction[characterData.faction];
+        const bool wildlife = characterData.category == CreatureCategory::Monster ||
+            characterData.category == CreatureCategory::Animal;
+        const bool hostileTowardPlayer = playerValid && (wildlife ? (edmIdx < m_creatureHostileTowardPlayer.size() && m_creatureHostileTowardPlayer[edmIdx] != 0) : (factionInRange && m_playerHostileByFaction[characterData.faction]));
 
         BehaviorContext ctx(
             transform, edmHotData, m_storage.handles[storageIdx].getId(), edmIdx,

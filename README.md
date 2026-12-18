@@ -26,7 +26,7 @@ The template ships with the systems a game needs already working together (GPU r
 
 - **Living World Simulation**
 
-    Procedurally generated worlds populated with settlements and NPCs. Factions keep relationships with each other and with the player, NPCs pursue their own needs, and AI responds to the time of day and the weather.
+    Procedurally generated worlds populated with settlements, wilderness Warriors, and capped wildlife. Factions keep relationships with each other and with the player, wildlife keep a per-creature player score, NPCs pursue their own needs, and AI responds to the time of day and the weather.
 
 - **Event & State Management**
 

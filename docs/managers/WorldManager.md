@@ -6,8 +6,9 @@
 
 `WorldManager` owns the active world, chunk-oriented rendering setup, world
 generation/loading, and coordinates harvest/NPC populate helpers. Harvest spawn
-policy lives in `WorldHarvestInit`; NPC spawn policy lives in `WorldPopulation`
-and `spawnNpc`. Registry and settlement queries stay on WorldManager.
+policy lives in `WorldHarvestInit`; spawn policy lives in `WorldPopulation`
+and the `spawnNpc` / `spawnMonster` / `spawnAnimal` helpers. Registry and
+settlement queries stay on WorldManager.
 
 ## Responsibilities
 
@@ -15,8 +16,8 @@ and `spawnNpc`. Registry and settlement queries stay on WorldManager.
 - expose world bounds and dimensions
 - coordinate chunk cache invalidation and season-driven tile refresh
 - initialize harvestable/resource entities for the active world (`WorldHarvestInit`)
-- populate settlement NPCs after resource init (`WorldPopulation` / `spawnNpc`, keyed by `worldId`)
-- destroy that world's harvestables then enqueue populated NPCs on unload
+- populate settlement NPCs, wilderness Warriors, and capped wildlife after resource init (`WorldPopulation` / spawn helpers, keyed by `worldId`)
+- destroy that world's harvestables then enqueue populated NPCs, including wildlife, on unload
 - set the active world explicitly on `WorldResourceManager`
 
 ## Active World Handoff
@@ -71,7 +72,7 @@ Some resources are still distributed by biome or elevation when no dedicated til
 
 `loadNewWorld` calls `populateWorldEntities()` immediately after
 `WorldHarvestInit::initialize`, still under `m_worldMutex`. Population is a
-load-time helper (`WorldPopulation` + `spawnNpc`), not a manager singleton and
+load-time helper (`WorldPopulation` + spawn helpers), not a manager singleton and
 not a `GamePlayState` tile loop.
 
 - `WorldGenerationConfig::populate` (default `true`) gates the call. `false`
@@ -85,6 +86,10 @@ not a `GamePlayState` tile loop.
 - Sparse forest/haunted wilderness (Human/Warrior, faction 1) pass empty
   `behaviorOverride` so class Chase is home role. They are not Hostile until
   combat/theft writes stance. Do not change Warrior `suggestedBehavior` in JSON.
+- After Warriors, populate places capped wildlife: at most 32 Adult animals
+  on plains/forest/swamp and 16 Scout monsters on forest/haunted, still
+  inside the shared 256. Wilderness monsters are loaded types except Dragon
+  and Boss. Details: [World Population](../world/WorldPopulation.md).
 - Total populated NPCs are capped at 256 per `worldId`.
 - Default simulation tier is Active; `BackgroundSimulationManager` retier
   after the player exists. Populate does not assign tiers from camera/player.

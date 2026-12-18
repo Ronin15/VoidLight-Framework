@@ -5,6 +5,7 @@
 
 #include "world/WorldPopulation.hpp"
 #include "core/Logger.hpp"
+#include "managers/EntityDataManager.hpp"
 #include "world/NpcSpawn.hpp"
 #include "world/WorldData.hpp"
 
@@ -106,6 +107,62 @@ bool trySpawnNpc(std::vector<EntityHandle>& outHandles,
     return true;
 }
 
+bool trySpawnMonster(std::vector<EntityHandle>& outHandles,
+    std::vector<uint8_t>& used,
+    int width,
+    int tileX,
+    int tileY,
+    const std::string& monsterType,
+    const std::string& variant) {
+    if (outHandles.size() >= WorldPopulation::MAX_POPULATED_NPCS_PER_WORLD) {
+        return false;
+    }
+
+    EntityHandle handle = spawnMonster(tileCenterPixels(tileX, tileY), monsterType, variant);
+    if (!handle.isValid()) {
+        return false;
+    }
+
+    markUsed(used, tileX, tileY, width);
+    outHandles.push_back(handle);
+    return true;
+}
+
+bool trySpawnAnimal(std::vector<EntityHandle>& outHandles,
+    std::vector<uint8_t>& used,
+    int width,
+    int tileX,
+    int tileY,
+    const std::string& species,
+    const std::string& role) {
+    if (outHandles.size() >= WorldPopulation::MAX_POPULATED_NPCS_PER_WORLD) {
+        return false;
+    }
+
+    EntityHandle handle = spawnAnimal(tileCenterPixels(tileX, tileY), species, role);
+    if (!handle.isValid()) {
+        return false;
+    }
+
+    markUsed(used, tileX, tileY, width);
+    outHandles.push_back(handle);
+    return true;
+}
+
+[[nodiscard]] bool isAnimalBiome(Biome biome) noexcept {
+    return biome == Biome::PLAINS || biome == Biome::FOREST || biome == Biome::SWAMP;
+}
+
+[[nodiscard]] bool isMonsterBiome(Biome biome) noexcept {
+    return biome == Biome::FOREST || biome == Biome::HAUNTED;
+}
+
+// Design spawn set: loaded types except Boss/Dragon. Scout already excludes the
+// Boss variant. Registries have no wilderness-spawn field.
+[[nodiscard]] bool isWildernessMonsterType(const std::string& monsterType) noexcept {
+    return monsterType != "Dragon" && monsterType != "Boss";
+}
+
 } // namespace
 
 void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>& outHandles) {
@@ -176,7 +233,7 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
         for (int blockX = 0; blockX < width; blockX += WILDERNESS_BLOCK_TILES) {
             if (wildernessSpawned >= MAX_WILDERNESS_NPCS_PER_WORLD ||
                 outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
-                return;
+                break;
             }
 
             const int blockMaxY = std::min(blockY + WILDERNESS_BLOCK_TILES, height);
@@ -200,11 +257,106 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
                 }
             }
         }
+        if (wildernessSpawned >= MAX_WILDERNESS_NPCS_PER_WORLD ||
+            outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
+            break;
+        }
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    const std::vector<std::string> speciesIds = edm.getSpeciesIds();
+    const std::vector<std::string> loadedMonsterTypeIds = edm.getMonsterTypeIds();
+    std::vector<std::string> monsterTypeIds;
+    monsterTypeIds.reserve(loadedMonsterTypeIds.size());
+    for (const std::string& monsterType : loadedMonsterTypeIds) {
+        if (isWildernessMonsterType(monsterType)) {
+            monsterTypeIds.push_back(monsterType);
+        }
+    }
+
+    uint32_t animalsSpawned = 0;
+    if (!speciesIds.empty()) {
+        size_t speciesCursor = 0;
+        for (int blockY = 0; blockY < height; blockY += WILDERNESS_BLOCK_TILES) {
+            for (int blockX = 0; blockX < width; blockX += WILDERNESS_BLOCK_TILES) {
+                if (animalsSpawned >= MAX_WILDERNESS_ANIMALS_PER_WORLD ||
+                    outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
+                    break;
+                }
+
+                const int blockMaxY = std::min(blockY + WILDERNESS_BLOCK_TILES, height);
+                const int blockMaxX = std::min(blockX + WILDERNESS_BLOCK_TILES, width);
+                bool spawned = false;
+                for (int y = blockY; y < blockMaxY && !spawned; ++y) {
+                    for (int x = blockX; x < blockMaxX; ++x) {
+                        if (isUsed(used, x, y, width) || isInsideAnySettlement(world, x, y)) {
+                            continue;
+                        }
+                        const Tile& tile = world.grid[static_cast<size_t>(y)][static_cast<size_t>(x)];
+                        if (!isWalkable(tile) || !isAnimalBiome(tile.biome)) {
+                            continue;
+                        }
+                        const std::string& species =
+                            speciesIds[speciesCursor % speciesIds.size()];
+                        if (trySpawnAnimal(outHandles, used, width, x, y, species, "Adult")) {
+                            ++animalsSpawned;
+                            ++speciesCursor;
+                            spawned = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (animalsSpawned >= MAX_WILDERNESS_ANIMALS_PER_WORLD ||
+                outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
+                break;
+            }
+        }
+    }
+
+    uint32_t monstersSpawned = 0;
+    if (!monsterTypeIds.empty()) {
+        size_t monsterCursor = 0;
+        for (int blockY = 0; blockY < height; blockY += WILDERNESS_BLOCK_TILES) {
+            for (int blockX = 0; blockX < width; blockX += WILDERNESS_BLOCK_TILES) {
+                if (monstersSpawned >= MAX_WILDERNESS_MONSTERS_PER_WORLD ||
+                    outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
+                    break;
+                }
+
+                const int blockMaxY = std::min(blockY + WILDERNESS_BLOCK_TILES, height);
+                const int blockMaxX = std::min(blockX + WILDERNESS_BLOCK_TILES, width);
+                bool spawned = false;
+                for (int y = blockY; y < blockMaxY && !spawned; ++y) {
+                    for (int x = blockX; x < blockMaxX; ++x) {
+                        if (isUsed(used, x, y, width) || isInsideAnySettlement(world, x, y)) {
+                            continue;
+                        }
+                        const Tile& tile = world.grid[static_cast<size_t>(y)][static_cast<size_t>(x)];
+                        if (!isWalkable(tile) || !isMonsterBiome(tile.biome)) {
+                            continue;
+                        }
+                        const std::string& monsterType =
+                            monsterTypeIds[monsterCursor % monsterTypeIds.size()];
+                        if (trySpawnMonster(outHandles, used, width, x, y, monsterType, "Scout")) {
+                            ++monstersSpawned;
+                            ++monsterCursor;
+                            spawned = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (monstersSpawned >= MAX_WILDERNESS_MONSTERS_PER_WORLD ||
+                outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
+                break;
+            }
+        }
     }
 
     WORLD_MANAGER_DEBUG(std::format(
-        "WorldPopulation: spawned {} NPCs ({} wilderness) for world {}",
-        outHandles.size(), wildernessSpawned, world.worldId));
+        "WorldPopulation: spawned {} entities ({} wilderness, {} animals, {} monsters) for world {}",
+        outHandles.size(), wildernessSpawned, animalsSpawned, monstersSpawned, world.worldId));
 }
 
 }

@@ -160,6 +160,20 @@ struct ActorIdentity {
 static_assert(sizeof(ActorIdentity) == 40, "ActorIdentity should be 40 bytes");
 
 /**
+ * @brief Per-creature player score. Stored in SparseSidecar<PlayerCreatureRelation>
+ *        keyed by the creature EDM index.
+ *
+ * Present means this Monster or Animal has a live player score. Humanoids have
+ * no entry. Named and anonymous wildlife use the same sidecar. Seed, clamp,
+ * thresholds, and incident deltas are AIManager policy. ActorIdentity does not
+ * grow a relation field.
+ */
+struct PlayerCreatureRelation {
+    int8_t score{0};
+};
+static_assert(sizeof(PlayerCreatureRelation) == 1);
+
+/**
  * @brief Hot data accessed every frame (64 bytes, one cache line)
  *
  * Packed for sequential access during batch processing.
@@ -724,9 +738,14 @@ struct MonsterTypeInfo {
     // Size
     float sizeMultiplier{1.0f};
 
-    // Default faction id (kMonsterFactionId). Collision grouping is
-    // standing-derived getPlayerRelation, not stance-vs-player.
+    // Default faction id (kMonsterFactionId). Monster Layer_Enemy follows
+    // that creature's PlayerCreatureRelation score, not faction standing
+    // or stance-vs-player.
     uint8_t defaultFaction{kMonsterFactionId};
+
+    // Kind-data seed for the per-creature player score. Missing JSON key
+    // defaults Hostile. AIManager seeds -50 when true, else 0.
+    bool hostileToPlayer{true};
 };
 
 /**

@@ -319,6 +319,13 @@ bool EntityDataManager::init() {
                 ++m_actorIdentityEpoch;
             });
 
+        m_sidecarGrowHooks.emplace_back(
+            [this](size_t n) { m_playerCreatureRelation.resizeSparse(n); });
+        m_sidecarPerEntityHooks.emplace_back(
+            [this](uint32_t i) { m_playerCreatureRelation.removeAllFor(i); });
+        m_sidecarResetHooks.emplace_back(
+            [this]() { m_playerCreatureRelation = SparseSidecar<PlayerCreatureRelation>{}; });
+
         m_initialized.store(true, std::memory_order_release);
         ENTITY_INFO("EntityDataManager initialized successfully");
         return true;
@@ -1137,9 +1144,24 @@ std::vector<std::string> EntityDataManager::getClassIds() const {
     return ids;
 }
 
+std::vector<std::string> EntityDataManager::getMonsterTypeIds() const {
+    return m_monsterTypeIdToName;
+}
+
+std::vector<std::string> EntityDataManager::getSpeciesIds() const {
+    return m_speciesIdToName;
+}
+
 const MonsterTypeInfo* EntityDataManager::getMonsterTypeInfo(const std::string& monsterType) const {
     auto it = m_monsterTypeRegistry.find(monsterType);
     return (it != m_monsterTypeRegistry.end()) ? &it->second : nullptr;
+}
+
+const MonsterTypeInfo* EntityDataManager::getMonsterTypeInfoById(uint32_t id) const {
+    if (id >= m_monsterTypeIdToName.size() || m_monsterTypeIdToName[id].empty()) {
+        return nullptr;
+    }
+    return getMonsterTypeInfo(m_monsterTypeIdToName[id]);
 }
 
 const MonsterVariantInfo* EntityDataManager::getMonsterVariantInfo(const std::string& variant) const {
@@ -1150,6 +1172,13 @@ const MonsterVariantInfo* EntityDataManager::getMonsterVariantInfo(const std::st
 const SpeciesInfo* EntityDataManager::getSpeciesInfo(const std::string& species) const {
     auto it = m_speciesRegistry.find(species);
     return (it != m_speciesRegistry.end()) ? &it->second : nullptr;
+}
+
+const SpeciesInfo* EntityDataManager::getSpeciesInfoById(uint32_t id) const {
+    if (id >= m_speciesIdToName.size() || m_speciesIdToName[id].empty()) {
+        return nullptr;
+    }
+    return getSpeciesInfo(m_speciesIdToName[id]);
 }
 
 const AnimalRoleInfo* EntityDataManager::getAnimalRoleInfo(const std::string& role) const {
@@ -3685,6 +3714,30 @@ bool EntityDataManager::isTrackedActor(size_t edmIndex) const noexcept {
     return identity != nullptr && identity->significance == ActorIdentity::SIGNIFICANCE_TRACKED;
 }
 
+// ============================================================================
+// PLAYER CREATURE RELATION SIDECAR ACCESS
+// ============================================================================
+
+bool EntityDataManager::hasPlayerCreatureRelation(size_t edmIndex) const noexcept {
+    return m_playerCreatureRelation.has(static_cast<uint32_t>(edmIndex));
+}
+
+const PlayerCreatureRelation* EntityDataManager::getPlayerCreatureRelation(size_t edmIndex) const noexcept {
+    return m_playerCreatureRelation.get(static_cast<uint32_t>(edmIndex));
+}
+
+PlayerCreatureRelation& EntityDataManager::applyPlayerCreatureRelation(size_t edmIndex) {
+    return m_playerCreatureRelation.apply(static_cast<uint32_t>(edmIndex));
+}
+
+SparseSidecar<PlayerCreatureRelation>& EntityDataManager::playerCreatureRelationSidecar() noexcept {
+    return m_playerCreatureRelation;
+}
+
+const SparseSidecar<PlayerCreatureRelation>& EntityDataManager::playerCreatureRelationSidecar() const noexcept {
+    return m_playerCreatureRelation;
+}
+
 void EntityDataManager::markHarvestableDepleted(uint32_t typeLocalIndex) {
     HarvestableData& harvestable = getHarvestableData(typeLocalIndex);
     harvestable.isDepleted = true;
@@ -4942,6 +4995,7 @@ void EntityDataManager::initializeMonsterTypeRegistry() {
                 info.moveAnim = {0, 2, 100};
                 info.sizeMultiplier = t.hasKey("sizeMultiplier") ? static_cast<float>(t["sizeMultiplier"].asNumber()) : 1.0f;
                 info.defaultFaction = t.hasKey("defaultFaction") ? static_cast<uint8_t>(t["defaultFaction"].asInt()) : kMonsterFactionId;
+                info.hostileToPlayer = t.hasKey("hostileToPlayer") ? t["hostileToPlayer"].asBool() : true;
 
                 uint8_t typeId = static_cast<uint8_t>(m_monsterTypeIdToName.size());
                 m_monsterTypeRegistry[id] = info;
@@ -4959,19 +5013,19 @@ void EntityDataManager::initializeMonsterTypeRegistry() {
     AnimationConfig idle{0, 1, 150};
     AnimationConfig move{0, 2, 100};
 
-    m_monsterTypeRegistry["Goblin"] = {"Goblin", 40, 80, 90, 8, 40, 0, 0, 64, 32, idle, move, 0.8f, kMonsterFactionId};
+    m_monsterTypeRegistry["Goblin"] = {"Goblin", 40, 80, 90, 8, 40, 0, 0, 64, 32, idle, move, 0.8f, kMonsterFactionId, true};
     m_monsterTypeNameToId["Goblin"] = 0;
     m_monsterTypeIdToName.push_back("Goblin");
 
-    m_monsterTypeRegistry["Skeleton"] = {"Skeleton", 60, 60, 70, 12, 50, 0, 32, 64, 32, idle, move, 1.0f, kMonsterFactionId};
+    m_monsterTypeRegistry["Skeleton"] = {"Skeleton", 60, 60, 70, 12, 50, 0, 32, 64, 32, idle, move, 1.0f, kMonsterFactionId, true};
     m_monsterTypeNameToId["Skeleton"] = 1;
     m_monsterTypeIdToName.push_back("Skeleton");
 
-    m_monsterTypeRegistry["Slime"] = {"Slime", 30, 100, 50, 5, 30, 0, 64, 64, 32, idle, move, 0.6f, kMonsterFactionId};
+    m_monsterTypeRegistry["Slime"] = {"Slime", 30, 100, 50, 5, 30, 0, 64, 64, 32, idle, move, 0.6f, kMonsterFactionId, true};
     m_monsterTypeNameToId["Slime"] = 2;
     m_monsterTypeIdToName.push_back("Slime");
 
-    m_monsterTypeRegistry["Dragon"] = {"Dragon", 500, 200, 60, 50, 100, 0, 96, 128, 64, idle, move, 2.0f, kMonsterFactionId};
+    m_monsterTypeRegistry["Dragon"] = {"Dragon", 500, 200, 60, 50, 100, 0, 96, 128, 64, idle, move, 2.0f, kMonsterFactionId, true};
     m_monsterTypeNameToId["Dragon"] = 3;
     m_monsterTypeIdToName.push_back("Dragon");
 

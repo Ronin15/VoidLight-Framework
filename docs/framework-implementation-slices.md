@@ -144,7 +144,8 @@ confirmation. Slice 12 (weather particle intensity) is complete. Slice 13
 (actor identity and distance rates) is complete. The systems-integrator
 pass for Slices 13–25 is done. Slice 14 (emotion policy) is complete.
 Slice 26 (background cognition load) is complete. The Slice 13/14 coarse-step Debug frame-time fix has landed, reviewed, and met the hot-path bar.
-Slices 15–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
+Slice 15 (wildlife population) is complete.
+Slices 16–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
@@ -1085,26 +1086,26 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Kind data seeds the starting relation; the per-creature score moves with incidents
-- [ ] Design: counts, biomes, and the cap reserved for settlements
-- [ ] Production populate calls `createMonster` / `createAnimal`, registers them on the `worldId`, and writes a tracked identity for monsters and predators only
-- [ ] Unload clears them with that world. Pause/resume does not respawn
-- [ ] Killing wildlife still leaves Warrior standing unchanged
-- [ ] Owning docs updated (`docs/world/WorldPopulation.md`, `docs/ai/AIManager.md`)
-- [ ] Tests updated in the same change
+- [x] Kind data seeds the starting relation; the per-creature score moves with incidents
+- [x] Design: counts, biomes, and the cap reserved for settlements
+- [x] Production populate calls `createMonster` / `createAnimal`, registers them on the `worldId`, and writes a tracked identity for monsters and predators only
+- [x] Unload clears them with that world. Pause/resume does not respawn
+- [x] Killing wildlife still leaves Warrior standing unchanged
+- [x] Owning docs updated (`docs/world/WorldPopulation.md`, `docs/ai/AIManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] `loadNewWorld` places wildlife without `GamePlayState` calling `createMonster` or `createAnimal`
-- [ ] Settlement NPCs still spawn under the shared cap
-- [ ] Unload then load does not leave the previous world's wildlife
-- [ ] A wolf starts Hostile and a deer starts Neutral; one Gift makes that wolf Neutral; one Assault makes that deer Hostile; another deer is unchanged
-- [ ] A monster kill does not change player standing with faction 1
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `world_population_tests`, `ai_manager_edm_integration_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] `loadNewWorld` places wildlife without `GamePlayState` calling `createMonster` or `createAnimal`
+- [x] Settlement NPCs still spawn under the shared cap
+- [x] Unload then load does not leave the previous world's wildlife
+- [x] A wolf starts Hostile and a deer starts Neutral; one Gift makes that wolf Neutral; one Assault makes that deer Hostile; another deer is unchanged
+- [x] A monster kill does not change player standing with faction 1
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `world_population_tests`, `ai_manager_edm_integration_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 2 and 11. Scheduled after Slice 26.
+Status: Complete. World load places capped wildlife on the existing populate path; Monster and Animal player relation is a per-creature score seeded from kind data. Gate: `ninja -C build`; `world_population_tests` (17 cases); `ai_manager_edm_integration_tests` (56 cases); `entity_data_manager_tests` (100 cases); `behavior_functionality_tests` (141 cases); `background_simulation_manager_tests` (51 cases); `background_simulation_manager_benchmark` (7 cases).
 
 ## Slice 16: Persist player standing
 

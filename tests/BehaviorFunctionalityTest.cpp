@@ -3010,6 +3010,28 @@ BOOST_AUTO_TEST_CASE(TestChaseReengagesHostilePlayerInRange) {
     BOOST_CHECK(edm.getBehaviorConfigRef(chaseIdx).type == BehaviorType::Attack);
 }
 
+BOOST_AUTO_TEST_CASE(TestChaseDoesNotEngageNeutralDeerPlayerInRange) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    const Vector2D playerPos = playerEntity->getPosition();
+    const EntityHandle deerHandle =
+        edm.createAnimal(playerPos + Vector2D(40.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(deerHandle.isValid());
+    const size_t deerIdx = edm.getIndex(deerHandle);
+    BOOST_REQUIRE(deerIdx != SIZE_MAX);
+    BOOST_REQUIRE(edm.getCharacterDataByIndex(deerIdx).category == CreatureCategory::Animal);
+    BOOST_REQUIRE(aiMgr.getPlayerCreatureRelation(deerIdx) == FactionStance::Neutral);
+
+    aiMgr.assignBehavior(deerHandle, "Chase");
+
+    for (int i = 0; i < 8; ++i) {
+        updateAI(0.1f, edm.getTransformByIndex(deerIdx).position);
+        BOOST_CHECK(edm.getBehaviorConfigRef(deerIdx).type == BehaviorType::Chase);
+    }
+    BOOST_CHECK(edm.getMemoryData(deerIdx).lastTarget != playerEntity->getHandle());
+}
+
 BOOST_AUTO_TEST_CASE(TestMonsterDefaultFactionEngagesHumanoid) {
     auto& edm = EntityDataManager::Instance();
     GameTimeManager::Instance().setGameHour(12.0f);

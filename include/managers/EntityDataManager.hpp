@@ -160,6 +160,16 @@ public:
     [[nodiscard]] std::vector<std::string> getClassIds() const;
 
     /**
+     * @brief Get all registered monster type IDs in typeId order
+     */
+    [[nodiscard]] std::vector<std::string> getMonsterTypeIds() const;
+
+    /**
+     * @brief Get all registered species IDs in typeId order
+     */
+    [[nodiscard]] std::vector<std::string> getSpeciesIds() const;
+
+    /**
      * @brief Create a monster with type and variant composition
      * @param position World position
      * @param monsterType Monster type name (e.g., "Goblin", "Skeleton", "Dragon")
@@ -215,6 +225,12 @@ public:
     [[nodiscard]] const MonsterTypeInfo* getMonsterTypeInfo(const std::string& monsterType) const;
 
     /**
+     * @brief Get monster type info by CharacterData::typeId
+     * @return Pointer to MonsterTypeInfo, or nullptr if id is out of range
+     */
+    [[nodiscard]] const MonsterTypeInfo* getMonsterTypeInfoById(uint32_t id) const;
+
+    /**
      * @brief Get monster variant info from registry
      * @param variant Variant name
      * @return Pointer to MonsterVariantInfo, or nullptr if not found
@@ -227,6 +243,12 @@ public:
      * @return Pointer to SpeciesInfo, or nullptr if not found
      */
     [[nodiscard]] const SpeciesInfo* getSpeciesInfo(const std::string& species) const;
+
+    /**
+     * @brief Get species info by CharacterData::typeId
+     * @return Pointer to SpeciesInfo, or nullptr if id is out of range
+     */
+    [[nodiscard]] const SpeciesInfo* getSpeciesInfoById(uint32_t id) const;
 
     /**
      * @brief Get animal role info from registry
@@ -899,6 +921,17 @@ public:
     [[nodiscard]] bool isTrackedActor(size_t edmIndex) const noexcept;
     [[nodiscard]] uint64_t actorIdentityEpoch() const noexcept { return m_actorIdentityEpoch; }
 
+    // ========================================================================
+    // PLAYER CREATURE RELATION SIDECAR ACCESS (SparseSidecar<PlayerCreatureRelation>)
+    // Storage only. Seed, clamp, thresholds, and incident deltas are AIManager.
+    // ========================================================================
+
+    [[nodiscard]] bool hasPlayerCreatureRelation(size_t edmIndex) const noexcept;
+    [[nodiscard]] const PlayerCreatureRelation* getPlayerCreatureRelation(size_t edmIndex) const noexcept;
+    PlayerCreatureRelation& applyPlayerCreatureRelation(size_t edmIndex);
+    [[nodiscard]] SparseSidecar<PlayerCreatureRelation>& playerCreatureRelationSidecar() noexcept;
+    [[nodiscard]] const SparseSidecar<PlayerCreatureRelation>& playerCreatureRelationSidecar() const noexcept;
+
     /**
      * @brief Get read-only span of static hot data (for collision system)
      */
@@ -1477,6 +1510,8 @@ private:
     SparseSidecar<ActorIdentity> m_actorIdentity;
     uint32_t m_nextActorId{1};
     uint64_t m_actorIdentityEpoch{0};
+    // Per-creature player score. Entries created by AIManager seed on assign.
+    SparseSidecar<PlayerCreatureRelation> m_playerCreatureRelation;
 
     // Sidecar coordination hooks — registered once in init(). Each sidecar pushes its
     // three lambdas here so allocateSlot / freeSlot / clearAllEntityStorage dispatch

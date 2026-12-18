@@ -31,6 +31,32 @@ namespace VoidLight {
     uint8_t factionOverride = 0xFF,
     const std::string& behaviorOverride = {});
 
+/**
+ * @brief Create a monster and write a tracked identity with an empty name.
+ *
+ * createMonster auto-registers JSON suggestedBehavior. This helper does not
+ * override behavior and does not seed the player score; AIManager seeds when
+ * the sidecar is absent.
+ */
+[[nodiscard]] EntityHandle spawnMonster(const Vector2D& position,
+    const std::string& monsterType,
+    const std::string& variant,
+    Sex sex = Sex::Unknown,
+    uint8_t factionOverride = 0xFF);
+
+/**
+ * @brief Create an animal. Predators receive a tracked identity with an empty
+ *        name. Other animals stay anonymous.
+ *
+ * createAnimal auto-registers JSON suggestedBehavior. This helper does not
+ * override behavior and does not seed the player score.
+ */
+[[nodiscard]] EntityHandle spawnAnimal(const Vector2D& position,
+    const std::string& species,
+    const std::string& role,
+    Sex sex = Sex::Unknown,
+    uint8_t factionOverride = 0xFF);
+
 }
 
 #endif

@@ -26,7 +26,7 @@ When the world is ready, `enter()`:
 - registers controllers through `ControllerRegistry`
 - creates event log, time label, and FPS label (session chrome)
 - initializes inventory UI, then `HudController::initializeActionHUD()` and `initializeHotbarUI()`
-- world already arrives inhabited from `WorldManager::loadNewWorld` (settlement NPCs + sparse wilderness Warriors, faction 1, Chase home role); debug `R` spawns a faction-1 Warrior via `spawnNpc` and drops player standing with faction 1 to the minimum via `AIManager::adjustPlayerStanding` (the stance table is untouched; not in the populate registry)
+- world already arrives inhabited from `WorldManager::loadNewWorld` (settlement NPCs, sparse wilderness Warriors with faction 1 and Chase home role, and capped wildlife); `GamePlayState` does not call `createMonster` or `createAnimal`; debug `R` spawns a faction-1 Warrior via `spawnNpc` and drops player standing with faction 1 to the minimum via `AIManager::adjustPlayerStanding` (the stance table is untouched; not in the populate registry)
 - subscribes state-owned transient handlers (`registerEventHandlers()`):
   - `Time` and `Weather`: time label, weather particles, and event log
   - `Harvest`: calls `WorldManager::handleHarvestResource()` to clear the

@@ -724,7 +724,7 @@ void WorldManager::populateWorldEntities() {
     m_populatedNpcsByWorldId[worldId] = std::move(handles);
 
     WORLD_MANAGER_INFO(std::format(
-        "Populated {} NPCs for world {}",
+        "Populated {} entities for world {}",
         m_populatedNpcsByWorldId[worldId].size(), worldId));
 }
 

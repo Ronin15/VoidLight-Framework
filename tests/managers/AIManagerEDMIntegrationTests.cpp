@@ -1406,9 +1406,13 @@ BOOST_AUTO_TEST_CASE(TestKillingMonsterOrAnimalLeavesHumanoidStandingUnchanged) 
         BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, kAnimalFactionId), 0);
     };
     standingUnchanged();
-    BOOST_CHECK_NE(edm.getHotDataByIndex(goblinIdx).collisionLayers, CollisionLayer::Layer_Enemy);
-    BOOST_CHECK_NE(edm.getHotDataByIndex(overrideIdx).collisionLayers, CollisionLayer::Layer_Enemy);
-    BOOST_CHECK_NE(edm.getHotDataByIndex(deerIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(goblinIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(overrideIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    // One Assault lands the deer on Hostile, so that deer is now Layer_Enemy.
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT + AIManager::PLAYER_STANDING_THEFT_DELTA +
+            AIManager::PLAYER_STANDING_GIFT_DELTA);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(deerIdx).collisionLayers, CollisionLayer::Layer_Enemy);
 
     auto lethalHit = [&](EntityHandle victim) {
         const size_t idx = edm.getIndex(victim);
@@ -1446,6 +1450,87 @@ BOOST_AUTO_TEST_CASE(TestKillingMonsterOrAnimalLeavesHumanoidStandingUnchanged) 
     BOOST_CHECK(aiMgr.getStance(kMonsterFactionId, 1) == FactionStance::Hostile);
     BOOST_CHECK(aiMgr.getStance(1, kMonsterFactionId) == FactionStance::Neutral);
     BOOST_CHECK(aiMgr.getStance(1, 0) == FactionStance::Neutral);
+}
+
+BOOST_AUTO_TEST_CASE(TestWildlifeScoreSeedsAndMovesPerCreature) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9201, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.setPlayerHandle(player);
+
+    EntityHandle wolfA = edm.createAnimal(Vector2D(40.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle wolfB = edm.createAnimal(Vector2D(80.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deerA = edm.createAnimal(Vector2D(120.0f, 0.0f), "Deer", "Adult");
+    EntityHandle deerB = edm.createAnimal(Vector2D(160.0f, 0.0f), "Deer", "Adult");
+    EntityHandle goblin = edm.createMonster(Vector2D(200.0f, 0.0f), "Goblin", "Scout");
+    EntityHandle overrideGoblin = edm.createMonster(
+        Vector2D(240.0f, 0.0f), "Goblin", "Scout", Sex::Unknown, 1);
+    BOOST_REQUIRE(wolfA.isValid());
+    BOOST_REQUIRE(wolfB.isValid());
+    BOOST_REQUIRE(deerA.isValid());
+    BOOST_REQUIRE(deerB.isValid());
+    BOOST_REQUIRE(goblin.isValid());
+    BOOST_REQUIRE(overrideGoblin.isValid());
+
+    const size_t wolfAIdx = edm.getIndex(wolfA);
+    const size_t wolfBIdx = edm.getIndex(wolfB);
+    const size_t deerAIdx = edm.getIndex(deerA);
+    const size_t deerBIdx = edm.getIndex(deerB);
+    const size_t goblinIdx = edm.getIndex(goblin);
+    const size_t overrideIdx = edm.getIndex(overrideGoblin);
+    BOOST_REQUIRE(wolfAIdx != SIZE_MAX);
+    BOOST_REQUIRE(wolfBIdx != SIZE_MAX);
+    BOOST_REQUIRE(deerAIdx != SIZE_MAX);
+    BOOST_REQUIRE(deerBIdx != SIZE_MAX);
+    BOOST_REQUIRE(goblinIdx != SIZE_MAX);
+    BOOST_REQUIRE(overrideIdx != SIZE_MAX);
+
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(wolfAIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfAIdx) == FactionStance::Hostile);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerAIdx), 0);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(deerAIdx) == FactionStance::Neutral);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(goblinIdx) == FactionStance::Hostile);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(goblinIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_NE(edm.getHotDataByIndex(deerAIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Gift, player, wolfA);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfAIdx) == FactionStance::Neutral);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(wolfAIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT + AIManager::PLAYER_STANDING_GIFT_DELTA);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfBIdx) == FactionStance::Hostile);
+    BOOST_CHECK_NE(edm.getHotDataByIndex(wolfAIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(wolfBIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Assault, player, deerA);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerAIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(deerAIdx) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(deerBIdx) == FactionStance::Neutral);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(deerAIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_NE(edm.getHotDataByIndex(deerBIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+
+    auto standingUnchanged = [&]() {
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 1), 0);
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 2), 0);
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, kMonsterFactionId), 0);
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, kAnimalFactionId), 0);
+    };
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Kill, player, goblin);
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Theft, player, deerB);
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Gift, player, deerB);
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Assault, player, deerB);
+    standingUnchanged();
+
+    const int8_t overrideScoreBefore = aiMgr.getPlayerCreatureScore(overrideIdx);
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Gift, player, overrideGoblin);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 1), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(overrideIdx),
+        static_cast<int8_t>(overrideScoreBefore + AIManager::PLAYER_STANDING_GIFT_DELTA));
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(overrideIdx) == FactionStance::Neutral);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

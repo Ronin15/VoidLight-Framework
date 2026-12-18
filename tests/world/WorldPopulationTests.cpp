@@ -26,6 +26,7 @@
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 using namespace VoidLight;
@@ -50,6 +51,8 @@ struct NpcSnapshot {
     uint8_t homeRole{0};
     uint8_t behaviorType{0};
     uint8_t faction{0};
+    CreatureCategory category{CreatureCategory::NPC};
+    uint32_t typeId{0};
 };
 
 [[nodiscard]] std::vector<NpcSnapshot> collectNpcs() {
@@ -64,7 +67,7 @@ struct NpcSnapshot {
         }
         const auto& charData = edm.getCharacterDataByIndex(idx);
         npcs.push_back({handle, charData.isMerchant(), charData.homeRole,
-            charData.behaviorType, charData.faction});
+            charData.behaviorType, charData.faction, charData.category, charData.typeId});
     }
     return npcs;
 }
@@ -131,9 +134,14 @@ BOOST_AUTO_TEST_CASE(TestLoadNewWorldPopulatesSettlementNpcs) {
     size_t guardCount = 0;
     size_t wanderCount = 0;
     size_t wildernessCount = 0;
+    size_t wildlifeCount = 0;
     for (const auto& npc : npcs) {
         BOOST_CHECK_EQUAL(npc.behaviorType, npc.homeRole);
         BOOST_CHECK_NE(npc.homeRole, static_cast<uint8_t>(BehaviorType::None));
+        if (npc.category != CreatureCategory::NPC) {
+            ++wildlifeCount;
+            continue;
+        }
         BOOST_CHECK(npc.faction == 0 || npc.faction == 1);
         if (npc.merchant) {
             ++merchantCount;
@@ -159,6 +167,7 @@ BOOST_AUTO_TEST_CASE(TestLoadNewWorldPopulatesSettlementNpcs) {
     BOOST_CHECK_EQUAL(guardCount, 2 * settlements.size());
     BOOST_CHECK_EQUAL(wanderCount, 4 * settlements.size());
     BOOST_CHECK_LE(wildernessCount, WorldPopulation::MAX_WILDERNESS_NPCS_PER_WORLD);
+    BOOST_CHECK_GT(wildlifeCount, 0u);
     BOOST_CHECK(AIManager::Instance().getStance(kMonsterFactionId, 0) == FactionStance::Hostile);
     BOOST_CHECK(AIManager::Instance().getStance(kMonsterFactionId, 1) == FactionStance::Hostile);
 }
@@ -319,9 +328,13 @@ BOOST_AUTO_TEST_CASE(TestPopulatedNpcsHaveTrackedIdentity) {
 
     const auto npcs = collectNpcs();
     BOOST_REQUIRE(!npcs.empty());
+    size_t trackedHumanoids = 0;
     for (const auto& npc : npcs) {
         const size_t idx = edm.getIndex(npc.handle);
         BOOST_REQUIRE_NE(idx, SIZE_MAX);
+        if (npc.category != CreatureCategory::NPC) {
+            continue;
+        }
         BOOST_REQUIRE(edm.isTrackedActor(idx));
         const ActorIdentity* identity = edm.getActorIdentity(idx);
         BOOST_REQUIRE(identity != nullptr);
@@ -329,7 +342,9 @@ BOOST_AUTO_TEST_CASE(TestPopulatedNpcsHaveTrackedIdentity) {
         BOOST_CHECK_NE(identity->id, static_cast<uint32_t>(idx));
         BOOST_CHECK_EQUAL(identity->significance, ActorIdentity::SIGNIFICANCE_TRACKED);
         BOOST_CHECK_EQUAL(identity->nameLength, 0);
+        ++trackedHumanoids;
     }
+    BOOST_CHECK_GT(trackedHumanoids, 0u);
 
     const EntityHandle anonymous = edm.createNPCWithRaceClass(
         Vector2D(16.0f, 16.0f), "Human", "Guard");
@@ -427,11 +442,18 @@ BOOST_AUTO_TEST_CASE(TestPopulateUsesSettlementFaction) {
     BOOST_REQUIRE(!handles.empty());
 
     auto& edm = EntityDataManager::Instance();
+    size_t settlementNpcs = 0;
     for (const EntityHandle& handle : handles) {
         const size_t idx = edm.getIndex(handle);
         BOOST_REQUIRE_NE(idx, SIZE_MAX);
-        BOOST_CHECK_EQUAL(edm.getCharacterDataByIndex(idx).faction, record.faction);
+        const auto& character = edm.getCharacterDataByIndex(idx);
+        if (character.category != CreatureCategory::NPC) {
+            continue;
+        }
+        BOOST_CHECK_EQUAL(character.faction, record.faction);
+        ++settlementNpcs;
     }
+    BOOST_CHECK_EQUAL(settlementNpcs, 7u);
 }
 
 BOOST_AUTO_TEST_CASE(TestQueryTerritoryAtVillageCenter) {
@@ -643,6 +665,116 @@ BOOST_AUTO_TEST_CASE(TestNpcCombatStanceEventCarriesTerritorySettlement) {
     BOOST_CHECK_EQUAL(factionEventSettlements[0], 0u);
     BOOST_CHECK_EQUAL(factionEventSettlements[1], 0u);
     BOOST_CHECK_EQUAL(towardPlayerEvents, 0);
+}
+
+BOOST_AUTO_TEST_CASE(TestLoadNewWorldPlacesWildlifeWithIdentityAndScore) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    const auto npcs = collectNpcs();
+    BOOST_REQUIRE(!npcs.empty());
+
+    size_t monsterCount = 0;
+    size_t animalCount = 0;
+    bool sawWolf = false;
+    bool sawDeer = false;
+    BOOST_REQUIRE(edm.getMonsterTypeInfo("Dragon") != nullptr);
+    for (const auto& npc : npcs) {
+        const size_t idx = edm.getIndex(npc.handle);
+        BOOST_REQUIRE_NE(idx, SIZE_MAX);
+        if (npc.category == CreatureCategory::Monster) {
+            ++monsterCount;
+            const MonsterTypeInfo* monsterType = edm.getMonsterTypeInfoById(npc.typeId);
+            BOOST_REQUIRE(monsterType != nullptr);
+            BOOST_CHECK(monsterType->name == "Goblin" || monsterType->name == "Skeleton" ||
+                monsterType->name == "Slime");
+            BOOST_CHECK_NE(monsterType->name, "Dragon");
+            BOOST_REQUIRE(edm.isTrackedActor(idx));
+            const ActorIdentity* identity = edm.getActorIdentity(idx);
+            BOOST_REQUIRE(identity != nullptr);
+            BOOST_CHECK_EQUAL(identity->nameLength, 0);
+            BOOST_CHECK_EQUAL(identity->significance, ActorIdentity::SIGNIFICANCE_TRACKED);
+            BOOST_CHECK(edm.hasPlayerCreatureRelation(idx));
+        } else if (npc.category == CreatureCategory::Animal) {
+            ++animalCount;
+            const SpeciesInfo* species = edm.getSpeciesInfoById(npc.typeId);
+            BOOST_REQUIRE(species != nullptr);
+            BOOST_CHECK(edm.hasPlayerCreatureRelation(idx));
+            if (species->predator) {
+                BOOST_REQUIRE(edm.isTrackedActor(idx));
+                const ActorIdentity* identity = edm.getActorIdentity(idx);
+                BOOST_REQUIRE(identity != nullptr);
+                BOOST_CHECK_EQUAL(identity->nameLength, 0);
+                if (species->name == "Wolf") {
+                    sawWolf = true;
+                    BOOST_CHECK_EQUAL(ai.getPlayerCreatureScore(idx),
+                        AIManager::PLAYER_STANDING_HOSTILE_AT);
+                    BOOST_CHECK(ai.getPlayerCreatureRelation(idx) == FactionStance::Hostile);
+                }
+            } else {
+                BOOST_CHECK(!edm.hasActorIdentity(idx));
+                if (species->name == "Deer") {
+                    sawDeer = true;
+                    BOOST_CHECK_EQUAL(ai.getPlayerCreatureScore(idx), 0);
+                    BOOST_CHECK(ai.getPlayerCreatureRelation(idx) == FactionStance::Neutral);
+                }
+            }
+        }
+    }
+
+    BOOST_CHECK_GT(monsterCount, 0u);
+    BOOST_CHECK_GT(monsterCount + animalCount, 0u);
+    BOOST_CHECK_LE(animalCount, WorldPopulation::MAX_WILDERNESS_ANIMALS_PER_WORLD);
+    BOOST_CHECK_LE(monsterCount, WorldPopulation::MAX_WILDERNESS_MONSTERS_PER_WORLD);
+    BOOST_CHECK_LE(worldMgr.getPopulatedNpcCount(worldMgr.getCurrentWorldId()),
+        WorldPopulation::MAX_POPULATED_NPCS_PER_WORLD);
+    BOOST_REQUIRE(sawWolf);
+    BOOST_REQUIRE(sawDeer);
+
+    const EntityHandle anonymousDeer = edm.createAnimal(
+        Vector2D(16.0f, 16.0f), "Deer", "Adult");
+    BOOST_REQUIRE(anonymousDeer.isValid());
+    BOOST_CHECK(!edm.hasActorIdentity(edm.getIndex(anonymousDeer)));
+}
+
+BOOST_AUTO_TEST_CASE(TestUnloadThenReloadReplacesWildlife) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    std::vector<EntityHandle> firstWildlife;
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category == CreatureCategory::Monster ||
+            npc.category == CreatureCategory::Animal) {
+            firstWildlife.push_back(npc.handle);
+        }
+    }
+    BOOST_REQUIRE(!firstWildlife.empty());
+    const std::string firstWorldId = worldMgr.getCurrentWorldId();
+
+    worldMgr.unloadWorld();
+    BOOST_CHECK(!worldMgr.isWorldPopulated(firstWorldId));
+    for (const EntityHandle& handle : firstWildlife) {
+        BOOST_CHECK_EQUAL(edm.getIndex(handle), SIZE_MAX);
+    }
+
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(77777)));
+    const std::string secondWorldId = worldMgr.getCurrentWorldId();
+    BOOST_CHECK(worldMgr.isWorldPopulated(secondWorldId));
+    size_t secondWildlife = 0;
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category == CreatureCategory::Monster ||
+            npc.category == CreatureCategory::Animal) {
+            ++secondWildlife;
+            BOOST_CHECK_NE(edm.getIndex(npc.handle), SIZE_MAX);
+        }
+    }
+    BOOST_CHECK_GT(secondWildlife, 0u);
+    for (const EntityHandle& handle : firstWildlife) {
+        BOOST_CHECK_EQUAL(edm.getIndex(handle), SIZE_MAX);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

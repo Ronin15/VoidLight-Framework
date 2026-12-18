@@ -1916,3 +1916,53 @@ BOOST_AUTO_TEST_CASE(TestActorIdentityRejectsInvalidSpecAndClampsName) {
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_FIXTURE_TEST_SUITE(PlayerCreatureRelationTests, EntityDataManagerTestFixture)
+
+BOOST_AUTO_TEST_CASE(TestPlayerCreatureRelationSidecarLifetime) {
+    EntityHandle humanoid = edm->createNPCWithRaceClass(
+        Vector2D(10.0f, 10.0f), "Human", "Guard");
+    BOOST_REQUIRE(humanoid.isValid());
+    const size_t humanoidIdx = edm->getIndex(humanoid);
+    BOOST_REQUIRE_NE(humanoidIdx, SIZE_MAX);
+    BOOST_CHECK(!edm->hasPlayerCreatureRelation(humanoidIdx));
+
+    EntityHandle monster = edm->createMonster(Vector2D(40.0f, 10.0f), "Goblin", "Scout");
+    EntityHandle animal = edm->createAnimal(Vector2D(70.0f, 10.0f), "Deer", "Adult");
+    BOOST_REQUIRE(monster.isValid());
+    BOOST_REQUIRE(animal.isValid());
+    const size_t monsterIdx = edm->getIndex(monster);
+    const size_t animalIdx = edm->getIndex(animal);
+    BOOST_REQUIRE_NE(monsterIdx, SIZE_MAX);
+    BOOST_REQUIRE_NE(animalIdx, SIZE_MAX);
+    BOOST_CHECK(edm->hasPlayerCreatureRelation(monsterIdx));
+    BOOST_CHECK(edm->hasPlayerCreatureRelation(animalIdx));
+    BOOST_REQUIRE(edm->getPlayerCreatureRelation(monsterIdx) != nullptr);
+    BOOST_REQUIRE(edm->getPlayerCreatureRelation(animalIdx) != nullptr);
+
+    edm->destroyEntity(monster);
+    edm->processDestructionQueue();
+    BOOST_CHECK(!edm->hasPlayerCreatureRelation(monsterIdx));
+
+    EntityHandle reused = edm->createNPCWithRaceClass(
+        Vector2D(40.0f, 10.0f), "Human", "Guard");
+    BOOST_REQUIRE(reused.isValid());
+    const size_t reusedIdx = edm->getIndex(reused);
+    BOOST_CHECK_EQUAL(reusedIdx, monsterIdx);
+    BOOST_CHECK(!edm->hasPlayerCreatureRelation(reusedIdx));
+
+    edm->destroyEntity(animal);
+    edm->processDestructionQueue();
+    BOOST_CHECK(!edm->hasPlayerCreatureRelation(animalIdx));
+
+    EntityHandle again = edm->createAnimal(Vector2D(90.0f, 10.0f), "Wolf", "Adult");
+    BOOST_REQUIRE(again.isValid());
+    const size_t againIdx = edm->getIndex(again);
+    BOOST_REQUIRE(edm->hasPlayerCreatureRelation(againIdx));
+
+    edm->prepareForStateTransition();
+    BOOST_CHECK(!edm->hasPlayerCreatureRelation(againIdx));
+    BOOST_CHECK_EQUAL(edm->playerCreatureRelationSidecar().activeCount(), 0u);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
