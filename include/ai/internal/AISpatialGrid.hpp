@@ -21,7 +21,7 @@
 class AISpatialGrid {
 public:
     struct Entry {
-        size_t edmIndex;
+        size_t edmIndex{0};
         Vector2D position;
         uint8_t faction{0};
         uint8_t tier{0};

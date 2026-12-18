@@ -406,10 +406,13 @@ void EntityDataManager::clearAllEntityStorage() {
     m_freeAreaEffectSlots.clear();
 
     // Inventory storage
-    m_inventoryData.clear();
-    m_inventoryOverflow.clear();
-    m_freeInventorySlots.clear();
-    m_nextOverflowId = 1;
+    {
+        std::lock_guard<std::mutex> lock(m_inventoryMutex);
+        m_inventoryData.clear();
+        m_inventoryOverflow.clear();
+        m_freeInventorySlots.clear();
+        m_nextOverflowId = 1;
+    }
 
     // Tier and kind indices
     m_activeIndices.clear();
@@ -1144,11 +1147,11 @@ std::vector<std::string> EntityDataManager::getClassIds() const {
     return ids;
 }
 
-std::vector<std::string> EntityDataManager::getMonsterTypeIds() const {
+const std::vector<std::string>& EntityDataManager::getMonsterTypeIds() const {
     return m_monsterTypeIdToName;
 }
 
-std::vector<std::string> EntityDataManager::getSpeciesIds() const {
+const std::vector<std::string>& EntityDataManager::getSpeciesIds() const {
     return m_speciesIdToName;
 }
 
@@ -2239,36 +2242,43 @@ uint32_t EntityDataManager::createInventory(uint16_t maxSlots, bool worldTracked
         maxSlots = MAX_REASONABLE_SLOTS;
     }
 
-    // Allocate slot from free-list or grow vector
     uint32_t inventoryIndex;
-    if (!m_freeInventorySlots.empty()) {
-        inventoryIndex = m_freeInventorySlots.back();
-        m_freeInventorySlots.pop_back();
-    } else {
-        inventoryIndex = static_cast<uint32_t>(m_inventoryData.size());
-        m_inventoryData.emplace_back();
-    }
+    uint32_t overflowId = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_inventoryMutex);
 
-    auto& inv = m_inventoryData[inventoryIndex];
-    inv.clear();
-    inv.maxSlots = maxSlots;
-    inv.setValid(true);
-    inv.setWorldTracked(worldTracked);
+        // Allocate slot from free-list or grow vector
+        if (!m_freeInventorySlots.empty()) {
+            inventoryIndex = m_freeInventorySlots.back();
+            m_freeInventorySlots.pop_back();
+        } else {
+            inventoryIndex = static_cast<uint32_t>(m_inventoryData.size());
+            m_inventoryData.emplace_back();
+        }
 
-    // Allocate overflow if needed
-    if (inv.needsOverflow()) {
-        inv.overflowId = m_nextOverflowId++;
-        auto& overflow = m_inventoryOverflow[inv.overflowId];
-        overflow.extraSlots.resize(maxSlots - InventoryData::INLINE_SLOT_COUNT);
+        auto& inv = m_inventoryData[inventoryIndex];
+        inv.clear();
+        inv.maxSlots = maxSlots;
+        inv.setValid(true);
+        inv.setWorldTracked(worldTracked);
+
+        // Allocate overflow if needed
+        if (inv.needsOverflow()) {
+            inv.overflowId = m_nextOverflowId++;
+            auto& overflow = m_inventoryOverflow[inv.overflowId];
+            overflow.extraSlots.resize(maxSlots - InventoryData::INLINE_SLOT_COUNT);
+        }
+        overflowId = inv.overflowId;
     }
 
     ENTITY_DEBUG(std::format("Created inventory {} with {} slots (overflow: {})",
-        inventoryIndex, maxSlots, inv.overflowId > 0));
+        inventoryIndex, maxSlots, overflowId > 0));
     return inventoryIndex;
 }
 
 void EntityDataManager::destroyInventory(uint32_t inventoryIndex) {
-    if (!isValidInventoryIndex(inventoryIndex)) {
+    std::lock_guard<std::mutex> lock(m_inventoryMutex);
+    if (!isValidInventoryIndexLocked(inventoryIndex)) {
         return;
     }
 
@@ -2286,6 +2296,17 @@ void EntityDataManager::destroyInventory(uint32_t inventoryIndex) {
     m_freeInventorySlots.push_back(inventoryIndex);
 
     ENTITY_DEBUG(std::format("Destroyed inventory {}", inventoryIndex));
+}
+
+bool EntityDataManager::isValidInventoryIndex(uint32_t inventoryIndex) const {
+    std::lock_guard<std::mutex> lock(m_inventoryMutex);
+    return isValidInventoryIndexLocked(inventoryIndex);
+}
+
+bool EntityDataManager::isValidInventoryIndexLocked(uint32_t inventoryIndex) const {
+    return inventoryIndex != INVALID_INVENTORY_INDEX &&
+        inventoryIndex < m_inventoryData.size() &&
+        m_inventoryData[inventoryIndex].isValid();
 }
 
 bool EntityDataManager::initNPCAsMerchant(EntityHandle handle, uint16_t maxSlots) {
@@ -2798,23 +2819,20 @@ int EntityDataManager::inventoryAddCapacityLocked(uint32_t inventoryIndex,
 bool EntityDataManager::canAddToInventory(uint32_t inventoryIndex,
     VoidLight::ResourceHandle handle,
     int quantity) const {
-    if (!isValidInventoryIndex(inventoryIndex) || !handle.isValid() || quantity <= 0) {
+    if (!handle.isValid() || quantity <= 0) {
         return false;
     }
     const int maxStack = inventoryMaxStackFor(handle);
     std::lock_guard<std::mutex> lock(m_inventoryMutex);
+    if (!isValidInventoryIndexLocked(inventoryIndex)) {
+        return false;
+    }
     return inventoryAddCapacityLocked(inventoryIndex, handle, maxStack) >= quantity;
 }
 
 bool EntityDataManager::addToInventory(uint32_t inventoryIndex,
     VoidLight::ResourceHandle handle,
     int quantity) {
-    // Validation: valid inventory index (outside lock for quick fail)
-    if (!isValidInventoryIndex(inventoryIndex)) {
-        ENTITY_ERROR(std::format("addToInventory: Invalid inventory index {}", inventoryIndex));
-        return false;
-    }
-
     // Validation: valid resource handle
     if (!handle.isValid()) {
         ENTITY_ERROR("addToInventory: Invalid resource handle");
@@ -2831,6 +2849,11 @@ bool EntityDataManager::addToInventory(uint32_t inventoryIndex,
 
     // Lock for thread-safe inventory modification
     std::lock_guard<std::mutex> lock(m_inventoryMutex);
+
+    if (!isValidInventoryIndexLocked(inventoryIndex)) {
+        ENTITY_ERROR(std::format("addToInventory: Invalid inventory index {}", inventoryIndex));
+        return false;
+    }
 
     auto& inv = m_inventoryData[inventoryIndex];
     std::optional<std::reference_wrapper<InventoryOverflow>> overflow;
@@ -2917,16 +2940,16 @@ bool EntityDataManager::addToInventory(uint32_t inventoryIndex,
 bool EntityDataManager::removeFromInventory(uint32_t inventoryIndex,
     VoidLight::ResourceHandle handle,
     int quantity) {
-    if (!isValidInventoryIndex(inventoryIndex)) {
-        return false;
-    }
-
     if (!handle.isValid() || quantity <= 0) {
         return false;
     }
 
     // Lock for thread-safe inventory modification
     std::lock_guard<std::mutex> lock(m_inventoryMutex);
+
+    if (!isValidInventoryIndexLocked(inventoryIndex)) {
+        return false;
+    }
 
     // Check if we have enough (under lock to avoid TOCTOU race)
     int available = getInventoryQuantityLocked(inventoryIndex, handle);
@@ -3164,23 +3187,22 @@ std::optional<InventoryTransferResult> EntityDataManager::transferInventoryItem(
 
 int EntityDataManager::getInventoryQuantity(uint32_t inventoryIndex,
     VoidLight::ResourceHandle handle) const {
-    if (!isValidInventoryIndex(inventoryIndex)) {
-        return 0;
-    }
-
     if (!handle.isValid()) {
         return 0;
     }
 
     // Lock for thread-safe read
     std::lock_guard<std::mutex> lock(m_inventoryMutex);
+    if (!isValidInventoryIndexLocked(inventoryIndex)) {
+        return 0;
+    }
     return getInventoryQuantityLocked(inventoryIndex, handle);
 }
 
 int EntityDataManager::getInventoryQuantityLocked(uint32_t inventoryIndex,
     VoidLight::ResourceHandle handle) const {
     // Note: Caller MUST hold m_inventoryMutex
-    // No validation here - caller already validated before acquiring lock
+    // Caller already validated the index under that lock
 
     const auto& inv = m_inventoryData[inventoryIndex];
     int total = 0;
@@ -3223,12 +3245,11 @@ std::unordered_map<VoidLight::ResourceHandle, int>
 EntityDataManager::getInventoryResources(uint32_t inventoryIndex) const {
     std::unordered_map<VoidLight::ResourceHandle, int> result;
 
-    if (!isValidInventoryIndex(inventoryIndex)) {
-        return result;
-    }
-
     // Lock for thread-safe read
     std::lock_guard<std::mutex> lock(m_inventoryMutex);
+    if (!isValidInventoryIndexLocked(inventoryIndex)) {
+        return result;
+    }
 
     const auto& inv = m_inventoryData[inventoryIndex];
 

@@ -1534,7 +1534,7 @@ void AIManager::applyPlayerCreatureIncident(EntityHandle player, size_t npcIdx,
     const int8_t current = relation.score;
     const FactionStance oldRelation = relationFromStanding(current);
 
-    int8_t next = current;
+    int8_t next;
     switch (incident) {
         case PlayerIncident::Assault:
             if (oldRelation == FactionStance::Hostile) {
@@ -2864,7 +2864,7 @@ void AIManager::processBatch(
         Behaviors::tickSelectorCooldown(memoryData, deltaTime);
         if ((edmIdx % Behaviors::SELECTOR_STAGGER_MOD) ==
             (frameCounter % Behaviors::SELECTOR_STAGGER_MOD)) {
-            Behaviors::selectBehaviorIfNeeded(ctx);
+            (void)Behaviors::selectBehaviorIfNeeded(ctx);
         }
 
         switch (ref.type) {

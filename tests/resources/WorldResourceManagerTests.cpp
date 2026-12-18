@@ -570,13 +570,18 @@ BOOST_AUTO_TEST_CASE(TestConcurrentInventoryOperations) {
 
     std::atomic<int> successfulAdds{0};
     std::atomic<int> successfulQueries{0};
+    std::atomic<bool> inventoryStayedValid{true};
     std::vector<std::future<void>> futures;
 
     // Create tasks that perform concurrent operations
     for (int i = 0; i < NUM_THREADS; ++i) {
         auto future = threadSystem->enqueueTaskWithResult(
-            [=, this, &successfulAdds, &successfulQueries]() -> void {
+            [=, this, &successfulAdds, &successfulQueries, &inventoryStayedValid]() -> void {
                 for (int j = 0; j < OPERATIONS_PER_THREAD; ++j) {
+                    if (!entityDataManager->isValidInventoryIndex(invIndex)) {
+                        inventoryStayedValid.store(false, std::memory_order_relaxed);
+                    }
+
                     // Concurrent add to inventory
                     if (entityDataManager->addToInventory(invIndex, goldHandle, 1)) {
                         successfulAdds.fetch_add(1, std::memory_order_relaxed);
@@ -604,6 +609,7 @@ BOOST_AUTO_TEST_CASE(TestConcurrentInventoryOperations) {
     // Verify operations completed
     BOOST_CHECK(successfulAdds.load() > 0);
     BOOST_CHECK_EQUAL(successfulQueries.load(), NUM_THREADS * OPERATIONS_PER_THREAD);
+    BOOST_CHECK(inventoryStayedValid.load());
 
     // Verify supported concurrent inventory adds preserve every successful mutation.
     auto finalQty = worldManager->queryInventoryTotal(worldId, goldHandle);
@@ -611,6 +617,7 @@ BOOST_AUTO_TEST_CASE(TestConcurrentInventoryOperations) {
 
     // Cleanup
     entityDataManager->destroyInventory(invIndex);
+    BOOST_CHECK(!entityDataManager->isValidInventoryIndex(invIndex));
     worldManager->removeWorld(worldId);
 }
 

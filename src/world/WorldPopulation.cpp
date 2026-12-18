@@ -264,8 +264,8 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
     }
 
     auto& edm = EntityDataManager::Instance();
-    const std::vector<std::string> speciesIds = edm.getSpeciesIds();
-    const std::vector<std::string> loadedMonsterTypeIds = edm.getMonsterTypeIds();
+    const std::vector<std::string>& speciesIds = edm.getSpeciesIds();
+    const std::vector<std::string>& loadedMonsterTypeIds = edm.getMonsterTypeIds();
     std::vector<std::string> monsterTypeIds;
     monsterTypeIds.reserve(loadedMonsterTypeIds.size());
     for (const std::string& monsterType : loadedMonsterTypeIds) {

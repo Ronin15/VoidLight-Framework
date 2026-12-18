@@ -162,12 +162,12 @@ public:
     /**
      * @brief Get all registered monster type IDs in typeId order
      */
-    [[nodiscard]] std::vector<std::string> getMonsterTypeIds() const;
+    [[nodiscard]] const std::vector<std::string>& getMonsterTypeIds() const;
 
     /**
      * @brief Get all registered species IDs in typeId order
      */
-    [[nodiscard]] std::vector<std::string> getSpeciesIds() const;
+    [[nodiscard]] const std::vector<std::string>& getSpeciesIds() const;
 
     /**
      * @brief Create a monster with type and variant composition
@@ -696,11 +696,7 @@ public:
     /**
      * @brief Check if inventory index is valid
      */
-    [[nodiscard]] bool isValidInventoryIndex(uint32_t inventoryIndex) const noexcept {
-        return inventoryIndex != INVALID_INVENTORY_INDEX &&
-            inventoryIndex < m_inventoryData.size() &&
-            m_inventoryData[inventoryIndex].isValid();
-    }
+    [[nodiscard]] bool isValidInventoryIndex(uint32_t inventoryIndex) const;
 
     // ========================================================================
     // RESOURCE RENDER DATA ACCESS
@@ -1624,6 +1620,14 @@ private:
     void markAllKindsDirty() {
         m_kindIndicesDirty.fill(true);
     }
+
+    /**
+     * @brief Internal: Check inventory index while already holding m_inventoryMutex
+     * @param inventoryIndex Target inventory
+     * @return true if the index refers to a live inventory
+     * @note MUST be called while holding m_inventoryMutex lock
+     */
+    [[nodiscard]] bool isValidInventoryIndexLocked(uint32_t inventoryIndex) const;
 
     /**
      * @brief Internal: Get inventory quantity while already holding m_inventoryMutex

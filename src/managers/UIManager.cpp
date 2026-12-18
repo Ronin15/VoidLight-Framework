@@ -16,6 +16,7 @@
 #include <format>
 #include <iterator>
 #include <limits>
+#include <utility>
 #include "gpu/GPURenderer.hpp"
 #include "gpu/GPUVertexPool.hpp"
 #include "gpu/GPUTypes.hpp"
@@ -1484,7 +1485,7 @@ void UIManager::setLightTheme() {
     dialogStyle.fontID = UIConstants::FONT_UI;
     lightTheme.m_componentStyles[UIComponentType::DIALOG] = dialogStyle;
 
-    m_currentTheme = lightTheme;
+    m_currentTheme = std::move(lightTheme);
     applyCurrentThemeToComponents();
 }
 
@@ -1651,7 +1652,7 @@ void UIManager::setDarkTheme() {
     dialogStyle.fontID = UIConstants::FONT_UI;
     darkTheme.m_componentStyles[UIComponentType::DIALOG] = dialogStyle;
 
-    m_currentTheme = darkTheme;
+    m_currentTheme = std::move(darkTheme);
     applyCurrentThemeToComponents();
 }
 
