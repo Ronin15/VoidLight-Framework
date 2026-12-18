@@ -485,52 +485,13 @@ void AIManager::update(float deltaTime) {
         // calls from worker threads.
         Behaviors::cacheWorldBounds();
 
-        // Cache player info ONCE per frame (not per behavior call)
-        // This eliminates shared_lock contention in getPlayerHandle()/getPlayerPosition()
-        EntityHandle cachedPlayerHandle;
-        Vector2D cachedPlayerPosition;
-        Vector2D cachedPlayerVelocity;
-        bool cachedPlayerValid = false;
-        {
-            std::shared_lock<std::shared_mutex> lock(m_entitiesMutex);
-            cachedPlayerHandle = m_playerHandle;
-            cachedPlayerValid = m_playerHandle.isValid();
-            if (cachedPlayerValid) {
-                // Cache player edmIndex once per frame (avoids hash lookup per query),
-                // reusing this single lookup under the lock.
-                size_t playerIdx = edm.getIndex(m_playerHandle);
-                m_cachedPlayerEdmIdx = playerIdx;
-                if (playerIdx != SIZE_MAX) {
-                    const auto& playerTransform = edm.getTransformByIndex(playerIdx);
-                    cachedPlayerPosition = playerTransform.position;
-                    cachedPlayerVelocity = playerTransform.velocity;
-                }
-            } else {
-                m_cachedPlayerEdmIdx = SIZE_MAX;
-            }
-        }
-
-        // Player relation per NPC faction from standing (main thread, before
-        // batches). Workers read only the by-value ctx.hostileTowardPlayer.
-        m_playerHostileByFaction.fill(false);
-        if (m_cachedPlayerEdmIdx != SIZE_MAX) {
-            for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
-                m_playerHostileByFaction[faction] =
-                    relationFromStanding(edm.getPlayerFactionStanding(
-                        m_cachedPlayerEdmIdx, faction)) == FactionStance::Hostile;
-            }
-        }
-
-        // Cache game time ONCE per frame for combat timing comparisons
-        float cachedGameTime = GameTimeManager::Instance().getTotalGameTimeSeconds();
-        m_environmentSnapshot = combineEnvironmentScales(
-            hourToTimePeriod(GameTimeManager::Instance().getGameHour()),
-            static_cast<WeatherType>(m_lastWeatherType));
+        publishCoarseFrameCaches();
+        const EntityHandle cachedPlayerHandle = m_coarsePlayerHandle;
+        const Vector2D cachedPlayerPosition = m_coarsePlayerPosition;
+        const Vector2D cachedPlayerVelocity = m_coarsePlayerVelocity;
+        const bool cachedPlayerValid = m_coarsePlayerValid;
+        const float cachedGameTime = m_coarseGameTime;
         const EnvironmentSnapshot cachedEnvSnapshot = m_environmentSnapshot;
-
-        // Harvestable snapshot for Forage workers: rebuilt only when the WRM
-        // version changes, then read-only for the whole batch window.
-        refreshHarvestableSnapshot();
         const HarvestableSnapshotView cachedHarvestables = harvestableSnapshotView();
 
         // WorkerBudget manager — used per-type bucket below.
@@ -1551,6 +1512,65 @@ std::optional<AIManager::TerritoryQueryResult> AIManager::queryTerritoryAtTile(
         return std::nullopt;
     }
     return TerritoryQueryResult{settlement->id, settlement->faction};
+}
+
+void AIManager::publishCoarseFrameCaches() {
+    if (!m_initialized.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    m_coarsePlayerHandle = {};
+    m_coarsePlayerPosition = {};
+    m_coarsePlayerVelocity = {};
+    m_coarsePlayerValid = false;
+    {
+        std::shared_lock<std::shared_mutex> lock(m_entitiesMutex);
+        m_coarsePlayerHandle = m_playerHandle;
+        m_coarsePlayerValid = m_playerHandle.isValid();
+        if (m_coarsePlayerValid) {
+            const size_t playerIdx = edm.getIndex(m_playerHandle);
+            m_cachedPlayerEdmIdx = playerIdx;
+            if (playerIdx != SIZE_MAX) {
+                const auto& playerTransform = edm.getTransformByIndex(playerIdx);
+                m_coarsePlayerPosition = playerTransform.position;
+                m_coarsePlayerVelocity = playerTransform.velocity;
+            }
+        } else {
+            m_cachedPlayerEdmIdx = SIZE_MAX;
+        }
+    }
+
+    m_playerHostileByFaction.fill(false);
+    if (m_cachedPlayerEdmIdx != SIZE_MAX) {
+        for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+            m_playerHostileByFaction[faction] =
+                relationFromStanding(edm.getPlayerFactionStanding(
+                    m_cachedPlayerEdmIdx, faction)) == FactionStance::Hostile;
+        }
+    }
+
+    m_coarseGameTime = GameTimeManager::Instance().getTotalGameTimeSeconds();
+    m_environmentSnapshot = combineEnvironmentScales(
+        hourToTimePeriod(GameTimeManager::Instance().getGameHour()),
+        static_cast<WeatherType>(m_lastWeatherType));
+    refreshHarvestableSnapshot();
+}
+
+bool AIManager::isFactionHostileTowardPlayer(uint8_t faction) const {
+    return faction < MAX_FACTIONS && m_playerHostileByFaction[faction];
+}
+
+HarvestableSnapshotView AIManager::getHarvestableSnapshotView() const {
+    return harvestableSnapshotView();
+}
+
+const std::array<FactionStance, AIManager::MAX_FACTIONS>& AIManager::getFactionStanceRow(
+    uint8_t faction) const {
+    if (faction >= MAX_FACTIONS) {
+        return kNeutralFactionStanceRow;
+    }
+    return m_factionStances[faction];
 }
 
 bool AIManager::factionRowHasHostile(uint8_t faction) const {

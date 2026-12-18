@@ -26,7 +26,7 @@ EntityDataManager is a **DATA STORE**, not a processor. It owns:
 Processing systems read from and write to EntityDataManager:
 - AIManager processes Active tier behaviors
 - CollisionManager processes collision detection
-- BackgroundSimulationManager processes Background tier entities
+- BackgroundSimulationManager runs the coarse step for Background-tier creatures and far tracked individuals
 
 ## Threading Contract
 
@@ -157,8 +157,10 @@ if (ref.type == BehaviorType::Wander) {
 | Tier | Processing | Distance | Use Case |
 |------|------------|----------|----------|
 | **Active** | Full AI, collision, render | Near camera | Visible entities |
-| **Background** | Position only @ 10Hz | Off-screen | Maintain world consistency |
-| **Hibernated** | No updates, data stored | Far away | Memory-only storage |
+| **Background** | Coarse step @ 10 Hz: need, decay, selector, straight-line move | Off-screen | Maintain world consistency |
+| **Hibernated** | Tracked individuals: same coarse step ~1 Hz, staggered. Anonymous: 0 Hz, data stored | Far away | Individuals keep living; anonymous stay stored |
+
+Tiers stay distance-only. The player stays Active. A tier cross does not re-init behavior.
 
 ```cpp
 // Update tiers based on distance from player
@@ -186,9 +188,9 @@ void prepareForStateTransition();
 ```cpp
 // Create new entities (returns handle)
 // NPC factories (createNPC() is private; these auto-register JSON suggestedBehavior)
-EntityHandle createNPCWithRaceClass(const Vector2D& position, const std::string& race, const std::string& charClass, Sex sex = Sex::Unknown, uint8_t factionOverride = 0xFF);
-EntityHandle createMonster(const Vector2D& position, const std::string& monsterType, const std::string& variant, Sex sex = Sex::Unknown, uint8_t factionOverride = 0xFF);
-EntityHandle createAnimal(const Vector2D& position, const std::string& species, const std::string& role, Sex sex = Sex::Unknown, uint8_t factionOverride = 0xFF);
+EntityHandle createNPCWithRaceClass(const Vector2D& position, const std::string& race, const std::string& charClass, Sex sex = Sex::Unknown, uint8_t factionOverride = 0xFF, const std::optional<ActorIdentitySpec>& identity = std::nullopt);
+EntityHandle createMonster(const Vector2D& position, const std::string& monsterType, const std::string& variant, Sex sex = Sex::Unknown, uint8_t factionOverride = 0xFF, const std::optional<ActorIdentitySpec>& identity = std::nullopt);
+EntityHandle createAnimal(const Vector2D& position, const std::string& species, const std::string& role, Sex sex = Sex::Unknown, uint8_t factionOverride = 0xFF, const std::optional<ActorIdentitySpec>& identity = std::nullopt);
 EntityHandle createDroppedItem(const Vector2D& position, ResourceHandle handle, int quantity = 1, const std::string& worldId = "");
 EntityHandle createContainer(const Vector2D& position, ContainerType type, uint16_t maxSlots = 20, uint8_t lockLevel = 0, const std::string& worldId = "");
 EntityHandle createHarvestable(const Vector2D& position, ResourceHandle yieldResource, int yieldMin = 1, int yieldMax = 3, float respawnTime = 60.0f, const std::string& worldId = "", HarvestType harvestType = HarvestType::Gathering);
@@ -331,6 +333,32 @@ void setNpcNeedPressure(size_t edmIndex, float pressure);  // clamps to [0, 1]
 SparseSidecar<NpcNeedData>& npcNeedSidecar() noexcept;
 ```
 
+### Actor Identity Sidecar
+
+```cpp
+void storeActorIdentity(size_t edmIndex, const ActorIdentitySpec& spec);
+void removeActorIdentity(size_t edmIndex);
+bool hasActorIdentity(size_t edmIndex) const noexcept;
+const ActorIdentity* getActorIdentity(size_t edmIndex) const noexcept;
+SparseSidecar<ActorIdentity>& actorIdentitySidecar() noexcept;
+bool isTrackedActor(size_t edmIndex) const noexcept;
+std::span<const size_t> getHibernatedIndices() const;
+```
+
+`ActorIdentity` is an EDM sparse sidecar (`SparseSidecar<ActorIdentity>`), 40
+bytes: `id`, `significance`, `nameLength`, pad, and a 32-byte name. Present
+sidecar entry means the creature is an individual. Absent means anonymous.
+`id` is independent of the slot index and of `EntityHandle.id`. `id` 0 on
+store assigns `m_nextActorId` (starts at 1). A nonzero id is stored for
+restore paths. Significance `1` is tracked (`isTrackedActor`). Significance
+other than 1 and a live duplicate id are rejected. Identity is not saved this
+slice. `createNPCWithRaceClass`, `createMonster`, and `createAnimal` store a
+record only when the caller passes `std::optional<ActorIdentitySpec>`.
+`spawnNpc` writes tracked identity after create. The sidecar drops on
+`freeSlot`, `prepareForStateTransition()`, and `clean()`. Slot reuse does not
+inherit the previous actor id. `getHibernatedIndices()` mirrors
+`getBackgroundIndices()`.
+
 `NpcNeedData` (24 bytes: `pressure`, `retryCooldown`, `home`, `leashRadius`,
 `failCount`, `returnBehavior`) is survival-need storage for civilian NPCs.
 Storage only: growth rate, forage threshold, backoff, and the merchant leash
@@ -403,6 +431,7 @@ void updateSimulationTiers(const Vector2D& referencePoint, float activeRadius = 
 // Get indices by tier
 std::span<const size_t> getActiveIndices() const;
 std::span<const size_t> getBackgroundIndices() const;
+std::span<const size_t> getHibernatedIndices() const;
 std::span<const size_t> getActiveIndicesWithCollision() const;
 std::span<const size_t> getTriggerDetectionIndices() const;
 std::span<const size_t> getIndicesByKind(EntityKind kind) const;
@@ -438,6 +467,7 @@ for (size_t edmIndex : edm.getActiveIndices()) {
 |--------|---------|----------|
 | `getActiveIndices()` | All Active tier entities | AIManager batch processing |
 | `getBackgroundIndices()` | All Background tier entities | BackgroundSimulationManager |
+| `getHibernatedIndices()` | All Hibernated tier entities | BackgroundSimulationManager far band |
 | `getActiveIndicesWithCollision()` | Active entities with collision enabled | CollisionManager |
 | `getTriggerDetectionIndices()` | Entities that detect triggers | Trigger overlap checks |
 | `getIndicesByKind(kind)` | All entities of specific EntityKind | Type-specific processing |
@@ -559,8 +589,8 @@ void AIManager::processBatch(float dt, size_t start, size_t end)
 mp_aiManager->update(deltaTime);         // Active tier
 mp_collisionManager->update(deltaTime);  // Active tier with collision
 
-// BackgroundSimulationManager processes Background tier at 10Hz and owns the
-// periodic tier recalculation: it calls
+// BackgroundSimulationManager runs the 10 Hz middle-band coarse step, the
+// ~1 Hz far tracked band, and the periodic tier recalculation: it calls
 // edm.updateSimulationTiers(referencePoint, activeRadius, backgroundRadius)
 mp_backgroundSimManager->update(mp_aiManager->getPlayerPosition(), deltaTime);
 ```

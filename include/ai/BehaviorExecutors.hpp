@@ -329,7 +329,9 @@ void restoreHomeRole(size_t edmIndex);
  * @brief Staggered cross-behavior preemption (flee / attack / forage / home).
  *
  * Called from AIManager::processBatch after tickNeed and context build, before
- * execute*, on edmIndex % 8 == frameCounter % 8. May enqueue a transition;
+ * execute*, on the Active 8-way stagger (edmIndex % 8 == frameCounter % 8).
+ * Also called from the BackgroundSimulationManager coarse step on every
+ * visited creature. May enqueue a transition;
  * in-behavior switches remain same-frame competitors (latest sequence wins).
  * @return true if a transition was enqueued
  */
@@ -360,6 +362,32 @@ void tickNeed(NpcNeedData& need, float deltaTime);
  * @return true if a switch to Forage was enqueued (caller should return)
  */
 bool shouldStartForage(BehaviorContext& ctx, BehaviorType currentType);
+
+/**
+ * @brief Nearest snapshot harvestable that passes the forage filter.
+ * @return Snapshot index, or SIZE_MAX when none qualifies.
+ */
+[[nodiscard]] size_t findForageTarget(const HarvestableSnapshotView& view,
+    const Vector2D& position, float radius, EntityHandle exclude,
+    const NpcNeedData& need);
+
+/**
+ * @brief True when the snapshot still holds the forage target.
+ */
+[[nodiscard]] bool isTargetAvailable(const HarvestableSnapshotView& view,
+    const Vector2D& targetPos, uint32_t staticIndex, EntityHandle handle);
+
+/**
+ * @brief Coarse forage advance without executeForage or a path request.
+ *
+ * Searching honors searchCooldown then findForageTarget. Moving retargets an
+ * unavailable node, enters Harvesting inside HARVEST_RANGE, otherwise sets
+ * straight-line velocity toward targetPos. Harvesting accumulates harvestTimer
+ * and enqueues harvest at harvestDuration. AwaitingCommit fails the attempt.
+ * Workers only enqueue. Does not integrate position.
+ */
+void advanceCoarseForage(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfig& config,
+    VoidLight::ForageStateData& state);
 
 // ============================================================================
 // EXECUTION FUNCTIONS (one per behavior type)

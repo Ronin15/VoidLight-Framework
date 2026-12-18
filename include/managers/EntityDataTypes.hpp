@@ -129,6 +129,37 @@ struct NpcNeedData {
 static_assert(sizeof(NpcNeedData) == 24);
 
 /**
+ * @brief Caller-supplied identity for a factory or spawn write.
+ *
+ * id 0 asks EDM to assign. significance other than 1 is rejected.
+ * nameLength is clamped to 32; the name is not required to be NUL-terminated.
+ */
+struct ActorIdentitySpec {
+    uint32_t id{0};
+    uint8_t significance{1};
+    uint8_t nameLength{0};
+    std::array<char, 32> name{};
+};
+
+/**
+ * @brief Individual identity. Stored in SparseSidecar<ActorIdentity>.
+ *
+ * Present sidecar entry = individual. Absent = anonymous. Absent has no
+ * default record and no significance. The record stays off EntityHotData and
+ * CharacterData. Name is never read on the coarse inner loop.
+ */
+struct ActorIdentity {
+    static constexpr size_t NAME_CAPACITY = 32;
+    static constexpr uint8_t SIGNIFICANCE_TRACKED = 1;
+    uint32_t id{0};
+    uint8_t significance{0};
+    uint8_t nameLength{0};
+    uint8_t _pad[2]{};
+    std::array<char, NAME_CAPACITY> name{};
+};
+static_assert(sizeof(ActorIdentity) == 40, "ActorIdentity should be 40 bytes");
+
+/**
  * @brief Hot data accessed every frame (64 bytes, one cache line)
  *
  * Packed for sequential access during batch processing.

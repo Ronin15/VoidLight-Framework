@@ -42,6 +42,10 @@ static_assert(VoidLight::ForageBehaviorConfig{}.searchRadius ==
         VoidLight::HarvestCommit::SCARCITY_RADIUS,
     "Forage candidate radius must match the HarvestCommit reserve radius");
 
+} // namespace
+
+namespace Behaviors {
+
 struct CellRange {
     uint32_t colMin{0};
     uint32_t colMax{0};
@@ -135,6 +139,10 @@ bool isTargetAvailable(const HarvestableSnapshotView& view, const Vector2D& targ
         });
     return it != last && it->staticIndex == staticIndex && it->handle == handle;
 }
+
+} // namespace Behaviors
+
+namespace {
 
 void applyForageBackoff(NpcNeedData& need) {
     const uint8_t shift = std::min(need.failCount, Behaviors::FORAGE_MAX_BACKOFF_SHIFT);
@@ -620,6 +628,86 @@ void executeForage(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfig& 
             // A successful commit, or an inventory-full abandon, switches the
             // forager back to its origin role in the same frame, so reaching this
             // phase means the commit was rejected.
+            failAttempt(ctx, config, state, *need);
+            return;
+    }
+}
+
+void advanceCoarseForage(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfig& config,
+    VoidLight::ForageStateData& state) {
+    NpcNeedData* need = ctx.needs.get(static_cast<uint32_t>(ctx.edmIndex));
+    if (!need) {
+        ctx.transform.velocity = Vector2D(0.0f, 0.0f);
+        return;
+    }
+
+    const Vector2D position = ctx.transform.position;
+
+    switch (state.phase) {
+        case VoidLight::ForagePhase::Searching: {
+            ctx.transform.velocity = Vector2D(0.0f, 0.0f);
+            if (state.searchCooldown > 0.0f) {
+                state.searchCooldown -= ctx.deltaTime;
+                return;
+            }
+
+            const size_t found = findForageTarget(ctx.harvestables, position,
+                config.searchRadius, state.lastFailedTarget, *need);
+            if (found != SIZE_MAX) {
+                const HarvestableSnapshotEntry& entry = ctx.harvestables.entries[found];
+                state.targetHandle = entry.handle;
+                state.targetStaticIndex = entry.staticIndex;
+                state.targetPos = entry.position;
+                state.lastTargetDistance = (entry.position - position).length();
+                state.phase = VoidLight::ForagePhase::Moving;
+                return;
+            }
+
+            applyForageBackoff(*need);
+            restoreHomeRole(ctx.edmIndex);
+            return;
+        }
+
+        case VoidLight::ForagePhase::Moving: {
+            if (!isTargetAvailable(ctx.harvestables, state.targetPos, state.targetStaticIndex,
+                    state.targetHandle)) {
+                retarget(ctx, config, state);
+                if (ctx.pathData) {
+                    ctx.pathData->clear();
+                }
+                return;
+            }
+
+            const float dist = (state.targetPos - position).length();
+            if (dist <= VoidLight::HarvestCommit::HARVEST_RANGE) {
+                state.phase = VoidLight::ForagePhase::Harvesting;
+                state.harvestTimer = 0.0f;
+                ctx.transform.velocity = Vector2D(0.0f, 0.0f);
+                return;
+            }
+
+            const float speed = ctx.sharedState.moveSpeed * ctx.envSnapshot.moveSpeedScale;
+            const Vector2D toTarget = state.targetPos - position;
+            ctx.transform.velocity = dist > 0.001f ? toTarget * (speed / dist) : Vector2D(0.0f, 0.0f);
+            state.lastTargetDistance = dist;
+            return;
+        }
+
+        case VoidLight::ForagePhase::Harvesting: {
+            ctx.transform.velocity = Vector2D(0.0f, 0.0f);
+            state.harvestTimer += ctx.deltaTime;
+            if (state.harvestTimer < config.harvestDuration) {
+                return;
+            }
+
+            VoidLight::AICommandBus::Instance().enqueueHarvest(
+                EntityDataManager::Instance().getHandle(ctx.edmIndex), ctx.edmIndex,
+                state.targetHandle, state.targetStaticIndex);
+            state.phase = VoidLight::ForagePhase::AwaitingCommit;
+            return;
+        }
+
+        case VoidLight::ForagePhase::AwaitingCommit:
             failAttempt(ctx, config, state, *need);
             return;
     }

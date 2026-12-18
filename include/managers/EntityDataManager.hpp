@@ -61,6 +61,7 @@
 #include <functional>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <span>
 #include <string>
@@ -133,6 +134,7 @@ public:
      * @param charClass Class name (e.g., "Warrior", "Guard", "Merchant")
      * @param sex Character sex (defaults to Sex::Unknown for random assignment)
      * @param factionOverride Optional faction override (0xFF = use class default)
+     * @param identity Optional actor identity. Stored only when the caller passes a spec.
      * @return Handle to the created entity, or invalid handle if race/class not found
      *
      * Final stats computed as: raceBase * classMultiplier
@@ -142,7 +144,8 @@ public:
         const std::string& race,
         const std::string& charClass,
         Sex sex = Sex::Unknown,
-        uint8_t factionOverride = 0xFF);
+        uint8_t factionOverride = 0xFF,
+        const std::optional<ActorIdentitySpec>& identity = std::nullopt);
 
     /**
      * @brief Get all registered race IDs
@@ -163,13 +166,15 @@ public:
      * @param variant Variant name (e.g., "Scout", "Brute", "Boss")
      * @param sex Optional sex (default Unknown)
      * @param factionOverride Optional faction override (0xFF = use type default, kMonsterFactionId)
+     * @param identity Optional actor identity. Stored only when the caller passes a spec.
      * @return Handle to the created entity, or invalid handle if type/variant not found
      */
     EntityHandle createMonster(const Vector2D& position,
         const std::string& monsterType,
         const std::string& variant,
         Sex sex = Sex::Unknown,
-        uint8_t factionOverride = 0xFF);
+        uint8_t factionOverride = 0xFF,
+        const std::optional<ActorIdentitySpec>& identity = std::nullopt);
 
     /**
      * @brief Create an animal with species and role composition
@@ -178,13 +183,15 @@ public:
      * @param role Role name (e.g., "Pup", "Adult", "Alpha")
      * @param sex Optional sex (default Unknown)
      * @param factionOverride Optional faction override (0xFF = use role default, kAnimalFactionId)
+     * @param identity Optional actor identity. Stored only when the caller passes a spec.
      * @return Handle to the created entity, or invalid handle if species/role not found
      */
     EntityHandle createAnimal(const Vector2D& position,
         const std::string& species,
         const std::string& role,
         Sex sex = Sex::Unknown,
-        uint8_t factionOverride = 0xFF);
+        uint8_t factionOverride = 0xFF,
+        const std::optional<ActorIdentitySpec>& identity = std::nullopt);
 
     /**
      * @brief Get race info from registry
@@ -865,6 +872,33 @@ public:
     [[nodiscard]] SparseSidecar<NpcNeedData>& npcNeedSidecar() noexcept;
     [[nodiscard]] const SparseSidecar<NpcNeedData>& npcNeedSidecar() const noexcept;
 
+    // ========================================================================
+    // ACTOR IDENTITY SIDECAR ACCESS (SparseSidecar<ActorIdentity>)
+    // Storage only. Spawn policy decides who is tracked.
+    // ========================================================================
+
+    /**
+     * @brief Store an identity for an entity. Main thread, or the load worker
+     *        inside LoadingState's exclusive window.
+     * @details Rejects significance other than 1 and a live duplicate id
+     *          (record not stored, entity stays anonymous). id 0 assigns
+     *          m_nextActorId. A nonzero id is stored and advances m_nextActorId.
+     */
+    void storeActorIdentity(size_t edmIndex, const ActorIdentitySpec& spec);
+
+    /**
+     * @brief Remove the entity's identity (no-op when absent). Main thread,
+     *        outside BSM/AI batches.
+     */
+    void removeActorIdentity(size_t edmIndex);
+
+    [[nodiscard]] bool hasActorIdentity(size_t edmIndex) const noexcept;
+    [[nodiscard]] const ActorIdentity* getActorIdentity(size_t edmIndex) const noexcept;
+    [[nodiscard]] SparseSidecar<ActorIdentity>& actorIdentitySidecar() noexcept;
+    [[nodiscard]] const SparseSidecar<ActorIdentity>& actorIdentitySidecar() const noexcept;
+    [[nodiscard]] bool isTrackedActor(size_t edmIndex) const noexcept;
+    [[nodiscard]] uint64_t actorIdentityEpoch() const noexcept { return m_actorIdentityEpoch; }
+
     /**
      * @brief Get read-only span of static hot data (for collision system)
      */
@@ -1317,6 +1351,11 @@ public:
     [[nodiscard]] std::span<const size_t> getBackgroundIndices() const;
 
     /**
+     * @brief Get indices of all Hibernated tier entities
+     */
+    [[nodiscard]] std::span<const size_t> getHibernatedIndices() const;
+
+    /**
      * @brief Get indices of entities by kind
      */
     [[nodiscard]] std::span<const size_t> getIndicesByKind(EntityKind kind) const;
@@ -1435,6 +1474,9 @@ private:
     SparseSidecar<PlayerFactionStanding> m_playerFactionStanding;
     // Civilian survival need — entries created by AIManager role assignment / Forage init.
     SparseSidecar<NpcNeedData> m_npcNeed;
+    SparseSidecar<ActorIdentity> m_actorIdentity;
+    uint32_t m_nextActorId{1};
+    uint64_t m_actorIdentityEpoch{0};
 
     // Sidecar coordination hooks — registered once in init(). Each sidecar pushes its
     // three lambdas here so allocateSlot / freeSlot / clearAllEntityStorage dispatch

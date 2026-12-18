@@ -312,6 +312,31 @@ BOOST_AUTO_TEST_CASE(TestSpawnNpcHelperBehaviorOverride) {
     BOOST_CHECK_EQUAL(warriorData.faction, 1);
 }
 
+BOOST_AUTO_TEST_CASE(TestPopulatedNpcsHaveTrackedIdentity) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    const auto npcs = collectNpcs();
+    BOOST_REQUIRE(!npcs.empty());
+    for (const auto& npc : npcs) {
+        const size_t idx = edm.getIndex(npc.handle);
+        BOOST_REQUIRE_NE(idx, SIZE_MAX);
+        BOOST_REQUIRE(edm.isTrackedActor(idx));
+        const ActorIdentity* identity = edm.getActorIdentity(idx);
+        BOOST_REQUIRE(identity != nullptr);
+        BOOST_CHECK_NE(identity->id, 0u);
+        BOOST_CHECK_NE(identity->id, static_cast<uint32_t>(idx));
+        BOOST_CHECK_EQUAL(identity->significance, ActorIdentity::SIGNIFICANCE_TRACKED);
+        BOOST_CHECK_EQUAL(identity->nameLength, 0);
+    }
+
+    const EntityHandle anonymous = edm.createNPCWithRaceClass(
+        Vector2D(16.0f, 16.0f), "Human", "Guard");
+    BOOST_REQUIRE(anonymous.isValid());
+    BOOST_CHECK(!edm.hasActorIdentity(edm.getIndex(anonymous)));
+}
+
 BOOST_AUTO_TEST_CASE(TestClearPopulatedNpcsKeepsWorld) {
     auto& worldMgr = WorldManager::Instance();
     auto& edm = EntityDataManager::Instance();

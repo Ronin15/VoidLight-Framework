@@ -31,11 +31,14 @@ EntityHandle spawnNpc(const Vector2D& position,
 ```
 
 `createNPCWithRaceClass` currently auto-registers `classes.json`
-suggestedBehavior via `AIManager::registerEntity`. Empty `behaviorOverride`
-leaves that assignment. Non-empty override calls `assignBehavior` after create
-(writes `homeRole` and current `behaviorType`). `.cursor/rules/managers.mdc`
-still says EDM is storage-only; spawn assignment has not been peeled out of
-create yet.
+suggestedBehavior via `AIManager::registerEntity`. After a successful create,
+`spawnNpc` writes a tracked `ActorIdentity` (empty name, significance 1,
+assigned id). `spawnNpc` does not pass identity into the factory. Empty
+`behaviorOverride` leaves the factory assignment. Non-empty override calls
+`assignBehavior` after the identity write. Direct factory callers stay
+anonymous unless they pass an identity spec. Identity is not saved this
+slice. `.cursor/rules/managers.mdc` still says EDM is storage-only; spawn
+assignment has not been peeled out of create yet.
 
 Callers: `WorldPopulation` (wilderness Warriors pass faction 1 and empty
 behavior override so `classes.json` Chase is home role; settlement merchants,

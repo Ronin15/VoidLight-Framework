@@ -60,8 +60,8 @@ enum class EntityKind : uint8_t {
  */
 enum class SimulationTier : uint8_t {
     Active = 0, // Full update: AI, collision, render (near camera)
-    Background = 1, // Simplified: position only, no collision (off-screen)
-    Hibernated = 2 // Minimal: data stored, no updates (far away)
+    Background = 1, // Coarse step at 10 Hz (middle band)
+    Hibernated = 2 // Tracked: coarse step ~1 Hz; anonymous: 0 Hz (far)
 };
 
 /**

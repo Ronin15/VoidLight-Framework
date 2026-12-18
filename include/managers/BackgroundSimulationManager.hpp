@@ -15,11 +15,11 @@
  *
  * Processing differences by tier:
  * - Active: Full AI, collision, rendering (handled by AIManager, CollisionManager)
- * - Background: Patrol dwell and direct travel when the current behavior is
- *   Patrol, Forage state held frozen, velocity decay otherwise, and
- *   Behaviors::tickNeed when an NpcNeedData entry exists. No collision,
- *   pathfinding, or behavior executors (this manager)
- * - Hibernated: No updates, data stored only
+ * - Background: One coarse step at 10 Hz for every creature in the ring.
+ *   Need, emotional decay, and the selector run when their owners are up;
+ *   movement is straight-line. No execute*, collision, or path request.
+ * - Hibernated: Tracked individuals take the same coarse step at about 1 Hz,
+ *   staggered. Anonymous hibernated creatures stay at 0 Hz.
  *
  * The main thread publishes move-speed scale, caution scale, and the world box
  * once per background batch. Workers only read those values.
@@ -99,7 +99,8 @@ public:
      *
      * Power-efficient single entry point called at end of GameEngine::update():
      * - Phase 1: Tier updates every 120 frames (~2 sec at 60Hz)
-     * - Phase 2: Background entity processing at 10Hz (only if entities exist)
+     * - Phase 2: Coarse step at 10 Hz for Background, ~1 Hz staggered for
+     *   far tracked individuals
      *
      * When paused: immediate return, zero CPU cycles.
      *
@@ -146,10 +147,10 @@ public:
 
     /**
      * @brief Check if manager has any work to do
-     * @return true if there are background entities or tiers need checking
+     * @return true if there is coarse work or tiers need checking
      */
     [[nodiscard]] bool hasWork() const noexcept {
-        return m_hasNonActiveEntities.load(std::memory_order_acquire) ||
+        return m_hasCoarseWork.load(std::memory_order_acquire) ||
             m_tiersDirty.load(std::memory_order_acquire);
     }
 
@@ -228,8 +229,10 @@ private:
     BackgroundSimulationManager(const BackgroundSimulationManager&) = delete;
     BackgroundSimulationManager& operator=(const BackgroundSimulationManager&) = delete;
 
-    // Core processing (called when accumulator triggers update)
-    void processBackgroundEntities(float fixedDeltaTime);
+    void rebuildFarTrackedIndices();
+    void processIndexList(float deltaTime, std::vector<size_t>& indices);
+    void processFarTracked(float deltaTime);
+    void commitCoarseCommandBus();
 
     // Main thread, before the joined batch. Workers only read the result.
     void publishBackgroundFrameCaches();
@@ -241,8 +244,7 @@ private:
     void processBatch(float deltaTime, const std::vector<size_t>& indices,
         size_t startIdx, size_t endIdx);
 
-    // Type-specific simplified simulation
-    void simulateNPC(float deltaTime, size_t index);
+    void simulateCoarseNPC(float deltaTime, size_t index);
     void simulateItem(float deltaTime, size_t index);
 
     // Configuration
@@ -250,13 +252,15 @@ private:
     // - Half-diagonal (center to corner) ≈ 1100 pixels
     // - Active: 1.5x half-diagonal = entities visible + small buffer
     // - Background: 2x half-diagonal = pre-loading area for smooth transitions
-    // - Hibernated: beyond background radius (no processing)
+    // - Hibernated: beyond background radius (tracked ~1 Hz, anonymous 0 Hz)
     float m_activeRadius{1650.0f}; // ~1.5x window half-diagonal (visible + buffer)
     float m_backgroundRadius{2200.0f}; // ~2x window half-diagonal (pre-load zone)
 
     // Tier update interval - every 120 main loop frames (~2 seconds at 60Hz)
     // Power optimization: entities move ~300 units/sec, radius is 1650px = safe margin
     static constexpr uint32_t TIER_UPDATE_INTERVAL{120};
+    static constexpr float FAR_INTERVAL_SECONDS{1.0f};
+    static constexpr float GUARD_ARRIVAL_RADIUS{10.0f};
 
     // Timing (accumulator pattern like TimestepManager)
     // 10Hz is sufficient for off-screen entities - saves CPU while maintaining world consistency
@@ -273,7 +277,7 @@ private:
     std::atomic<bool> m_initialized{false};
     std::atomic<bool> m_isShutdown{false};
     std::atomic<bool> m_globallyPaused{false};
-    std::atomic<bool> m_hasNonActiveEntities{false}; // Track if work exists
+    std::atomic<bool> m_hasCoarseWork{false};
 
     // Async task tracking (follows AIManager pattern)
     std::vector<std::future<void>> m_batchFutures;
@@ -281,6 +285,13 @@ private:
 
     // Reusable buffers (avoid per-frame allocation)
     std::vector<size_t> m_backgroundIndices;
+    std::vector<size_t> m_farTrackedIndices;
+    std::vector<size_t> m_farVisitIndices;
+    size_t m_farCursor{0};
+    float m_farVisitCarry{0.0f};
+    uint64_t m_seenIdentityEpoch{0};
+    bool m_farListDirty{true};
+    bool m_aiCachesReady{false};
 
     // Published on the main thread at the start of each background batch.
     // Fallback matches AIManager::update when those managers are not up.

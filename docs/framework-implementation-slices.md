@@ -140,15 +140,15 @@ corrections to Slices 2–6) is complete. Slice 6S is complete. Slice 6.1
 Slices 9–11 (background-tier simulation, NPC inventory consumption, and
 monster and animal faction ids) are complete. That core-scale pass is done.
 Slice 8 (production minimap) is complete, including interactive visual
-confirmation. Slice 12 (weather particle intensity) is complete. Slices
-13–25 are scheduled, in that order. 13–16 land the individual, the rates,
-the emotions, the wildlife, and faction standing. 17–20 make that world
-react, hunt, meet, and persist. 21–25 close the loops those systems
-already open: factions can heal, scarcity moves people, the day has a
-schedule, the young follow, and a death stays dead. Further feature
-controllers stay unscheduled until named. Run **systems-integrator** once
-before Slice 13; that pass covers through Slice 25. The Branch/PR gate
-stays on request.
+confirmation. Slice 12 (weather particle intensity) is complete. Slice 13
+(actor identity and distance rates) is complete. The systems-integrator
+pass for Slices 13–25 is done. Slice 14 is next. Slices 14–25 stay
+scheduled, in that order. 14–16 land the emotions, the wildlife, and
+faction standing. 17–20 make that world react, hunt, meet, and persist.
+21–25 close the loops those systems already open: factions can heal,
+scarcity moves people, the day has a schedule, the young follow, and a
+death stays dead. Further feature controllers stay unscheduled until
+named. The Branch/PR gate stays on request.
 Do not pull a later slice forward. Do not rebuild the stance table, the need
 sidecar, the harvestable snapshot, or `HarvestCommit`.
 
@@ -950,32 +950,32 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: `ActorIdentity` layout, id assignment, name capacity, and the spawn calls that write it
-- [ ] Sidecar created for populated NPCs; wildlife stays anonymous unless the caller passes an identity
-- [ ] Far-band membership tests significance, not category
-- [ ] Design: far cadence, stagger, and the straight-line goal for each behavior the coarse step can be in
-- [ ] One coarse step at 10 Hz in the middle band and about 1 Hz, staggered, for far tracked individuals
-- [ ] Far anonymous creatures stay at 0 Hz
-- [ ] Coarse step uses `tickNeed`, existing emotional decay, and the selector; movement is straight-line
-- [ ] Finished forage commits on the main thread through `HarvestCommit`; no creature-versus-creature damage on this step
-- [ ] No `execute*`, collision, or path request on the coarse step
-- [ ] Unload / `prepareForStateTransition()` drops identities
-- [ ] Owning docs updated (`docs/managers/EntityDataManager.md`, `docs/managers/BackgroundSimulationManager.md`, `docs/world/WorldPopulation.md`)
-- [ ] Tests updated in the same change
+- [x] Design: `ActorIdentity` layout, id assignment, name capacity, and the spawn calls that write it
+- [x] Sidecar created for populated NPCs; wildlife stays anonymous unless the caller passes an identity
+- [x] Far-band membership tests significance, not category
+- [x] Design: far cadence, stagger, and the straight-line goal for each behavior the coarse step can be in
+- [x] One coarse step at 10 Hz in the middle band and about 1 Hz, staggered, for far tracked individuals
+- [x] Far anonymous creatures stay at 0 Hz
+- [x] Coarse step uses `tickNeed`, existing emotional decay, and the selector; movement is straight-line
+- [x] Finished forage commits on the main thread through `HarvestCommit`; no creature-versus-creature damage on this step
+- [x] No `execute*`, collision, or path request on the coarse step
+- [x] Unload / `prepareForStateTransition()` drops identities
+- [x] Owning docs updated (`docs/managers/EntityDataManager.md`, `docs/managers/BackgroundSimulationManager.md`, `docs/world/WorldPopulation.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] A far villager and a far wolf that was given an identity both advance over a second of far-band time
-- [ ] A far wolf with no identity does not advance
-- [ ] Removing the identity from an NPC puts that NPC on the 0 Hz far band
-- [ ] The identity id survives a behavior change and is not the slot index
-- [ ] A finished off-screen forage commits once on the main thread and does not request a path
-- [ ] Entering the near band resumes the current behavior without `init`
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `background_simulation_manager_tests`, `behavior_functionality_tests`, `entity_data_manager_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] A far villager and a far wolf that was given an identity both advance over a second of far-band time
+- [x] A far wolf with no identity does not advance
+- [x] Removing the identity from an NPC puts that NPC on the 0 Hz far band
+- [x] The identity id survives a behavior change and is not the slot index
+- [x] A finished off-screen forage commits once on the main thread and does not request a path
+- [x] Entering the near band resumes the current behavior without `init`
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `background_simulation_manager_tests`, `behavior_functionality_tests`, `entity_data_manager_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 7 and 9. Scheduled after Slice 12. First unit of the next core-scale pass. **systems-integrator** once before design.
+Status: Complete. EDM stores `ActorIdentity`; `spawnNpc` writes tracked identity; the coarse step runs at 10 Hz in the middle band and about 1 Hz for far tracked individuals. Gate: `ninja -C build`; `entity_data_manager_tests` (99 cases, 2081 assertions); `background_simulation_manager_tests` (46 cases, 374 assertions); `behavior_functionality_tests` (135 cases, 6234 assertions); `world_population_tests` (15 cases, 440 assertions).
 
 ## Slice 14: Emotion policy
 

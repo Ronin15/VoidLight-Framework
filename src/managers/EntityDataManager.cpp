@@ -303,6 +303,22 @@ bool EntityDataManager::init() {
         m_sidecarResetHooks.emplace_back(
             [this]() { m_memoryOverflow = SparseSidecar<MemoryOverflow>{}; });
 
+        m_sidecarGrowHooks.emplace_back(
+            [this](size_t n) { m_actorIdentity.resizeSparse(n); });
+        m_sidecarPerEntityHooks.emplace_back(
+            [this](uint32_t i) {
+                if (m_actorIdentity.has(i)) {
+                    m_actorIdentity.removeAllFor(i);
+                    ++m_actorIdentityEpoch;
+                }
+            });
+        m_sidecarResetHooks.emplace_back(
+            [this]() {
+                m_actorIdentity = SparseSidecar<ActorIdentity>{};
+                m_nextActorId = 1;
+                ++m_actorIdentityEpoch;
+            });
+
         m_initialized.store(true, std::memory_order_release);
         ENTITY_INFO("EntityDataManager initialized successfully");
         return true;
@@ -372,6 +388,7 @@ void EntityDataManager::clearAllEntityStorage() {
 
     // Transient state sidecars — must be reset alongside m_hotData.
     for (const auto& hook : m_sidecarResetHooks) hook();
+    m_nextActorId = 1;
 
     // Type-specific free-lists
     m_freeCharacterSlots.clear();
@@ -693,7 +710,8 @@ EntityHandle EntityDataManager::createNPCWithRaceClass(const Vector2D& position,
     const std::string& race,
     const std::string& charClass,
     Sex sex,
-    uint8_t factionOverride) {
+    uint8_t factionOverride,
+    const std::optional<ActorIdentitySpec>& identity) {
     // Look up race and class in registries
     auto raceIt = m_raceRegistry.find(race);
     if (raceIt == m_raceRegistry.end()) {
@@ -826,6 +844,10 @@ EntityHandle EntityDataManager::createNPCWithRaceClass(const Vector2D& position,
     AIManager::Instance().registerEntity(handle,
         classInfo.suggestedBehavior.empty() ? "Wander" : classInfo.suggestedBehavior);
 
+    if (identity.has_value()) {
+        storeActorIdentity(index, *identity);
+    }
+
     return handle;
 }
 
@@ -833,7 +855,8 @@ EntityHandle EntityDataManager::createMonster(const Vector2D& position,
     const std::string& monsterType,
     const std::string& variant,
     Sex sex,
-    uint8_t factionOverride) {
+    uint8_t factionOverride,
+    const std::optional<ActorIdentitySpec>& identity) {
     // Look up type and variant in registries
     auto typeIt = m_monsterTypeRegistry.find(monsterType);
     if (typeIt == m_monsterTypeRegistry.end()) {
@@ -931,6 +954,10 @@ EntityHandle EntityDataManager::createMonster(const Vector2D& position,
     AIManager::Instance().registerEntity(handle,
         variantInfo.suggestedBehavior.empty() ? "Chase" : variantInfo.suggestedBehavior);
 
+    if (identity.has_value()) {
+        storeActorIdentity(index, *identity);
+    }
+
     return handle;
 }
 
@@ -938,7 +965,8 @@ EntityHandle EntityDataManager::createAnimal(const Vector2D& position,
     const std::string& species,
     const std::string& role,
     Sex sex,
-    uint8_t factionOverride) {
+    uint8_t factionOverride,
+    const std::optional<ActorIdentitySpec>& identity) {
     // Look up species and role in registries
     auto speciesIt = m_speciesRegistry.find(species);
     if (speciesIt == m_speciesRegistry.end()) {
@@ -1035,6 +1063,10 @@ EntityHandle EntityDataManager::createAnimal(const Vector2D& position,
 
     AIManager::Instance().registerEntity(handle,
         roleInfo.suggestedBehavior.empty() ? "Wander" : roleInfo.suggestedBehavior);
+
+    if (identity.has_value()) {
+        storeActorIdentity(index, *identity);
+    }
 
     return handle;
 }
@@ -3577,6 +3609,82 @@ const SparseSidecar<NpcNeedData>& EntityDataManager::npcNeedSidecar() const noex
     return m_npcNeed;
 }
 
+// ============================================================================
+// ACTOR IDENTITY SIDECAR ACCESS
+// ============================================================================
+
+void EntityDataManager::storeActorIdentity(size_t edmIndex, const ActorIdentitySpec& spec) {
+    if (edmIndex >= m_hotData.size()) {
+        return;
+    }
+    if (spec.significance != ActorIdentity::SIGNIFICANCE_TRACKED) {
+        ENTITY_WARN(std::format(
+            "storeActorIdentity: rejected significance {} for edm {}",
+            spec.significance, edmIndex));
+        return;
+    }
+
+    uint32_t assignedId = spec.id;
+    if (assignedId == 0) {
+        assignedId = m_nextActorId++;
+    } else {
+        const auto identities = m_actorIdentity.dense();
+        const auto owners = m_actorIdentity.owners();
+        for (size_t i = 0; i < identities.size(); ++i) {
+            if (identities[i].id == assignedId &&
+                owners[i] != static_cast<uint32_t>(edmIndex)) {
+                ENTITY_WARN(std::format(
+                    "storeActorIdentity: rejected live duplicate id {} for edm {}",
+                    assignedId, edmIndex));
+                return;
+            }
+        }
+        m_nextActorId = std::max(m_nextActorId, assignedId + 1);
+    }
+
+    ActorIdentity& record = m_actorIdentity.apply(static_cast<uint32_t>(edmIndex));
+    record.id = assignedId;
+    record.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+    const uint8_t usedLength = std::min(spec.nameLength, static_cast<uint8_t>(ActorIdentity::NAME_CAPACITY));
+    record.nameLength = usedLength;
+    record._pad[0] = 0;
+    record._pad[1] = 0;
+    record.name = {};
+    for (uint8_t i = 0; i < usedLength; ++i) {
+        record.name[i] = spec.name[i];
+    }
+    ++m_actorIdentityEpoch;
+}
+
+void EntityDataManager::removeActorIdentity(size_t edmIndex) {
+    if (!m_actorIdentity.has(static_cast<uint32_t>(edmIndex))) {
+        return;
+    }
+    m_actorIdentity.remove(static_cast<uint32_t>(edmIndex));
+    ++m_actorIdentityEpoch;
+}
+
+bool EntityDataManager::hasActorIdentity(size_t edmIndex) const noexcept {
+    return m_actorIdentity.has(static_cast<uint32_t>(edmIndex));
+}
+
+const ActorIdentity* EntityDataManager::getActorIdentity(size_t edmIndex) const noexcept {
+    return m_actorIdentity.get(static_cast<uint32_t>(edmIndex));
+}
+
+SparseSidecar<ActorIdentity>& EntityDataManager::actorIdentitySidecar() noexcept {
+    return m_actorIdentity;
+}
+
+const SparseSidecar<ActorIdentity>& EntityDataManager::actorIdentitySidecar() const noexcept {
+    return m_actorIdentity;
+}
+
+bool EntityDataManager::isTrackedActor(size_t edmIndex) const noexcept {
+    const ActorIdentity* identity = m_actorIdentity.get(static_cast<uint32_t>(edmIndex));
+    return identity != nullptr && identity->significance == ActorIdentity::SIGNIFICANCE_TRACKED;
+}
+
 void EntityDataManager::markHarvestableDepleted(uint32_t typeLocalIndex) {
     HarvestableData& harvestable = getHarvestableData(typeLocalIndex);
     harvestable.isDepleted = true;
@@ -4452,6 +4560,14 @@ std::span<const size_t> EntityDataManager::getBackgroundIndices() const {
         self.rebuildTierIndicesFromHotData();
     }
     return std::span<const size_t>(m_backgroundIndices);
+}
+
+std::span<const size_t> EntityDataManager::getHibernatedIndices() const {
+    if (m_tierIndicesDirty) {
+        auto& self = const_cast<EntityDataManager&>(*this);
+        self.rebuildTierIndicesFromHotData();
+    }
+    return std::span<const size_t>(m_hibernatedIndices);
 }
 
 std::span<const size_t> EntityDataManager::getIndicesByKind(EntityKind kind) const {

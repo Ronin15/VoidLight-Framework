@@ -295,12 +295,35 @@ public:
     bool isGloballyPaused() const;
 
     /**
-   * @brief Per-frame environment scales filled on the main thread in update().
-   * @details Main thread only. Workers read the by-value copy on BehaviorContext.
+   * @brief Per-frame environment scales filled on the main thread in update()
+   *        and publishCoarseFrameCaches().
+   * @details Workers may read the snapshot after the main thread has published
+   *          it via publishCoarseFrameCaches().
    */
     [[nodiscard]] const EnvironmentSnapshot& getEnvironmentSnapshot() const {
         return m_environmentSnapshot;
     }
+
+    /**
+     * @brief Fill player, stance-hostility, environment, and harvestable caches
+     *        for a coarse BSM step. Main thread only.
+     */
+    void publishCoarseFrameCaches();
+
+    /**
+     * @brief True when faction is Hostile toward the player from the last
+     *        publishCoarseFrameCaches / update fill. Worker-safe after publish.
+     */
+    [[nodiscard]] bool isFactionHostileTowardPlayer(uint8_t faction) const;
+
+    [[nodiscard]] EntityHandle getCoarsePlayerHandle() const noexcept { return m_coarsePlayerHandle; }
+    [[nodiscard]] Vector2D getCoarsePlayerPosition() const noexcept { return m_coarsePlayerPosition; }
+    [[nodiscard]] Vector2D getCoarsePlayerVelocity() const noexcept { return m_coarsePlayerVelocity; }
+    [[nodiscard]] bool isCoarsePlayerValid() const noexcept { return m_coarsePlayerValid; }
+    [[nodiscard]] float getCoarseGameTime() const noexcept { return m_coarseGameTime; }
+    [[nodiscard]] HarvestableSnapshotView getHarvestableSnapshotView() const;
+    [[nodiscard]] const std::array<FactionStance, MAX_FACTIONS>& getFactionStanceRow(
+        uint8_t faction) const;
 
     /**
    * @brief Current-world settlement at a world-space pixel. Main thread only.
@@ -338,6 +361,9 @@ public:
     static constexpr int AI_MAX_PRIORITY = 9;
     static constexpr int DEFAULT_PRIORITY = 5;
     void resetBehaviors();
+
+    void commitQueuedBehaviorTransitions();
+    void commitQueuedHarvests();
 
     VOIDLIGHT_DEBUG_ONLY(
         // Threading configuration (benchmarking only - compiles out in release)
@@ -439,6 +465,11 @@ private:
 
     // Cached player edmIndex (updated once per frame during update(), SIZE_MAX = no player)
     size_t m_cachedPlayerEdmIdx{SIZE_MAX};
+    EntityHandle m_coarsePlayerHandle{};
+    Vector2D m_coarsePlayerPosition{};
+    Vector2D m_coarsePlayerVelocity{};
+    bool m_coarsePlayerValid{false};
+    float m_coarseGameTime{0.0f};
     // Per-frame "faction is Hostile toward the player" from standing, rebuilt in
     // update() before batches; workers read it by value via BehaviorContext.
     std::array<bool, MAX_FACTIONS> m_playerHostileByFaction{};
@@ -500,8 +531,6 @@ private:
     void commitQueuedRangedAttacks();
     void commitQueuedMeleeFallbackEquips();
     void commitQueuedBehaviorMessages();
-    void commitQueuedBehaviorTransitions();
-    void commitQueuedHarvests();
     void refreshHarvestableSnapshot();
     void bucketHarvestableSnapshot();
     [[nodiscard]] HarvestableSnapshotView harvestableSnapshotView() const;

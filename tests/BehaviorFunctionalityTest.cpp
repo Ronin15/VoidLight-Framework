@@ -1787,6 +1787,51 @@ BOOST_AUTO_TEST_CASE(ForageReengageRespectsDetectionScale) {
     BOOST_CHECK(edm.getMemoryData(foragerIdx).lastTarget == hostile->getHandle());
 }
 
+BOOST_AUTO_TEST_CASE(TestAdvanceCoarseForageEnqueuesHarvestWithoutPath) {
+    auto& edm = EntityDataManager::Instance();
+    clearGeneratedHarvestables();
+    const Vector2D start(600.0f, 600.0f);
+    const EntityHandle target = createNode(start);
+    createNode(start + Vector2D(-300.0f, 0.0f));
+
+    const EntityHandle villager = createCivilian(start, "Villager");
+    AIManager::Instance().assignBehavior(villager, "Forage");
+    const size_t idx = indexOf(villager);
+    const auto ref = edm.getBehaviorConfigRef(idx);
+    BOOST_REQUIRE(ref.type == BehaviorType::Forage);
+
+    auto& state = edm.getForageState(ref.index);
+    state.phase = VoidLight::ForagePhase::Harvesting;
+    state.harvestTimer = edm.getForageConfig(ref.index).harvestDuration;
+    state.targetHandle = target;
+    state.targetStaticIndex = static_cast<uint32_t>(indexOf(target));
+    state.targetPos = start;
+
+    AIManager::Instance().publishCoarseFrameCaches();
+    auto& hotData = edm.getHotDataByIndex(idx);
+    BehaviorContext ctx(hotData.transform, hotData, villager.getId(), idx, 0.1f,
+        AIManager::Instance().getCoarsePlayerHandle(),
+        AIManager::Instance().getCoarsePlayerPosition(),
+        AIManager::Instance().getCoarsePlayerVelocity(),
+        AIManager::Instance().isCoarsePlayerValid(),
+        edm.getBehaviorData(idx), &edm.getPathData(idx), edm.getMemoryData(idx),
+        edm.getCharacterDataByIndex(idx), 0.0f, 0.0f, 1920.0f, 1920.0f, true,
+        AIManager::Instance().getCoarseGameTime(),
+        AIManager::Instance().getFactionStanceRow(edm.getCharacterDataByIndex(idx).faction),
+        false, false, edm.knockbackSidecar(), edm.npcNeedSidecar(),
+        AIManager::Instance().getEnvironmentSnapshot(),
+        AIManager::Instance().getHarvestableSnapshotView());
+
+    Behaviors::advanceCoarseForage(ctx, edm.getForageConfig(ref.index), state);
+
+    BOOST_CHECK(state.phase == VoidLight::ForagePhase::AwaitingCommit);
+    BOOST_CHECK(!edm.getPathData(idx).hasPath);
+    BOOST_CHECK_EQUAL(edm.getPathData(idx).pathRequestPending.load(), 0);
+
+    AIManager::Instance().commitQueuedHarvests();
+    BOOST_CHECK(isDepleted(target));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // Test Suite 2: Idle Behavior Testing

@@ -9,8 +9,17 @@
 #include "ai/BehaviorExecutors.hpp"
 #include "core/ThreadSystem.hpp"
 #include "core/WorkerBudget.hpp"
+#include "managers/AIManager.hpp"
 #include "managers/BackgroundSimulationManager.hpp"
+#include "managers/CollisionManager.hpp"
 #include "managers/EntityDataManager.hpp"
+#include "managers/EventManager.hpp"
+#include "managers/GameTimeManager.hpp"
+#include "managers/PathfinderManager.hpp"
+#include "managers/ResourceTemplateManager.hpp"
+#include "managers/WorldResourceManager.hpp"
+#include "world/HarvestCommit.hpp"
+#include "world/NpcSpawn.hpp"
 #include "entities/Entity.hpp" // For AnimationConfig
 #include "entities/EntityHandle.hpp"
 #include "utils/Vector2D.hpp"
@@ -335,6 +344,28 @@ BOOST_AUTO_TEST_CASE(TestHasWorkWithBackgroundEntities) {
     edm->processDestructionQueue();
 }
 
+BOOST_AUTO_TEST_CASE(TestHasWorkWithFarTrackedEntities) {
+    bgsm->setActiveRadius(500.0f);
+    bgsm->setBackgroundRadius(1000.0f);
+
+    EntityHandle anonymous = edm->createNPCWithRaceClass(Vector2D(1500.0f, 0.0f), "Human", "Guard");
+    BOOST_REQUIRE(anonymous.isValid());
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_CHECK(!bgsm->hasWork());
+
+    EntityHandle tracked = VoidLight::spawnNpc(Vector2D(1600.0f, 0.0f), "Human", "Guard");
+    BOOST_REQUIRE(tracked.isValid());
+    BOOST_REQUIRE(edm->isTrackedActor(edm->getIndex(tracked)));
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_CHECK(bgsm->hasWork());
+
+    edm->destroyEntity(anonymous);
+    edm->destroyEntity(tracked);
+    edm->processDestructionQueue();
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // ============================================================================
@@ -587,6 +618,8 @@ BOOST_AUTO_TEST_CASE(TestBackgroundNPCVelocityDecay) {
 
     // Create NPC in background tier range (distance 750)
     EntityHandle handle = edm->createNPCWithRaceClass(Vector2D(750.0f, 0.0f), "Human", "Guard");
+    BOOST_REQUIRE(handle.isValid());
+    plantBehavior(*edm, handle, VoidLight::BehaviorConfigData::makeWander());
 
     // Set initial velocity
     auto& transform = edm->getTransform(handle);
@@ -627,6 +660,8 @@ BOOST_AUTO_TEST_CASE(TestBackgroundNPCPositionUpdate) {
 
     // Create NPC in background tier range (distance 750)
     EntityHandle handle = edm->createNPCWithRaceClass(Vector2D(750.0f, 0.0f), "Human", "Guard");
+    BOOST_REQUIRE(handle.isValid());
+    plantBehavior(*edm, handle, VoidLight::BehaviorConfigData::makeWander());
 
     auto& transform = edm->getTransform(handle);
     float initialX = transform.position.getX();
@@ -903,7 +938,7 @@ BOOST_AUTO_TEST_CASE(TestBackgroundNeedGrowsViaTickNeed) {
     edm->processDestructionQueue();
 }
 
-BOOST_AUTO_TEST_CASE(TestBackgroundForageStaysFrozenAcrossRetier) {
+BOOST_AUTO_TEST_CASE(TestBackgroundForageAdvancesOnCoarseStep) {
     bgsm->setActiveRadius(500.0f);
     bgsm->setBackgroundRadius(1000.0f);
     bgsm->setUpdateRate(10.0f);
@@ -920,48 +955,28 @@ BOOST_AUTO_TEST_CASE(TestBackgroundForageStaysFrozenAcrossRetier) {
     BOOST_REQUIRE(ref.type == BehaviorType::Forage);
     VoidLight::ForageStateData& forage = edm->getForageState(ref.index);
     forage.phase = VoidLight::ForagePhase::Harvesting;
-    forage.harvestTimer = 1.25f;
-    forage.searchCooldown = 2.5f;
-    forage.targetPos = Vector2D(40.0f, 80.0f);
-    forage.failedAttempts = 2;
+    forage.harvestTimer = 0.0f;
+    forage.searchCooldown = 0.0f;
+    forage.targetPos = start;
     forage.targetStaticIndex = 7;
-    forage.lastTargetDistance = 33.0f;
     forage.targetHandle = EntityHandle(42, EntityKind::Harvestable, 3);
-    forage.lastFailedTarget = EntityHandle(9, EntityKind::Harvestable, 1);
-    const VoidLight::ForageStateData frozen = forage;
 
     NpcNeedData* need = edm->npcNeedSidecar().get(static_cast<uint32_t>(index));
     BOOST_REQUIRE(need != nullptr);
     const float pressureBefore = need->pressure;
 
-    auto& transform = edm->getTransform(handle);
-    transform.velocity = Vector2D(40.0f, -15.0f);
-
     bgsm->invalidateTiers();
     bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
-    for (int step = 0; step < 10; ++step) {
-        bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
-    }
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
 
-    BOOST_CHECK(forage.phase == frozen.phase);
-    BOOST_CHECK(approxEqual(forage.harvestTimer, frozen.harvestTimer));
-    BOOST_CHECK(approxEqual(forage.searchCooldown, frozen.searchCooldown));
-    BOOST_CHECK(approxEqual(forage.targetPos.getX(), frozen.targetPos.getX()));
-    BOOST_CHECK(approxEqual(forage.targetPos.getY(), frozen.targetPos.getY()));
-    BOOST_CHECK_EQUAL(forage.failedAttempts, frozen.failedAttempts);
-    BOOST_CHECK_EQUAL(forage.targetStaticIndex, frozen.targetStaticIndex);
-    BOOST_CHECK(approxEqual(forage.lastTargetDistance, frozen.lastTargetDistance));
-    BOOST_CHECK(forage.targetHandle == frozen.targetHandle);
-    BOOST_CHECK(forage.lastFailedTarget == frozen.lastFailedTarget);
-    BOOST_CHECK(approxEqual(transform.position.getX(), start.getX()));
-    BOOST_CHECK(approxEqual(transform.position.getY(), start.getY()));
-    BOOST_CHECK(approxEqual(transform.velocity.getX(), 0.0f));
-    BOOST_CHECK(approxEqual(transform.velocity.getY(), 0.0f));
+    BOOST_CHECK(forage.phase == VoidLight::ForagePhase::Harvesting);
+    BOOST_CHECK(approxEqual(forage.harvestTimer, 0.1f));
     const float expectedPressure = std::min(
-        1.0f, pressureBefore + 10.0f * Behaviors::NEED_PRESSURE_PER_SECOND * 0.1f);
+        1.0f, pressureBefore + Behaviors::NEED_PRESSURE_PER_SECOND * 0.1f);
     BOOST_CHECK(approxEqual(need->pressure, expectedPressure, 1.0e-5f));
     BOOST_CHECK(edm->getBehaviorConfigRef(index).type == BehaviorType::Forage);
 
+    auto& transform = edm->getTransform(handle);
     transform.position = Vector2D(100.0f, 0.0f);
     bgsm->invalidateTiers();
     bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
@@ -969,14 +984,9 @@ BOOST_AUTO_TEST_CASE(TestBackgroundForageStaysFrozenAcrossRetier) {
     BOOST_CHECK_EQUAL(static_cast<int>(edm->getHotData(handle).tier),
         static_cast<int>(SimulationTier::Active));
     BOOST_CHECK(edm->getBehaviorConfigRef(index).type == BehaviorType::Forage);
-    BOOST_CHECK(edm->getBehaviorConfigRef(index).type != BehaviorType::Wander);
+    BOOST_CHECK(forage.phase == VoidLight::ForagePhase::Harvesting);
+    BOOST_CHECK(approxEqual(forage.harvestTimer, 0.1f));
     BOOST_CHECK_EQUAL(character.homeRole, static_cast<uint8_t>(BehaviorType::Wander));
-    BOOST_CHECK(forage.phase == frozen.phase);
-    BOOST_CHECK(approxEqual(forage.harvestTimer, frozen.harvestTimer));
-    BOOST_CHECK(approxEqual(forage.searchCooldown, frozen.searchCooldown));
-    BOOST_CHECK_EQUAL(forage.failedAttempts, frozen.failedAttempts);
-    BOOST_CHECK_EQUAL(forage.targetStaticIndex, frozen.targetStaticIndex);
-    BOOST_CHECK(approxEqual(need->pressure, expectedPressure, 1.0e-5f));
 
     edm->destroyEntity(handle);
     edm->processDestructionQueue();
@@ -1057,6 +1067,7 @@ BOOST_AUTO_TEST_CASE(TestBackgroundClampUsesPathfinderFallback) {
     // one decay step crosses 32000 - halfWidth. Pathfinder is not initialized.
     EntityHandle handle = edm->createNPCWithRaceClass(Vector2D(0.0f, 400.0f), "Human", "Guard");
     BOOST_REQUIRE(handle.isValid());
+    plantBehavior(*edm, handle, VoidLight::BehaviorConfigData::makeWander());
     const float halfWidth = edm->getHotData(handle).halfWidth;
     const float maxX = 32000.0f - halfWidth;
     auto& transform = edm->getTransform(handle);
@@ -1110,6 +1121,260 @@ BOOST_AUTO_TEST_CASE(TestPrepareForStateTransitionDropsPartialTick) {
     BOOST_CHECK_EQUAL(patrol.currentPatrolIndex, 0u);
 
     edm->destroyEntity(handle);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestFarTrackedVillagerAndWolfAdvanceOverOneSecond) {
+    bgsm->setActiveRadius(500.0f);
+    bgsm->setBackgroundRadius(1000.0f);
+    bgsm->setUpdateRate(10.0f);
+
+    EntityHandle villager = VoidLight::spawnNpc(Vector2D(1500.0f, 0.0f), "Human", "Villager");
+    BOOST_REQUIRE(villager.isValid());
+    const size_t villagerIndex = plantBehavior(*edm, villager, VoidLight::BehaviorConfigData::makePatrol());
+    stampPatrolRoute(*edm, villagerIndex,
+        {Vector2D(1600.0f, 0.0f), Vector2D(1600.0f, 100.0f), Vector2D(1500.0f, 100.0f), Vector2D(1500.0f, 0.0f)},
+        0, 0.0f);
+    edm->getBehaviorData(villagerIndex).moveSpeed = 100.0f;
+
+    ActorIdentitySpec wolfSpec{};
+    EntityHandle wolf = edm->createAnimal(Vector2D(1500.0f, 200.0f), "Wolf", "Adult",
+        Sex::Unknown, 0xFF, wolfSpec);
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(edm->isTrackedActor(edm->getIndex(wolf)));
+    const size_t wolfIndex = plantBehavior(*edm, wolf, VoidLight::BehaviorConfigData::makePatrol());
+    stampPatrolRoute(*edm, wolfIndex,
+        {Vector2D(1600.0f, 200.0f), Vector2D(1600.0f, 300.0f), Vector2D(1500.0f, 300.0f), Vector2D(1500.0f, 200.0f)},
+        0, 0.0f);
+    edm->getBehaviorData(wolfIndex).moveSpeed = 100.0f;
+
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(villager).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(wolf).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+    BOOST_CHECK(bgsm->hasWork());
+
+    const Vector2D villagerStart = edm->getTransform(villager).position;
+    const Vector2D wolfStart = edm->getTransform(wolf).position;
+    for (int step = 0; step < 10; ++step) {
+        bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
+    }
+
+    BOOST_CHECK((edm->getTransform(villager).position - villagerStart).length() > 1.0f);
+    BOOST_CHECK((edm->getTransform(wolf).position - wolfStart).length() > 1.0f);
+
+    edm->destroyEntity(villager);
+    edm->destroyEntity(wolf);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestFarAnonymousWolfDoesNotAdvance) {
+    bgsm->setActiveRadius(500.0f);
+    bgsm->setBackgroundRadius(1000.0f);
+
+    EntityHandle wolf = edm->createAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_CHECK(!edm->hasActorIdentity(edm->getIndex(wolf)));
+    const size_t index = plantBehavior(*edm, wolf, VoidLight::BehaviorConfigData::makePatrol());
+    stampPatrolRoute(*edm, index,
+        {Vector2D(1600.0f, 0.0f), Vector2D(1600.0f, 100.0f), Vector2D(1500.0f, 100.0f), Vector2D(1500.0f, 0.0f)},
+        0, 0.0f);
+    edm->getBehaviorData(index).moveSpeed = 100.0f;
+    const Vector2D start = edm->getTransform(wolf).position;
+
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(wolf).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    for (int step = 0; step < 10; ++step) {
+        bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
+    }
+
+    BOOST_CHECK(approxEqual(edm->getTransform(wolf).position.getX(), start.getX()));
+    BOOST_CHECK(approxEqual(edm->getTransform(wolf).position.getY(), start.getY()));
+    BOOST_CHECK_EQUAL(edm->getPatrolState(edm->getBehaviorConfigRef(index).index).currentPatrolIndex, 0u);
+
+    edm->destroyEntity(wolf);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestRemoveIdentityStopsFarBand) {
+    bgsm->setActiveRadius(500.0f);
+    bgsm->setBackgroundRadius(1000.0f);
+
+    EntityHandle npc = VoidLight::spawnNpc(Vector2D(1500.0f, 0.0f), "Human", "Villager");
+    BOOST_REQUIRE(npc.isValid());
+    const size_t index = edm->getIndex(npc);
+    BOOST_REQUIRE(edm->isTrackedActor(index));
+    plantBehavior(*edm, npc, VoidLight::BehaviorConfigData::makePatrol());
+    stampPatrolRoute(*edm, index,
+        {Vector2D(1700.0f, 0.0f), Vector2D(1700.0f, 100.0f), Vector2D(1500.0f, 100.0f), Vector2D(1500.0f, 0.0f)},
+        0, 0.0f);
+    edm->getBehaviorData(index).moveSpeed = 100.0f;
+
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    for (int step = 0; step < 10; ++step) {
+        bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
+    }
+    BOOST_CHECK((edm->getTransform(npc).position - Vector2D(1500.0f, 0.0f)).length() > 1.0f);
+
+    edm->removeActorIdentity(index);
+    const Vector2D afterRemove = edm->getTransform(npc).position;
+    const uint32_t patrolIndex = edm->getPatrolState(edm->getBehaviorConfigRef(index).index).currentPatrolIndex;
+    for (int step = 0; step < 10; ++step) {
+        bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
+    }
+    BOOST_CHECK(approxEqual(edm->getTransform(npc).position.getX(), afterRemove.getX()));
+    BOOST_CHECK(approxEqual(edm->getTransform(npc).position.getY(), afterRemove.getY()));
+    BOOST_CHECK_EQUAL(
+        edm->getPatrolState(edm->getBehaviorConfigRef(index).index).currentPatrolIndex, patrolIndex);
+
+    edm->destroyEntity(npc);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestMiddleBandAnonymousWildlifeStillSteps) {
+    bgsm->setActiveRadius(500.0f);
+    bgsm->setBackgroundRadius(1000.0f);
+    bgsm->setUpdateRate(10.0f);
+
+    EntityHandle wolf = edm->createAnimal(Vector2D(750.0f, 0.0f), "Wolf", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_CHECK(!edm->hasActorIdentity(edm->getIndex(wolf)));
+    const size_t index = plantBehavior(*edm, wolf, VoidLight::BehaviorConfigData::makePatrol());
+    stampPatrolRoute(*edm, index,
+        {Vector2D(850.0f, 0.0f), Vector2D(850.0f, 100.0f), Vector2D(750.0f, 100.0f), Vector2D(750.0f, 0.0f)},
+        0, 0.0f);
+    edm->getBehaviorData(index).moveSpeed = 100.0f;
+    const Vector2D start = edm->getTransform(wolf).position;
+
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(wolf).tier),
+        static_cast<int>(SimulationTier::Background));
+
+    for (int step = 0; step < 10; ++step) {
+        bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
+    }
+    BOOST_CHECK((edm->getTransform(wolf).position - start).length() > 1.0f);
+
+    edm->destroyEntity(wolf);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestNearBandResumeDoesNotReinit) {
+    bgsm->setActiveRadius(500.0f);
+    bgsm->setBackgroundRadius(1000.0f);
+    bgsm->setUpdateRate(10.0f);
+
+    const Vector2D start(750.0f, 0.0f);
+    EntityHandle handle = edm->createNPCWithRaceClass(start, "Human", "Guard");
+    BOOST_REQUIRE(handle.isValid());
+    const size_t index = plantBehavior(*edm, handle, VoidLight::BehaviorConfigData::makePatrol());
+    stampPatrolRoute(*edm, index,
+        {start, Vector2D(900.0f, 0.0f), Vector2D(900.0f, 200.0f), Vector2D(750.0f, 200.0f)},
+        0, 0.0f);
+    auto& patrol = edm->getPatrolState(edm->getBehaviorConfigRef(index).index);
+    patrol.patrolThrottleTimer = 3.5f;
+    patrol.assignedPosition = Vector2D(12.0f, 34.0f);
+
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    for (int step = 0; step < 7; ++step) {
+        bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
+    }
+    BOOST_CHECK(approxEqual(patrol.patrolMoveTimer, 0.7f));
+
+    auto& transform = edm->getTransform(handle);
+    transform.position = Vector2D(100.0f, 0.0f);
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+
+    BOOST_CHECK_EQUAL(static_cast<int>(edm->getHotData(handle).tier),
+        static_cast<int>(SimulationTier::Active));
+    BOOST_CHECK(approxEqual(patrol.patrolMoveTimer, 0.7f));
+    BOOST_CHECK(approxEqual(patrol.patrolThrottleTimer, 3.5f));
+    BOOST_CHECK(approxEqual(patrol.assignedPosition.getX(), 12.0f));
+    BOOST_CHECK(approxEqual(patrol.patrolTargets[1].getX(), 900.0f));
+    BOOST_CHECK_EQUAL(patrol.currentPatrolIndex, 0u);
+
+    edm->destroyEntity(handle);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestCoarseForageCommitsOnceWithoutPath) {
+    BOOST_REQUIRE(GameTimeManager::Instance().init());
+    BOOST_REQUIRE(EventManager::Instance().init());
+    BOOST_REQUIRE(ResourceTemplateManager::Instance().init());
+    BOOST_REQUIRE(CollisionManager::Instance().init());
+    BOOST_REQUIRE(PathfinderManager::Instance().init());
+    BOOST_REQUIRE(AIManager::Instance().init());
+    BOOST_REQUIRE(WorldResourceManager::Instance().init());
+    BOOST_REQUIRE(WorldResourceManager::Instance().createWorld("slice13"));
+    WorldResourceManager::Instance().setActiveWorld("slice13");
+
+    bgsm->setActiveRadius(500.0f);
+    bgsm->setBackgroundRadius(1000.0f);
+    bgsm->setUpdateRate(10.0f);
+
+    const auto ore = ResourceTemplateManager::Instance().getHandleById("iron_ore");
+    BOOST_REQUIRE(ore.isValid());
+    const Vector2D start(750.0f, 0.0f);
+    const EntityHandle node = edm->createHarvestable(start, ore, 1, 1, 30.0f);
+    const EntityHandle reserve = edm->createHarvestable(start + Vector2D(-300.0f, 0.0f), ore, 1, 1, 30.0f);
+    BOOST_REQUIRE(node.isValid());
+    BOOST_REQUIRE(reserve.isValid());
+
+    EntityHandle handle = edm->createNPCWithRaceClass(start, "Human", "Villager");
+    BOOST_REQUIRE(handle.isValid());
+    const size_t index = plantBehavior(*edm, handle, VoidLight::BehaviorConfigData::makeForage());
+    const BehaviorConfigRef ref = edm->getBehaviorConfigRef(index);
+    VoidLight::ForageStateData& forage = edm->getForageState(ref.index);
+    forage.phase = VoidLight::ForagePhase::Harvesting;
+    forage.harvestTimer = 1.5f;
+    forage.targetHandle = node;
+    forage.targetStaticIndex = static_cast<uint32_t>(edm->getIndex(node));
+    forage.targetPos = start;
+
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(handle).tier),
+        static_cast<int>(SimulationTier::Background));
+
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
+
+    const auto& nodeHot = edm->getStaticHotDataByIndex(edm->getIndex(node));
+    BOOST_CHECK(edm->getHarvestableData(nodeHot.typeLocalIndex).isDepleted);
+    BOOST_CHECK(!edm->getPathData(index).hasPath);
+    BOOST_CHECK_EQUAL(edm->getPathData(index).pathRequestPending.load(), 0);
+
+    const HarvestableData& harvested = edm->getHarvestableData(node);
+    const uint32_t inventoryIndex = edm->getCharacterDataByIndex(index).inventoryIndex;
+    const int yieldAfterFirst = edm->getInventoryQuantity(inventoryIndex, harvested.yieldResource);
+    BOOST_CHECK_GE(yieldAfterFirst, harvested.yieldMin);
+
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
+    AIManager::Instance().update(0.1f);
+
+    BOOST_CHECK(edm->getHarvestableData(node).isDepleted);
+    BOOST_CHECK_EQUAL(
+        edm->getInventoryQuantity(inventoryIndex, harvested.yieldResource), yieldAfterFirst);
+
+    WorldResourceManager::Instance().clean();
+    AIManager::Instance().clean();
+    PathfinderManager::Instance().clean();
+    CollisionManager::Instance().clean();
+    ResourceTemplateManager::Instance().clean();
+    EventManager::Instance().clean();
+    BOOST_REQUIRE(GameTimeManager::Instance().init());
+
+    edm->destroyEntity(handle);
+    edm->destroyEntity(node);
+    edm->destroyEntity(reserve);
     edm->processDestructionQueue();
 }
 

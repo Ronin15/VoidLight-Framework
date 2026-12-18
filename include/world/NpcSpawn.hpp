@@ -18,6 +18,8 @@ namespace VoidLight {
  * @brief Create an NPC and optionally override the factory suggestedBehavior.
  *
  * createNPCWithRaceClass always auto-registers classes.json suggestedBehavior.
+ * After a successful create, spawnNpc writes a tracked ActorIdentity (empty
+ * name, significance 1, assigned id) before any optional behavior override.
  * Empty behaviorOverride leaves that assignment (no second assign).
  * Non-empty behaviorOverride calls assignBehavior after create, which writes
  * both homeRole and the current behaviorType.

@@ -1790,3 +1790,129 @@ BOOST_AUTO_TEST_CASE(TestMerchantStartingEquipmentRemainsInventoryStock) {
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_FIXTURE_TEST_SUITE(ActorIdentityTests, EntityDataManagerTestFixture)
+
+BOOST_AUTO_TEST_CASE(TestActorIdSurvivesBehaviorChangeAndIsNotSlotIndex) {
+    BOOST_CHECK_EQUAL(sizeof(ActorIdentity), 40u);
+
+    EntityHandle handle = edm->createNPCWithRaceClass(Vector2D(100.0f, 100.0f), "Human", "Guard");
+    BOOST_REQUIRE(handle.isValid());
+    const size_t index = edm->getIndex(handle);
+    BOOST_REQUIRE_NE(index, SIZE_MAX);
+    BOOST_CHECK(!edm->hasActorIdentity(index));
+
+    ActorIdentitySpec spec{};
+    spec.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+    edm->storeActorIdentity(index, spec);
+    const ActorIdentity* identity = edm->getActorIdentity(index);
+    BOOST_REQUIRE(identity != nullptr);
+    BOOST_CHECK_NE(identity->id, 0u);
+    BOOST_CHECK_NE(identity->id, static_cast<uint32_t>(index));
+    BOOST_CHECK_NE(identity->id, static_cast<uint32_t>(handle.getId()));
+    const uint32_t actorId = identity->id;
+
+    AIManager::Instance().assignBehavior(handle, "Wander");
+    const ActorIdentity* after = edm->getActorIdentity(index);
+    BOOST_REQUIRE(after != nullptr);
+    BOOST_CHECK_EQUAL(after->id, actorId);
+}
+
+BOOST_AUTO_TEST_CASE(TestActorIdentityDroppedOnFreeAndPrepare) {
+    EntityHandle handle = edm->createNPCWithRaceClass(Vector2D(40.0f, 40.0f), "Human", "Guard");
+    BOOST_REQUIRE(handle.isValid());
+    const size_t index = edm->getIndex(handle);
+    ActorIdentitySpec spec{};
+    edm->storeActorIdentity(index, spec);
+    BOOST_REQUIRE(edm->hasActorIdentity(index));
+
+    edm->destroyEntity(handle);
+    edm->processDestructionQueue();
+    BOOST_CHECK(!edm->hasActorIdentity(index));
+
+    EntityHandle again = edm->createNPCWithRaceClass(Vector2D(50.0f, 50.0f), "Human", "Guard");
+    BOOST_REQUIRE(again.isValid());
+    const size_t againIndex = edm->getIndex(again);
+    edm->storeActorIdentity(againIndex, spec);
+    BOOST_REQUIRE(edm->hasActorIdentity(againIndex));
+
+    edm->prepareForStateTransition();
+    BOOST_CHECK(!edm->hasActorIdentity(againIndex));
+    BOOST_CHECK_EQUAL(edm->actorIdentitySidecar().activeCount(), 0u);
+}
+
+BOOST_AUTO_TEST_CASE(TestReusedSlotDoesNotInheritActorId) {
+    EntityHandle first = edm->createNPCWithRaceClass(Vector2D(10.0f, 10.0f), "Human", "Guard");
+    BOOST_REQUIRE(first.isValid());
+    const size_t firstIndex = edm->getIndex(first);
+    ActorIdentitySpec spec{};
+    edm->storeActorIdentity(firstIndex, spec);
+    const ActorIdentity* firstIdentity = edm->getActorIdentity(firstIndex);
+    BOOST_REQUIRE(firstIdentity != nullptr);
+    const uint32_t firstId = firstIdentity->id;
+
+    edm->destroyEntity(first);
+    edm->processDestructionQueue();
+
+    EntityHandle second = edm->createNPCWithRaceClass(Vector2D(20.0f, 20.0f), "Human", "Guard");
+    BOOST_REQUIRE(second.isValid());
+    const size_t secondIndex = edm->getIndex(second);
+    BOOST_CHECK_EQUAL(secondIndex, firstIndex);
+    BOOST_CHECK(!edm->hasActorIdentity(secondIndex));
+
+    edm->storeActorIdentity(secondIndex, spec);
+    const ActorIdentity* secondIdentity = edm->getActorIdentity(secondIndex);
+    BOOST_REQUIRE(secondIdentity != nullptr);
+    BOOST_CHECK_NE(secondIdentity->id, firstId);
+}
+
+BOOST_AUTO_TEST_CASE(TestActorIdentityRejectsInvalidSpecAndClampsName) {
+    EntityHandle rejected = edm->createNPCWithRaceClass(Vector2D(30.0f, 30.0f), "Human", "Guard");
+    BOOST_REQUIRE(rejected.isValid());
+    const size_t rejectedIndex = edm->getIndex(rejected);
+    ActorIdentitySpec badSignificance{};
+    badSignificance.significance = 0;
+    edm->storeActorIdentity(rejectedIndex, badSignificance);
+    BOOST_CHECK(!edm->hasActorIdentity(rejectedIndex));
+    BOOST_CHECK(!edm->isTrackedActor(rejectedIndex));
+
+    EntityHandle first = edm->createNPCWithRaceClass(Vector2D(60.0f, 60.0f), "Human", "Guard");
+    EntityHandle duplicate = edm->createNPCWithRaceClass(Vector2D(90.0f, 90.0f), "Human", "Guard");
+    BOOST_REQUIRE(first.isValid());
+    BOOST_REQUIRE(duplicate.isValid());
+    const size_t firstIndex = edm->getIndex(first);
+    const size_t duplicateIndex = edm->getIndex(duplicate);
+
+    ActorIdentitySpec owned{};
+    owned.id = 7;
+    owned.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+    edm->storeActorIdentity(firstIndex, owned);
+    BOOST_REQUIRE(edm->hasActorIdentity(firstIndex));
+    BOOST_CHECK_EQUAL(edm->getActorIdentity(firstIndex)->id, 7u);
+
+    ActorIdentitySpec duplicateSpec{};
+    duplicateSpec.id = 7;
+    duplicateSpec.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+    edm->storeActorIdentity(duplicateIndex, duplicateSpec);
+    BOOST_CHECK(!edm->hasActorIdentity(duplicateIndex));
+    BOOST_CHECK(!edm->isTrackedActor(duplicateIndex));
+    BOOST_CHECK_EQUAL(edm->getActorIdentity(firstIndex)->id, 7u);
+
+    EntityHandle named = edm->createNPCWithRaceClass(Vector2D(120.0f, 120.0f), "Human", "Guard");
+    BOOST_REQUIRE(named.isValid());
+    const size_t namedIndex = edm->getIndex(named);
+    ActorIdentitySpec longName{};
+    longName.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+    longName.nameLength = 40;
+    for (size_t i = 0; i < longName.name.size(); ++i) {
+        longName.name[i] = 'A';
+    }
+    edm->storeActorIdentity(namedIndex, longName);
+    const ActorIdentity* clamped = edm->getActorIdentity(namedIndex);
+    BOOST_REQUIRE(clamped != nullptr);
+    BOOST_CHECK_EQUAL(clamped->nameLength, static_cast<uint8_t>(ActorIdentity::NAME_CAPACITY));
+    BOOST_CHECK_EQUAL(clamped->name[0], 'A');
+    BOOST_CHECK_EQUAL(clamped->name[ActorIdentity::NAME_CAPACITY - 1], 'A');
+}
+
+BOOST_AUTO_TEST_SUITE_END()

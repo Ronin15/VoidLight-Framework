@@ -6,15 +6,15 @@
 
 ## Overview
 
-BackgroundSimulationManager processes entities that are outside the active camera area but still need basic simulation to maintain world consistency. It handles **Background tier** entities with simplified updates at a reduced rate (10Hz by default).
+BackgroundSimulationManager owns one coarse step at two rates. The middle band runs every creature in the Background ring at 10 Hz. The far band runs tracked individuals at about 1 Hz, staggered. Anonymous hibernated creatures stay at 0 Hz.
 
 ### Processing by Tier
 
 | Tier | Manager | Update Rate | Features |
 |------|---------|-------------|----------|
 | **Active** | AIManager, CollisionManager | 60 Hz | Full AI, collision, rendering |
-| **Background** | BackgroundSimulationManager | 10 Hz | Patrol dwell/travel, Forage frozen, velocity decay otherwise, need growth; no collision |
-| **Hibernated** | None | 0 Hz | Data stored only, no processing |
+| **Background** | BackgroundSimulationManager | 10 Hz | Coarse step: need, decay, selector, straight-line move; no execute*, collision, or path |
+| **Hibernated** | BackgroundSimulationManager | ~1 Hz if tracked, else 0 Hz | Same coarse step for significance 1; anonymous stay stored |
 
 ## Simulation Tier Details
 
@@ -33,36 +33,34 @@ Entities in the Active tier receive full simulation:
 Entities in the Background tier receive reduced simulation:
 - **Previous position**: Every alive Background NPC stores `previousPosition` before the branch.
 - **Patrol**: Only when `BehaviorConfigRef::type` is `Patrol`. Dwell uses `applyCautionScale(waypointCooldown, cautionScale)` (default 0.75 s). Travel is direct toward `patrolTargets[currentPatrolIndex % 4]` at `moveSpeed * moveSpeedScale`, where `moveSpeed` is `behaviorData.moveSpeed`, or `CharacterData::moveSpeed` when behavior move speed is 0. No pathfinding, no teleport, and travel does not apply the 0.98 velocity decay.
-- **Forage**: Frozen. `ForageStateData` is left unchanged, velocity is cleared, and position is not integrated. Returning to Active does not restore the home role; the next Active `executeForage` revalidates the target.
-- **Everyone else**: While speed squared is above 0.1, `position += velocity * dt` and then `velocity *= 0.98`. Otherwise velocity is cleared and position is not integrated. Then the clamp.
-- **Need**: Every alive Background NPC with an `NpcNeedData` entry calls `Behaviors::tickNeed`. That grows pressure and counts the retry cooldown down. It does not switch behavior. Hibernated NPCs are not ticked.
-- **Clamp**: Patrol travel and the velocity-decay path clamp to the pathfinder grid extents when `PathfinderManager` is initialized and the grid is positive, otherwise 32000×32000. A clamped axis zeroes that velocity component. The Forage freeze is not clamped.
-- **No Collision**: Skipped to reduce CPU cost. No `Behaviors::execute*`, harvest enqueue, or path requests.
+- **Decay**: Every coarse-stepped NPC with valid memory calls `edm.updateEmotionalDecay`.
+- **Selector**: When AIManager is initialized, caches are published, the entity is registered, and memory is valid, each coarse step runs `tickSelectorCooldown` and `selectBehaviorIfNeeded` (no 8-way stagger).
+- **Forage**: `Behaviors::advanceCoarseForage` searches, walks straight-line, harvests, and enqueues. No path request. Finished forage commits on the main thread at the end of `update` through `AIManager::commitQueuedHarvests()` and `HarvestCommit`.
+- **Other behaviors**: Straight-line toward the behavior goal (patrol point, guard post, idle origin, wander home, chase/attack/follow target, flee away). Wander without a need entry and None coast at 0.98.
+- **Need**: Every coarse-stepped NPC with an `NpcNeedData` entry calls `Behaviors::tickNeed`.
+- **Clamp**: Any integrated move, including forage travel, clamps to the pathfinder grid extents when `PathfinderManager` is initialized and the grid is positive, otherwise 32000×32000.
+- **No Collision**: Skipped. No `Behaviors::execute*`, damage, or path requests.
 - **No Rendering**: Off-screen
 - **Update Rate**: 10 Hz (configurable). One accumulator step advances an index at most once.
 - **State Preservation**: Behavior pools stay with EDM. A tier change does not re-init behavior.
 
-Scales and the world box are published on the main thread at the start of each background batch (`AIManager::getEnvironmentSnapshot()` when that manager is initialized, otherwise 1). Workers only read the published values. `prepareForStateTransition()` still waits, clears the index buffer, zeroes the accumulator, and resets the published values to 1, 1, 32000, 32000.
+The main thread publishes AI caches with `AIManager::publishCoarseFrameCaches()` when that manager is initialized, then publishes move-speed scale, caution scale, and the world box once per `update` before batches (`AIManager::getEnvironmentSnapshot()` when that manager is initialized, otherwise 1). Workers read the published scales and, after that publish, may read `getEnvironmentSnapshot()` and the harvestable snapshot view. `prepareForStateTransition()` still waits, clears the index buffers, zeroes the accumulator and far cursor/carry, and resets the published values to 1, 1, 32000, 32000.
 
 **When to use**: Entities outside the visible area but still in the "active world" zone. Maintains world consistency (NPCs continue a patrol route, need keeps growing) without full simulation cost.
 
 **What Background Entities Do**:
 ```cpp
-// Background tier update (simulateNPC), fixedDt = update interval (0.1 s at 10 Hz)
-void BackgroundSimulationManager::simulateNPC(float fixedDt, size_t index);
-// Forage: freeze. Patrol: dwell or direct travel. Else: velocity decay.
-// Then Behaviors::tickNeed when an NpcNeedData entry exists. No AI executors.
+// Coarse step used by the 10 Hz middle band and the ~1 Hz far tracked band
+void BackgroundSimulationManager::simulateCoarseNPC(float dt, size_t index);
+// Need, decay, selector, straight-line move / advanceCoarseForage. No execute*.
 ```
 
 ### Hibernated Tier
 
-Entities in the Hibernated tier receive no updates:
-- **No Processing**: Completely dormant
-- **Data Stored**: All EDM data preserved (position, state, inventory)
-- **No CPU Cost**: Zero frame-to-frame overhead
-- **Reactivation**: Instantly resume when transitioning to Background/Active
-
-**When to use**: Entities far from the player that don't need any simulation. Their state is preserved for when the player returns.
+Far membership reads `ActorIdentity` significance, not `CreatureCategory`.
+- **Tracked (`significance == 1`)**: Same coarse step as Background, about 1 Hz, staggered. Over 1.0 s of summed `deltaTime`, every far tracked individual is visited once with `dt = 1.0`.
+- **Anonymous**: 0 Hz. Data stored only.
+- **Reactivation**: Crossing into Active does not call `Behaviors::init`. The coarse step's position, need, and behavior resume.
 
 ### Tier Transitions
 
@@ -71,14 +69,14 @@ Entities automatically transition between tiers based on distance from the refer
 ```
 Distance from reference point:
 ├─ 0 to activeRadius                → Active (full AI, collision, render)
-├─ activeRadius to backgroundRadius → Background (10 Hz: patrol dwell/travel, Forage frozen, decay otherwise, tickNeed)
-└─ > backgroundRadius               → Hibernated (no updates)
+├─ activeRadius to backgroundRadius → Background (10 Hz coarse step)
+└─ > backgroundRadius               → Hibernated (tracked ~1 Hz, anonymous 0 Hz)
 ```
 
 **Transition Events**:
-- **Active → Background**: Leaves the active radius. Patrol dwells or travels, Forage stays frozen, other behaviors keep velocity decay, and `tickNeed` runs when an `NpcNeedData` entry exists.
-- **Background → Hibernated**: Far enough that processing stops.
-- **Hibernated → Background**: Enters the background ring. The Background tick starts: patrol dwell/travel, Forage stays frozen, decay otherwise, and `tickNeed` when an entry exists.
+- **Active → Background**: Leaves the active radius. The coarse step starts.
+- **Background → Hibernated**: Tracked individuals keep the coarse step at ~1 Hz. Anonymous creatures drop to 0 Hz.
+- **Hibernated → Background**: Enters the background ring. The 10 Hz coarse step starts.
 - **Background → Active**: Enters the active radius. The index list changes and behavior is not re-inited. Full AI and collision resume.
 
 ### Tier Configuration
@@ -118,16 +116,18 @@ const auto& hot = edm.getHotDataByIndex(edmIndex);
 if (hot.tier == SimulationTier::Active) {
     // Full processing
 } else if (hot.tier == SimulationTier::Background) {
-    // Simplified processing
+    // 10 Hz coarse step for every creature in the ring
+} else if (edm.isTrackedActor(edmIndex)) {
+    // ~1 Hz staggered coarse step for tracked individuals
 } else {
-    // Hibernated - skip entirely
+    // Anonymous Hibernated - 0 Hz, data stored
 }
 ```
 
 ### Key Features
 
-- **Power-Efficient**: Zero CPU when paused or no background entities
-- **Accumulator-Based Timing**: Fixed 10Hz updates regardless of frame rate
+- **Power-Efficient**: Zero CPU when paused, or when the middle band is empty and no far tracked individuals exist
+- **Accumulator-Based Timing**: Middle band at 10 Hz regardless of frame rate. Far tracked visits run every `update` with `deltaTime > 0`, independent of that accumulator
 - **Tier Management**: Updates simulation tiers every 120 frames (~2 seconds)
 - **WorkerBudget Integration**: Adaptive batch sizing for parallel processing
 - **Screen-Size Aware**: Configurable radii based on display dimensions
@@ -145,9 +145,10 @@ GameEngine::update()
             ├─► Phase 1: Tier updates (every 120 frames)
             │   └─► EntityDataManager::updateSimulationTiers()
             │
-            └─► Phase 2: Background entity processing (10 Hz)
-                ├─► Publish scales and world box (main thread)
-                └─► Patrol / Forage freeze / velocity decay + tickNeed
+            └─► Phase 2: Coarse step (10 Hz middle, ~1 Hz far tracked)
+                ├─► Publish AI caches, scales, and world box (main thread)
+                ├─► simulateCoarseNPC
+                └─► commitQueuedHarvests (HarvestCommit), then commitQueuedBehaviorTransitions
 ```
 
 ## Public API Reference
@@ -173,7 +174,9 @@ void prepareForStateTransition();
  *
  * Power-efficient single entry point:
  * - Phase 1: Tier updates every 120 frames (~2 sec at 60Hz)
- * - Phase 2: Background entity processing at 10Hz (only if entities exist)
+ * - Phase 2: Coarse step at 10 Hz for Background, ~1 Hz staggered for far
+ *   tracked individuals. Returns when the middle band is empty and no far
+ *   tracked individuals exist.
  */
 void update(const Vector2D& referencePoint, float deltaTime);
 ```
@@ -245,7 +248,7 @@ mp_aiManager->update(deltaTime);          // Active tier
 // ... projectiles, particles, pathfinder ...
 mp_collisionManager->update(deltaTime);   // Active tier
 
-// Background tier (power-efficient, 10Hz)
+// Coarse step: 10 Hz middle band, ~1 Hz far tracked
 mp_backgroundSimManager->update(mp_aiManager->getPlayerPosition(), deltaTime);
 ```
 
@@ -324,8 +327,8 @@ backgroundRadius = halfDiagonal * 2.0f;  // Pre-loading zone
 ```
 Distance from reference point:
 ├─ 0 to activeRadius       → Active tier (full processing)
-├─ activeRadius to backgroundRadius → Background tier (10 Hz patrol / Forage freeze / decay + tickNeed)
-└─ > backgroundRadius      → Hibernated tier (no processing)
+├─ activeRadius to backgroundRadius → Background tier (10 Hz coarse step)
+└─ > backgroundRadius      → Hibernated tier (tracked ~1 Hz, anonymous 0 Hz)
 ```
 
 ## Power Efficiency
@@ -333,15 +336,15 @@ Distance from reference point:
 BackgroundSimulationManager is designed for minimal CPU usage:
 
 1. **Zero CPU when paused**: Immediate return from `update()`
-2. **No work detection**: Skips processing if no background entities
-3. **Accumulator-based timing**: Only processes at target rate (10Hz)
+2. **No work detection**: Skips processing if the middle band is empty and no far tracked individuals exist
+3. **Accumulator-based timing**: Middle band processes at the target rate (10 Hz). Far tracked visits use the 1.0 s stagger.
 4. **Tier caching**: Only recalculates tiers every 120 frames
 
 ### Typical CPU Usage
 
 | Scenario | CPU Usage |
 |----------|-----------|
-| No background entities | ~0% |
+| No middle-band entities and no far tracked individuals | ~0% |
 | 100 background entities | < 0.1% |
 | 1000 background entities | < 0.5% |
 | 10K background entities | ~1-2% |

@@ -31,16 +31,16 @@ Responsibilities:
 
 ### Update Pipeline
 
-1. gather active EDM indices into `m_activeIndicesBuffer`
-2. cache per-frame player position, world bounds, game time, and `EnvironmentSnapshot`; then `refreshHarvestableSnapshot()` (see [Harvestable Snapshot and Survival Need](#harvestable-snapshot-and-survival-need))
-3. **pre-batch main-thread commit** of the command bus (faction, melee fallback, queued transitions, messages) — required so workers see this frame's assignments
+1. **pre-batch main-thread commit** of the command bus (faction, melee fallback, queued transitions, messages) — required so workers see this frame's assignments
+2. gather active EDM indices into `m_activeIndicesBuffer`
+3. cache world bounds, then `publishCoarseFrameCaches()` fills per-frame player position, game time, `EnvironmentSnapshot`, player-hostile-by-faction, and `refreshHarvestableSnapshot()` (see [Harvestable Snapshot and Survival Need](#harvestable-snapshot-and-survival-need))
 4. ask `WorkerBudgetManager` for a batch strategy against the full active workload
 5. run each contiguous batch through `processBatch(...)`
 6. in the per-entity fused loop, apply emotional **decay** (`edm.updateEmotionalDecay`), tick survival need (`Behaviors::tickNeed`) for entities with an `NpcNeedData` entry, tick `Behaviors::tickSelectorCooldown` every entity and call staggered `Behaviors::selectBehaviorIfNeeded` when `edmIndex % 8 == frameCounter % 8` (value passed into `processBatch` before the end-of-frame increment), then switch on `BehaviorConfigRef::type`, call the typed executor, process movement, and consume knockback sidecar state. There is no emotional contagion pre-pass. Selector details: [Behavior Execution Pipeline](BehaviorExecutionPipeline.md#autonomous-selector-slice-7).
 7. flush deferred `EventManager::DeferredEvent` batches
 8. **post-batch** main-thread commit of command-bus outputs (ranged spawns, equipment, `commitQueuedHarvests()`, transitions, messages). Harvests commit before transitions so a successful forager's `restoreHomeRole` enqueue lands in the same frame
 
-`BehaviorContext` pre-fetches shared state needed by the typed executors, including the EDM knockback sidecar and a by-value `envSnapshot`. Worker threads may read/update their entity's behavior state, but structural behavior changes and sidecar removal are committed on the main thread. Workers must not call `GameTimeManager`, `WeatherController`, or `AIManager::getEnvironmentSnapshot()`.
+`BehaviorContext` pre-fetches shared state needed by the typed executors, including the EDM knockback sidecar and a by-value `envSnapshot`. Worker threads may read/update their entity's behavior state, but structural behavior changes and sidecar removal are committed on the main thread. Workers must not call `GameTimeManager` or `WeatherController`. AIManager workers read the by-value `BehaviorContext` copy of the snapshot. After the main thread publishes caches with `publishCoarseFrameCaches()`, BSM workers may read `getEnvironmentSnapshot()`.
 
 ## Behavior Assignment
 
@@ -117,7 +117,7 @@ Real cell mutations dispatch `EventTypeId::StanceChanged` immediately (`StanceCh
 
 ## Territory Query
 
-Main-thread only, same contract as `getEnvironmentSnapshot()`. Consumes Slice 2 `WorldManager::findSettlementAtPixel` / `findSettlementAtTile` (first match wins). Wilderness is not a faction. Do not put territory on `BehaviorContext`. Do not cache settlements every frame. Workers must not call WorldManager.
+Main-thread only. Consumes Slice 2 `WorldManager::findSettlementAtPixel` / `findSettlementAtTile` (first match wins). Wilderness is not a faction. Do not put territory on `BehaviorContext`. Do not cache settlements every frame. Workers must not call WorldManager.
 
 ```cpp
 struct TerritoryQueryResult {
@@ -150,7 +150,7 @@ Workers never read standing. `update()` rebuilds `m_playerHostileByFaction` from
 
 ## Environment Snapshot
 
-`AIManager` owns `m_environmentSnapshot` (`detectionScale`, `moveSpeedScale`, `cautionScale`). `update()` fills it on the main thread from `hourToTimePeriod(GameTimeManager::getGameHour())` and the last `EventTypeId::Weather` type, then copies it by value into `processBatch` (same as `gameTime`). Public `getEnvironmentSnapshot()` is main-thread only; there is no setter.
+`AIManager` owns `m_environmentSnapshot` (`detectionScale`, `moveSpeedScale`, `cautionScale`). `publishCoarseFrameCaches()` fills it on the main thread from `hourToTimePeriod(GameTimeManager::getGameHour())` and the last `EventTypeId::Weather` type. `update()` and `BackgroundSimulationManager::update()` both call that publish before their batches. `update()` then copies the snapshot by value into `processBatch` (same as `gameTime`). After that publish, BSM workers may read `getEnvironmentSnapshot()`. There is no setter.
 
 A persistent `EventTypeId::Weather` handler (also registered in `init()`, not from `GamePlayState`) stores only the last weather type; weather params (intensity, visibility) are not read, because the weather rows already encode visibility. Default until the first event is Clear. `prepareForStateTransition()` and `clean()` reset cached weather and the snapshot to identity. The handler stays registered across transitions and is removed only in `clean()`.
 
@@ -161,8 +161,9 @@ Combine is `combineEnvironmentScales(TimePeriod, WeatherType)`: `timeScale * wea
 Forage workers never query `WorldResourceManager`. `AIManager` owns a
 main-thread snapshot of the active world's harvestables:
 
-- `refreshHarvestableSnapshot()` runs in `update()` after the environment
-  snapshot. It reads `WorldResourceManager::getHarvestableVersion()` **before**
+- `refreshHarvestableSnapshot()` runs from `publishCoarseFrameCaches()` after
+  the environment snapshot. `update()` and BSM both call that publish. It reads
+  `WorldResourceManager::getHarvestableVersion()` **before**
   copying; if the version equals the cached one it returns with no WRM traffic.
   Otherwise it copies the active world's harvestable indices into a reusable
   scratch buffer, sorts them, and gathers live, non-depleted EDM harvestables
@@ -175,6 +176,8 @@ main-thread snapshot of the active world's harvestables:
   version change.
 - The snapshot is passed to `processBatch` as a `HarvestableSnapshotView`
   (entries, cell offsets, origin, dims) and is read-only while batches run.
+  After `publishCoarseFrameCaches()`, BSM workers read the same view through
+  `getHarvestableSnapshotView()`.
   Forage scans touch only the cells within 512 px (at most 3×3), not the whole
   world. `getHarvestableSnapshot()` and `getHarvestableSnapshotRebuildCount()`
   are main-thread diagnostics.
@@ -211,8 +214,12 @@ main-thread snapshot of the active world's harvestables:
   is diagnostics/fallback only when `homeRole` is None). A failed
   `addToInventory` during rollback is logged inside `consumeForHarvest`; the
   buffer then holds one change per handle for the units that stayed removed,
-  and the return is true only when the yield then fits. Workers and
-  `BackgroundSimulationManager` do not consume.
+  and the return is true only when the yield then fits. Workers do not consume.
+  `BackgroundSimulationManager` publishes coarse caches with
+  `publishCoarseFrameCaches()`, lets workers enqueue harvests from
+  `advanceCoarseForage`, then calls `commitQueuedHarvests()` and
+  `commitQueuedBehaviorTransitions()` at the end of its update. Drain-once:
+  the next `AIManager::update` sees empty queues.
 - `prepareForStateTransition()` and `clean()` clear the snapshot, scratch,
   pending harvests, and `m_consumptionChanges`, and reset the cached version;
   `AICommandBus::clearAll()` clears queued harvests. Commit-time generation

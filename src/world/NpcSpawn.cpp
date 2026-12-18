@@ -15,9 +15,21 @@ EntityHandle spawnNpc(const Vector2D& position,
     Sex sex,
     uint8_t factionOverride,
     const std::string& behaviorOverride) {
-    EntityHandle handle = EntityDataManager::Instance().createNPCWithRaceClass(
+    auto& edm = EntityDataManager::Instance();
+    EntityHandle handle = edm.createNPCWithRaceClass(
         position, race, charClass, sex, factionOverride);
-    if (!handle.isValid() || behaviorOverride.empty()) {
+    if (!handle.isValid()) {
+        return handle;
+    }
+
+    const size_t index = edm.getIndex(handle);
+    if (index != SIZE_MAX) {
+        ActorIdentitySpec spec{};
+        spec.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+        edm.storeActorIdentity(index, spec);
+    }
+
+    if (behaviorOverride.empty()) {
         return handle;
     }
 

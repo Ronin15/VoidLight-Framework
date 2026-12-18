@@ -60,12 +60,12 @@ enum class EntityKind : uint8_t {
 ```cpp
 enum class SimulationTier : uint8_t {
     Active = 0,      // Full update: AI, collision, render
-    Background = 1,  // Simplified: position only, no collision
-    Hibernated = 2   // Minimal: data stored, no updates
+    Background = 1,  // Coarse step at 10 Hz (middle band)
+    Hibernated = 2   // Tracked: coarse step ~1 Hz; anonymous: 0 Hz (far)
 };
 ```
 
-The Background comment in `include/entities/EntityHandle.hpp` still says "position only, no collision". Background processing is the 10 Hz tick in [BackgroundSimulationManager](../managers/BackgroundSimulationManager.md): patrol dwell/travel, Forage frozen, velocity decay otherwise, and `Behaviors::tickNeed` when an entry exists.
+Background is the middle-band coarse step at 10 Hz. Hibernated tracked individuals take that coarse step at about 1 Hz; anonymous hibernated creatures stay at 0 Hz. Live processing is in [BackgroundSimulationManager](../managers/BackgroundSimulationManager.md). The coarse step runs need, emotional decay, the selector, and a straight-line move. It does not call `execute*`, collision, or a path request.
 
 ## Public API Reference
 
