@@ -24,6 +24,7 @@
 #include "ai/BehaviorExecutors.hpp" // HarvestableSnapshotEntry
 #include "ai/EnvironmentModifiers.hpp"
 #include "ai/FactionStance.hpp"
+#include "ai/internal/AISpatialGrid.hpp"
 #include "core/Logger.hpp"
 #include "entities/EntityHandle.hpp"
 #include "managers/EntityDataManager.hpp"
@@ -275,20 +276,31 @@ public:
     [[nodiscard]] bool factionRowHasHostile(uint8_t faction) const;
     /**
    * @brief Scan entities whose faction is Allied from fromFaction's row.
-   * Uses incrementally maintained faction indices. Safe for worker reads.
+   * Uses the published AISpatialGrid when it is live; otherwise walks the
+   * incrementally maintained faction indices. Membership and emit order stay
+   * the faction-index contract. Safe for worker reads.
    */
     void scanAlliedInRadius(uint8_t fromFaction, const Vector2D& center, float radius,
         std::vector<size_t>& outEdmIndices,
         bool excludePlayer = true) const;
     /**
    * @brief Scan entities whose faction is Hostile from fromFaction's row.
-   * Returns immediately (empty) when the row has no Hostile cell, so the cost
-   * is O(members of Hostile factions) only when hostility exists. Uses the
-   * incrementally maintained faction indices. Safe for worker reads.
+   * Returns immediately (empty) when the row has no Hostile cell. Uses the
+   * published AISpatialGrid when it is live; otherwise walks Hostile-faction
+   * membership. Emit order stays faction-index order. Safe for worker reads.
    */
     void scanHostileInRadius(uint8_t fromFaction, const Vector2D& center, float radius,
         std::vector<size_t>& outEdmIndices,
         bool excludePlayer = true) const;
+    /**
+     * @brief Visit allied entities in radius without a sorted hit list.
+     * Same membership as scanAlliedInRadius. Visitor receives the published
+     * grid entry, or an equivalent fill when the grid is empty. Safe for
+     * worker reads after publish.
+     */
+    template <typename Visitor>
+    void walkAlliedInRadius(uint8_t fromFaction, const Vector2D& center, float radius,
+        Visitor&& visitor, bool excludePlayer = true) const;
 
     // Global controls
     void setGlobalPause(bool paused);
@@ -323,6 +335,18 @@ public:
      * @brief Fear published for contagion pull. Worker-safe after publish.
      */
     [[nodiscard]] float getFearContagionSnapshot(size_t edmIndex) const;
+
+    /**
+     * @brief Stamp this visit's source indices. Main thread only, before the
+     *        producing batch. Workers and the post-join Hibernated write read it.
+     */
+    void publishCoarseVisitSources(std::span<const size_t> sources);
+
+    /**
+     * @brief True when edmIndex stepped in the visit published by
+     *        publishCoarseVisitSources. Worker-safe after publish.
+     */
+    [[nodiscard]] bool isCoarseVisitSource(size_t edmIndex) const;
 
     /**
      * @brief True when faction is Hostile toward the player from the last
@@ -480,13 +504,21 @@ private:
     // Reusable buffer for Active tier EDM indices (avoids per-frame allocation)
     std::vector<size_t> m_activeIndicesBuffer;
 
-    // Main-thread allied scan scratch for 0 Hz fear contagion. clear() keeps capacity.
-    std::vector<size_t> m_fearContagionScanBuffer;
+    // Per-source Hibernated receiver lists for the post-join contagion write.
+    // Gather workers write their own source slots; main thread applies in
+    // source order after join. clear() keeps capacity.
+    std::vector<std::vector<size_t>> m_hibernatedContagionReceivers;
+    std::vector<std::future<void>> m_hibernatedContagionFutures;
 
     // Pre-batch fear snapshot for worker pull. Index is EDM slot. Sized to the
     // hot-data span so a surviving high index stays in range after a free.
     // Main thread publishes; workers only read. resize keeps capacity after warmup.
     std::vector<float> m_fearContagionSnapshot;
+
+    // Generation stamp of sources that stepped this visit. Main thread publishes
+    // before the batch; Hibernated writes skip stamped slots. Cleared with the grid.
+    std::vector<uint32_t> m_coarseVisitSourceStamp;
+    uint32_t m_coarseVisitSourceGeneration{0};
 
     // Cached player edmIndex (updated once per frame during update(), SIZE_MAX = no player)
     size_t m_cachedPlayerEdmIdx{SIZE_MAX};
@@ -516,6 +548,11 @@ private:
     // read-only during batch processing — thread-safe by construction.
     std::vector<size_t> m_guardEdmIndices; // EDM indices of Guard-assigned entities
     std::array<std::vector<size_t>, MAX_FACTIONS> m_factionEdmIndices; // Per-faction EDM indices
+    // Main-thread rebuild from live AI-registered indices; workers query after publish.
+    AISpatialGrid m_npcSpatialGrid;
+    std::vector<size_t> m_spatialIndexBuffer;
+    // Faction-index walk rank for each EDM slot. UINT32_MAX = not in a faction list.
+    std::vector<uint32_t> m_spatialScanRank;
     std::vector<VoidLight::AICommandBus::BehaviorMessageCommand> m_pendingBehaviorMessages;
     std::vector<VoidLight::AICommandBus::BehaviorTransitionCommand> m_pendingBehaviorTransitions;
     std::vector<VoidLight::AICommandBus::BehaviorTransitionCommand> m_selectedTransitions;
@@ -561,6 +598,14 @@ private:
     [[nodiscard]] HarvestableSnapshotView harvestableSnapshotView() const;
     void clearHarvestableSnapshot();
     void syncNeedForRole(size_t edmIndex, BehaviorType behaviorType, bool defaultConfig);
+    void rebuildNpcSpatialGrid();
+    void emitFactionScanHits(uint8_t fromFaction, FactionStance requiredStance,
+        const Vector2D& center, float radius, std::vector<size_t>& outEdmIndices,
+        bool excludePlayer) const;
+    void clearCoarseVisitSources();
+    [[nodiscard]] bool alliedWalkAccepts(uint8_t fromFaction, size_t edmIdx,
+        uint8_t faction, bool excludePlayer) const;
+    [[nodiscard]] AISpatialGrid::Entry fillAlliedWalkEntry(size_t edmIdx) const;
 
     // Process batch of Active tier entities using EDM indices directly.
     // Runs emotional decay and behavior dispatch in a single fused pass.
@@ -583,5 +628,56 @@ private:
     // Shutdown state
     bool m_isShutdown{false};
 };
+
+template <typename Visitor>
+void AIManager::walkAlliedInRadius(uint8_t fromFaction, const Vector2D& center,
+    float radius, Visitor&& visitor, bool excludePlayer) const {
+    if (fromFaction >= MAX_FACTIONS) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    if (m_npcSpatialGrid.empty()) {
+        const float radiusSq = radius * radius;
+        for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+            if (m_factionStances[fromFaction][faction] != FactionStance::Allied) {
+                continue;
+            }
+            for (size_t edmIdx : m_factionEdmIndices[faction]) {
+                if (edmIdx >= m_edmToStorageIndex.size()) {
+                    continue;
+                }
+                const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+                if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                    continue;
+                }
+                const auto& hotData = edm.getHotDataByIndex(edmIdx);
+                if (!hotData.isAlive()) {
+                    continue;
+                }
+                const float distSq =
+                    Vector2D::distanceSquared(center, hotData.transform.position);
+                if (distSq > radiusSq) {
+                    continue;
+                }
+                if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX &&
+                    edmIdx == m_cachedPlayerEdmIdx) {
+                    continue;
+                }
+                visitor(fillAlliedWalkEntry(edmIdx));
+            }
+        }
+        return;
+    }
+
+    m_npcSpatialGrid.queryRadius(center, radius,
+        [&](const AISpatialGrid::Entry& entry) {
+            if (!alliedWalkAccepts(fromFaction, entry.edmIndex, entry.faction,
+                    excludePlayer)) {
+                return;
+            }
+            visitor(entry);
+        });
+}
 
 #endif // AI_MANAGER_HPP

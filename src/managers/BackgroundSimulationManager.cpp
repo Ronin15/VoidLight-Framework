@@ -113,13 +113,14 @@ bool BackgroundSimulationManager::init() {
     m_tiersDirty.store(true, std::memory_order_release);
     m_referencePointSet = false;
     m_framesSinceTierUpdate = 0;
-    m_accumulator = 0.0;
     m_moveSpeedScale = 1.0f;
     m_cautionScale = 1.0f;
     m_worldWidth = 32000.0f;
     m_worldHeight = 32000.0f;
     m_hasCoarseWork.store(false, std::memory_order_release);
     m_globallyPaused.store(false, std::memory_order_release);
+    m_middleCursor = 0;
+    m_middleVisitCarry = 0.0f;
     m_farCursor = 0;
     m_farVisitCarry = 0.0f;
     m_seenIdentityEpoch = 0;
@@ -128,6 +129,7 @@ bool BackgroundSimulationManager::init() {
 
     // Reserve buffers
     m_backgroundIndices.reserve(10000); // Expect up to 10K background entities
+    m_middleVisitIndices.reserve(10000);
     m_farTrackedIndices.reserve(10000);
     m_farVisitIndices.reserve(10000);
     m_batchFutures.reserve(16); // Reasonable batch count
@@ -153,6 +155,10 @@ void BackgroundSimulationManager::clean() {
     // Clear buffers
     m_backgroundIndices.clear();
     m_backgroundIndices.shrink_to_fit();
+    m_middleVisitIndices.clear();
+    m_middleVisitIndices.shrink_to_fit();
+    m_middleCursor = 0;
+    m_middleVisitCarry = 0.0f;
     m_farTrackedIndices.clear();
     m_farTrackedIndices.shrink_to_fit();
     m_farVisitIndices.clear();
@@ -175,6 +181,9 @@ void BackgroundSimulationManager::prepareForStateTransition() {
     BGSIM_INFO("Preparing for state transition...");
     waitForAsyncCompletion();
     m_backgroundIndices.clear();
+    m_middleVisitIndices.clear();
+    m_middleCursor = 0;
+    m_middleVisitCarry = 0.0f;
     m_farTrackedIndices.clear();
     m_farVisitIndices.clear();
     m_farCursor = 0;
@@ -184,7 +193,6 @@ void BackgroundSimulationManager::prepareForStateTransition() {
     m_tiersDirty.store(true, std::memory_order_release);
     m_framesSinceTierUpdate = 0;
     m_referencePointSet = false; // Force reference point update on next state
-    m_accumulator = 0.0; // Reset timing for clean start
     m_moveSpeedScale = 1.0f;
     m_cautionScale = 1.0f;
     m_worldWidth = 32000.0f;
@@ -239,26 +247,8 @@ void BackgroundSimulationManager::update(const Vector2D& referencePoint, float d
     }
     publishBackgroundFrameCaches();
 
-    m_accumulator += deltaTime;
-    while (m_accumulator >= m_updateInterval) {
-        m_accumulator -= m_updateInterval;
-        if (!backgroundSpan.empty()) {
-            m_backgroundIndices.clear();
-            m_backgroundIndices.insert(m_backgroundIndices.end(),
-                backgroundSpan.begin(), backgroundSpan.end());
-            if (m_aiCachesReady) {
-                AIManager::Instance().publishFearContagionSnapshot(
-                    m_backgroundIndices, m_updateInterval);
-            }
-            processIndexList(m_updateInterval, m_backgroundIndices);
-            if (m_aiCachesReady) {
-                Behaviors::pushFearContagionToHibernated(
-                    m_backgroundIndices, m_updateInterval, 0, false);
-            }
-        }
-    }
-
     if (deltaTime > 0.0f) {
+        processMiddleBand(deltaTime);
         processFarTracked(deltaTime);
     }
 
@@ -354,6 +344,47 @@ void BackgroundSimulationManager::processIndexList(float deltaTime,
         entityCount, useThreading, actualBatchCount, batchMs);
 }
 
+void BackgroundSimulationManager::processMiddleBand(float deltaTime) {
+    auto& edm = EntityDataManager::Instance();
+    const auto backgroundSpan = edm.getBackgroundIndices();
+    m_backgroundIndices.clear();
+    m_backgroundIndices.insert(m_backgroundIndices.end(),
+        backgroundSpan.begin(), backgroundSpan.end());
+
+    const size_t middleCount = m_backgroundIndices.size();
+    if (middleCount == 0) {
+        m_middleCursor = 0;
+        m_middleVisitCarry = 0.0f;
+        return;
+    }
+    if (m_middleCursor >= middleCount) {
+        m_middleCursor = 0;
+    }
+
+    m_middleVisitCarry += deltaTime * static_cast<float>(middleCount) / m_updateInterval;
+    const size_t visit = static_cast<size_t>(std::floor(m_middleVisitCarry));
+    m_middleVisitCarry -= static_cast<float>(visit);
+    if (visit == 0) {
+        return;
+    }
+
+    m_middleVisitIndices.clear();
+    for (size_t i = 0; i < visit; ++i) {
+        m_middleVisitIndices.push_back(m_backgroundIndices[m_middleCursor]);
+        m_middleCursor = (m_middleCursor + 1) % middleCount;
+    }
+    if (m_aiCachesReady) {
+        AIManager::Instance().publishFearContagionSnapshot(
+            m_middleVisitIndices, m_updateInterval);
+        AIManager::Instance().publishCoarseVisitSources(m_middleVisitIndices);
+    }
+    processIndexList(m_updateInterval, m_middleVisitIndices);
+    if (m_aiCachesReady) {
+        Behaviors::pushFearContagionToHibernated(
+            m_middleVisitIndices, m_updateInterval, 0, false);
+    }
+}
+
 void BackgroundSimulationManager::processFarTracked(float deltaTime) {
     const size_t farCount = m_farTrackedIndices.size();
     if (farCount == 0) {
@@ -375,6 +406,7 @@ void BackgroundSimulationManager::processFarTracked(float deltaTime) {
     if (m_aiCachesReady) {
         AIManager::Instance().publishFearContagionSnapshot(
             m_farVisitIndices, FAR_INTERVAL_SECONDS);
+        AIManager::Instance().publishCoarseVisitSources(m_farVisitIndices);
     }
     processIndexList(FAR_INTERVAL_SECONDS, m_farVisitIndices);
     if (m_aiCachesReady) {

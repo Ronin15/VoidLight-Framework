@@ -15,8 +15,9 @@
  *
  * Processing differences by tier:
  * - Active: Full AI, collision, rendering (handled by AIManager, CollisionManager)
- * - Background: One coarse step at 10 Hz for every creature in the ring.
- *   Need, emotional decay, and the selector run when their owners are up;
+ * - Background: 10 Hz coarse step, staggered across frames like far tracked.
+ *   Each visit uses 0.1 s. A dt=0.1 call still completes one wave. Need,
+ *   emotional decay, and the selector run when their owners are up;
  *   movement is straight-line. No execute*, collision, or path request.
  * - Hibernated: Tracked individuals take the same coarse step at about 1 Hz,
  *   staggered. Anonymous hibernated creatures stay at 0 Hz.
@@ -99,13 +100,14 @@ public:
      *
      * Power-efficient single entry point called at end of GameEngine::update():
      * - Phase 1: Tier updates every 120 frames (~2 sec at 60Hz)
-     * - Phase 2: Coarse step at 10 Hz for Background, ~1 Hz staggered for
-     *   far tracked individuals
+     * - Phase 2: Coarse step at 10 Hz for Background, staggered across frames,
+     *   and ~1 Hz staggered for far tracked individuals. Each middle visit
+     *   uses 0.1 s. A dt=0.1 call still completes one middle wave.
      *
      * When paused: immediate return, zero CPU cycles.
      *
      * @param referencePoint Player/camera position for tier distance calculation
-     * @param deltaTime Frame delta time (for accumulator)
+     * @param deltaTime Frame delta time (for middle and far visit carry)
      */
     void update(const Vector2D& referencePoint, float deltaTime);
 
@@ -231,6 +233,7 @@ private:
 
     void rebuildFarTrackedIndices();
     void processIndexList(float deltaTime, std::vector<size_t>& indices);
+    void processMiddleBand(float deltaTime);
     void processFarTracked(float deltaTime);
     void commitCoarseCommandBus();
 
@@ -262,12 +265,10 @@ private:
     static constexpr float FAR_INTERVAL_SECONDS{1.0f};
     static constexpr float GUARD_ARRIVAL_RADIUS{10.0f};
 
-    // Timing (accumulator pattern like TimestepManager)
-    // 10Hz is sufficient for off-screen entities - saves CPU while maintaining world consistency
+    // Middle band is 10 Hz, staggered across frames. Each visit uses m_updateInterval.
     // When entities become Active, they immediately get 60Hz updates
     float m_updateRate{10.0f}; // Target update rate in Hz
     float m_updateInterval{1.0f / 10.0f}; // Time between updates (100ms at 10Hz)
-    double m_accumulator{0.0}; // Time accumulator for fixed timestep
 
     // State
     Vector2D m_referencePoint{0.0f, 0.0f};
@@ -285,6 +286,9 @@ private:
 
     // Reusable buffers (avoid per-frame allocation)
     std::vector<size_t> m_backgroundIndices;
+    std::vector<size_t> m_middleVisitIndices;
+    size_t m_middleCursor{0};
+    float m_middleVisitCarry{0.0f};
     std::vector<size_t> m_farTrackedIndices;
     std::vector<size_t> m_farVisitIndices;
     size_t m_farCursor{0};

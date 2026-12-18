@@ -1124,6 +1124,50 @@ BOOST_AUTO_TEST_CASE(TestPrepareForStateTransitionDropsPartialTick) {
     edm->processDestructionQueue();
 }
 
+BOOST_AUTO_TEST_CASE(TestMiddleBandSixProductionFramesTakeOneStep) {
+    bgsm->setActiveRadius(500.0f);
+    bgsm->setBackgroundRadius(1000.0f);
+    bgsm->setUpdateRate(10.0f);
+
+    constexpr int NPC_COUNT = 6;
+    std::vector<EntityHandle> handles;
+    std::vector<size_t> indices;
+    handles.reserve(NPC_COUNT);
+    indices.reserve(NPC_COUNT);
+    for (int i = 0; i < NPC_COUNT; ++i) {
+        const Vector2D waypoint(750.0f, static_cast<float>(i) * 20.0f);
+        EntityHandle handle = edm->createNPCWithRaceClass(waypoint, "Human", "Guard");
+        BOOST_REQUIRE(handle.isValid());
+        const size_t index = plantBehavior(*edm, handle, VoidLight::BehaviorConfigData::makePatrol());
+        stampPatrolRoute(*edm, index,
+            {waypoint, Vector2D(900.0f, waypoint.getY()), Vector2D(900.0f, waypoint.getY() + 50.0f),
+                Vector2D(750.0f, waypoint.getY() + 50.0f)},
+            0, 0.0f);
+        handles.push_back(handle);
+        indices.push_back(index);
+    }
+
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_REQUIRE_EQUAL(edm->getBackgroundIndices().size(), static_cast<size_t>(NPC_COUNT));
+
+    constexpr float FRAME_DT = 1.0f / 60.0f;
+    for (int frame = 0; frame < 6; ++frame) {
+        bgsm->update(Vector2D(0.0f, 0.0f), FRAME_DT);
+    }
+
+    for (size_t index : indices) {
+        const auto& patrol = edm->getPatrolState(edm->getBehaviorConfigRef(index).index);
+        BOOST_CHECK(approxEqual(patrol.patrolMoveTimer, 0.1f));
+        BOOST_CHECK_EQUAL(patrol.currentPatrolIndex, 0u);
+    }
+
+    for (const EntityHandle& handle : handles) {
+        edm->destroyEntity(handle);
+    }
+    edm->processDestructionQueue();
+}
+
 BOOST_AUTO_TEST_CASE(TestFarTrackedVillagerAndWolfAdvanceOverOneSecond) {
     bgsm->setActiveRadius(500.0f);
     bgsm->setBackgroundRadius(1000.0f);
@@ -1548,6 +1592,49 @@ BOOST_AUTO_TEST_CASE(TestFarTrackedNeighborPullsFearOnceAndStaysHibernated) {
     edm->destroyEntity(source);
     edm->destroyEntity(receiver);
     edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHibernatedGatherDoesNotRetrainBackgroundSimBudget) {
+    BOOST_REQUIRE(CollisionManager::Instance().init());
+    BOOST_REQUIRE(PathfinderManager::Instance().init());
+    BOOST_REQUIRE(AIManager::Instance().init());
+
+    constexpr size_t learnedWorkload = 1000;
+    primeBackgroundThreadingDecision(learnedWorkload);
+
+    auto& budgetMgr = VoidLight::WorkerBudgetManager::Instance();
+    const size_t thresholdBefore =
+        budgetMgr.getLearnedThreshold(VoidLight::SystemType::BackgroundSim);
+    const bool activeBefore =
+        budgetMgr.isThresholdActive(VoidLight::SystemType::BackgroundSim);
+    const float multiplierBefore =
+        budgetMgr.getBatchMultiplier(VoidLight::SystemType::BackgroundSim);
+    const double throughputBefore =
+        budgetMgr.getExpectedThroughput(VoidLight::SystemType::BackgroundSim, true);
+    BOOST_REQUIRE_EQUAL(thresholdBefore, learnedWorkload);
+    BOOST_REQUIRE(activeBefore);
+
+    // Above WorkerBudget's small-workload floor and below the learned
+    // hysteresis band, so a BackgroundSim shouldUseThreading call would reset.
+    std::vector<size_t> sources(200, 0);
+    Behaviors::pushFearContagionToHibernated(sources, 0.1f, 0, false);
+
+    BOOST_CHECK_EQUAL(
+        budgetMgr.getLearnedThreshold(VoidLight::SystemType::BackgroundSim),
+        thresholdBefore);
+    BOOST_CHECK_EQUAL(
+        budgetMgr.isThresholdActive(VoidLight::SystemType::BackgroundSim),
+        activeBefore);
+    BOOST_CHECK_CLOSE(
+        budgetMgr.getBatchMultiplier(VoidLight::SystemType::BackgroundSim),
+        multiplierBefore, 0.01f);
+    BOOST_CHECK_EQUAL(
+        budgetMgr.getExpectedThroughput(VoidLight::SystemType::BackgroundSim, true),
+        throughputBefore);
+
+    AIManager::Instance().clean();
+    PathfinderManager::Instance().clean();
+    CollisionManager::Instance().clean();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

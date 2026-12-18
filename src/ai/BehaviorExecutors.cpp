@@ -5,6 +5,8 @@
 
 #include "ai/BehaviorExecutors.hpp"
 #include "ai/AICommandBus.hpp"
+#include "core/ThreadSystem.hpp"
+#include "core/WorkerBudget.hpp"
 #include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/WorldManager.hpp"
@@ -604,22 +606,6 @@ void applyFearGap(EntityDataManager& edm, size_t receiverIdx, float neighborMax,
     edm.modifyEmotions(receiverIdx, 0.0f, gain, 0.0f, 0.0f);
 }
 
-[[nodiscard]] float maxAlliedNeighborFear(const EntityDataManager& edm, const AIManager& ai,
-    size_t selfIdx, const std::vector<size_t>& allied) {
-    float neighborMax = edm.getMemoryData(selfIdx).emotions.fear;
-    for (size_t neighborIdx : allied) {
-        if (neighborIdx == selfIdx || !edm.hasMemoryData(neighborIdx)) {
-            continue;
-        }
-        neighborMax = std::max(neighborMax, ai.getFearContagionSnapshot(neighborIdx));
-    }
-    return neighborMax;
-}
-
-[[nodiscard]] bool sourceSteppedThisBatch(std::span<const size_t> sources, size_t receiverIdx) {
-    return std::find(sources.begin(), sources.end(), receiverIdx) != sources.end();
-}
-
 } // namespace
 
 float scaleEmotionDelta(const PersonalityTraits& personality, float classResilience,
@@ -635,32 +621,121 @@ void applyFearContagion(size_t edmIndex, float effectiveDt) {
         return;
     }
 
-    thread_local std::vector<size_t> allied;
-    if (allied.capacity() == 0) {
-        allied.reserve(64);
-    }
-
+    auto& ai = AIManager::Instance();
     const CharacterData& character = edm.getCharacterDataByIndex(edmIndex);
     const Vector2D center = edm.getHotDataByIndex(edmIndex).transform.position;
-    AIManager::Instance().scanAlliedInRadius(
-        character.faction, center, HOSTILE_ENGAGE_RANGE, allied, true);
-
-    const float neighborMax =
-        maxAlliedNeighborFear(edm, AIManager::Instance(), edmIndex, allied);
+    float neighborMax = edm.getMemoryData(edmIndex).emotions.fear;
+    ai.walkAlliedInRadius(character.faction, center, HOSTILE_ENGAGE_RANGE, [&](const AISpatialGrid::Entry& entry) {
+            if (entry.edmIndex == edmIndex || !entry.hasMemory) {
+                return;
+            }
+            neighborMax = std::max(neighborMax, ai.getFearContagionSnapshot(entry.edmIndex)); }, true);
     applyFearGap(edm, edmIndex, neighborMax, effectiveDt);
 }
 
 void pushFearContagionToHibernated(std::span<const size_t> sources, float effectiveDt,
     uint64_t frameCounter, bool staggerActive) {
     auto& ai = AIManager::Instance();
-    if (!ai.isInitialized()) {
+    if (!ai.isInitialized() || sources.empty()) {
         return;
     }
 
     auto& edm = EntityDataManager::Instance();
-    auto& allied = ai.m_fearContagionScanBuffer;
+    const size_t sourceCount = sources.size();
+    if (ai.m_hibernatedContagionReceivers.size() < sourceCount) {
+        ai.m_hibernatedContagionReceivers.resize(sourceCount);
+    }
+    for (size_t i = 0; i < sourceCount; ++i) {
+        ai.m_hibernatedContagionReceivers[i].clear();
+    }
 
-    for (size_t sourceIdx : sources) {
+    auto gatherSource = [&](size_t sourceSlot) {
+        const size_t sourceIdx = sources[sourceSlot];
+        if (staggerActive &&
+            (sourceIdx % SELECTOR_STAGGER_MOD) != (frameCounter % SELECTOR_STAGGER_MOD)) {
+            return;
+        }
+        if (!canWitnessFear(edm, sourceIdx)) {
+            return;
+        }
+
+        const CharacterData& sourceCharacter = edm.getCharacterDataByIndex(sourceIdx);
+        const Vector2D center = edm.getHotDataByIndex(sourceIdx).transform.position;
+        auto& receivers = ai.m_hibernatedContagionReceivers[sourceSlot];
+        ai.walkAlliedInRadius(sourceCharacter.faction, center, HOSTILE_ENGAGE_RANGE, [&](const AISpatialGrid::Entry& entry) {
+                if (entry.edmIndex == sourceIdx || !entry.hasMemory) {
+                    return;
+                }
+                if (entry.tier != static_cast<uint8_t>(SimulationTier::Hibernated)) {
+                    return;
+                }
+                if (entry.tracked || ai.isCoarseVisitSource(entry.edmIndex)) {
+                    return;
+                }
+                receivers.push_back(entry.edmIndex); }, true);
+    };
+
+    // Gather may thread. Do not learn, reset, or hill-climb
+    // SystemType::BackgroundSim: BSM visits own that state, and a smaller
+    // Active source count would drop the visit threshold back into learning.
+    constexpr size_t GATHER_THREAD_MIN_SOURCES = 100;
+    constexpr size_t GATHER_MIN_ITEMS_PER_BATCH = 8;
+    auto& threadSystem = VoidLight::ThreadSystem::Instance();
+    const size_t optimalWorkerCount =
+        VoidLight::WorkerBudgetManager::Instance().getOptimalWorkers(
+            VoidLight::SystemType::AI, sourceCount);
+    const bool useThreading = VoidLight::ThreadSystem::Exists() &&
+        threadSystem.getThreadCount() > 1 &&
+        sourceCount >= GATHER_THREAD_MIN_SOURCES &&
+        optimalWorkerCount > 1;
+
+    if (useThreading) {
+        size_t batchCount = optimalWorkerCount;
+        const size_t maxBatches =
+            std::max(size_t{1}, sourceCount / GATHER_MIN_ITEMS_PER_BATCH);
+        batchCount = std::min(batchCount, maxBatches);
+        if (optimalWorkerCount >= 2 &&
+            sourceCount >= GATHER_MIN_ITEMS_PER_BATCH * 2) {
+            batchCount = std::max(batchCount, size_t{2});
+        } else {
+            batchCount = std::max(batchCount, size_t{1});
+        }
+        const size_t batchSize = (sourceCount + batchCount - 1) / batchCount;
+        ai.m_hibernatedContagionFutures.clear();
+        ai.m_hibernatedContagionFutures.reserve(batchCount);
+        const size_t remaining = sourceCount % batchCount;
+        for (size_t batch = 0; batch < batchCount; ++batch) {
+            size_t startIdx = batch * batchSize;
+            size_t endIdx = startIdx + batchSize;
+            if (batch == batchCount - 1) {
+                endIdx += remaining;
+            }
+            if (startIdx >= endIdx || startIdx >= sourceCount) {
+                continue;
+            }
+            endIdx = std::min(endIdx, sourceCount);
+            ai.m_hibernatedContagionFutures.push_back(threadSystem.enqueueTaskWithResult(
+                [gatherSource, startIdx, endIdx]() {
+                    for (size_t sourceSlot = startIdx; sourceSlot < endIdx; ++sourceSlot) {
+                        gatherSource(sourceSlot);
+                    }
+                },
+                VoidLight::TaskPriority::Low, "FearContagion_Gather"));
+        }
+        for (auto& future : ai.m_hibernatedContagionFutures) {
+            if (future.valid()) {
+                future.get();
+            }
+        }
+        ai.m_hibernatedContagionFutures.clear();
+    } else {
+        for (size_t sourceSlot = 0; sourceSlot < sourceCount; ++sourceSlot) {
+            gatherSource(sourceSlot);
+        }
+    }
+
+    for (size_t sourceSlot = 0; sourceSlot < sourceCount; ++sourceSlot) {
+        const size_t sourceIdx = sources[sourceSlot];
         if (staggerActive &&
             (sourceIdx % SELECTOR_STAGGER_MOD) != (frameCounter % SELECTOR_STAGGER_MOD)) {
             continue;
@@ -668,27 +743,8 @@ void pushFearContagionToHibernated(std::span<const size_t> sources, float effect
         if (!canWitnessFear(edm, sourceIdx)) {
             continue;
         }
-
         const float sourceFear = edm.getMemoryData(sourceIdx).emotions.fear;
-        const CharacterData& sourceCharacter = edm.getCharacterDataByIndex(sourceIdx);
-        const Vector2D center = edm.getHotDataByIndex(sourceIdx).transform.position;
-        ai.scanAlliedInRadius(
-            sourceCharacter.faction, center, HOSTILE_ENGAGE_RANGE, allied, true);
-
-        for (size_t receiverIdx : allied) {
-            if (receiverIdx == sourceIdx || !edm.hasMemoryData(receiverIdx)) {
-                continue;
-            }
-            if (edm.getHotDataByIndex(receiverIdx).tier != SimulationTier::Hibernated) {
-                continue;
-            }
-            if (edm.isTrackedActor(receiverIdx) ||
-                sourceSteppedThisBatch(sources, receiverIdx)) {
-                continue;
-            }
-            if (!(sourceFear > edm.getMemoryData(receiverIdx).emotions.fear)) {
-                continue;
-            }
+        for (size_t receiverIdx : ai.m_hibernatedContagionReceivers[sourceSlot]) {
             applyFearGap(edm, receiverIdx, sourceFear, effectiveDt);
         }
     }

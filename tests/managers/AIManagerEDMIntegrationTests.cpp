@@ -811,6 +811,94 @@ BOOST_AUTO_TEST_CASE(ScanHostileInRadiusReturnsOnlyHostileFactionMembers) {
     BOOST_CHECK(results.empty());
 }
 
+BOOST_AUTO_TEST_CASE(LiveGridFactionScanMatchesLinearWalkOrder) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    // Create higher factions first so EDM index order differs from faction-index
+    // emit order. Place the later, lower-faction hostiles in a higher grid cell
+    // so an unsorted live query would emit a different first Hostile hit.
+    const EntityHandle alliedHigh = edm.createNPCWithRaceClass(
+        Vector2D(420.0f, 300.0f), "Human", "Guard", Sex::Unknown, 6);
+    const EntityHandle hostileHigh = edm.createNPCWithRaceClass(
+        Vector2D(300.0f, 300.0f), "Human", "Guard", Sex::Unknown, 5);
+    const EntityHandle alliedLow = edm.createNPCWithRaceClass(
+        Vector2D(280.0f, 300.0f), "Human", "Guard", Sex::Unknown, 2);
+    const EntityHandle hostileLow = edm.createNPCWithRaceClass(
+        Vector2D(430.0f, 300.0f), "Human", "Guard", Sex::Unknown, 4);
+    const EntityHandle farHostile = edm.createNPCWithRaceClass(
+        Vector2D(2000.0f, 2000.0f), "Human", "Guard", Sex::Unknown, 4);
+    const EntityHandle neutral = edm.createNPCWithRaceClass(
+        Vector2D(310.0f, 300.0f), "Human", "Guard", Sex::Unknown, 7);
+    const EntityHandle self = edm.createNPCWithRaceClass(
+        Vector2D(300.0f, 320.0f), "Human", "Guard", Sex::Unknown, 3);
+    BOOST_REQUIRE(alliedHigh.isValid());
+    BOOST_REQUIRE(hostileHigh.isValid());
+    BOOST_REQUIRE(alliedLow.isValid());
+    BOOST_REQUIRE(hostileLow.isValid());
+    BOOST_REQUIRE(farHostile.isValid());
+    BOOST_REQUIRE(neutral.isValid());
+    BOOST_REQUIRE(self.isValid());
+
+    const size_t alliedHighIdx = edm.getIndex(alliedHigh);
+    const size_t hostileHighIdx = edm.getIndex(hostileHigh);
+    const size_t alliedLowIdx = edm.getIndex(alliedLow);
+    const size_t hostileLowIdx = edm.getIndex(hostileLow);
+    const size_t farHostileIdx = edm.getIndex(farHostile);
+    const size_t neutralIdx = edm.getIndex(neutral);
+    const size_t selfIdx = edm.getIndex(self);
+    BOOST_REQUIRE(alliedHighIdx != SIZE_MAX);
+    BOOST_REQUIRE(hostileHighIdx != SIZE_MAX);
+    BOOST_REQUIRE(alliedLowIdx != SIZE_MAX);
+    BOOST_REQUIRE(hostileLowIdx != SIZE_MAX);
+    BOOST_REQUIRE(farHostileIdx != SIZE_MAX);
+    BOOST_REQUIRE(neutralIdx != SIZE_MAX);
+    BOOST_REQUIRE(selfIdx != SIZE_MAX);
+
+    aiMgr.setStance(3, 2, FactionStance::Allied);
+    aiMgr.setStance(3, 6, FactionStance::Allied);
+    aiMgr.setStance(3, 4, FactionStance::Hostile);
+    aiMgr.setStance(3, 5, FactionStance::Hostile);
+
+    const Vector2D center(300.0f, 300.0f);
+    constexpr float radius = 250.0f;
+    std::vector<size_t> linearAllied;
+    std::vector<size_t> linearHostile;
+    aiMgr.scanAlliedInRadius(3, center, radius, linearAllied, false);
+    aiMgr.scanHostileInRadius(3, center, radius, linearHostile, false);
+
+    BOOST_REQUIRE_EQUAL(linearAllied.size(), 3u);
+    BOOST_CHECK_EQUAL(linearAllied[0], alliedLowIdx);
+    BOOST_CHECK_EQUAL(linearAllied[1], selfIdx);
+    BOOST_CHECK_EQUAL(linearAllied[2], alliedHighIdx);
+    BOOST_REQUIRE_EQUAL(linearHostile.size(), 2u);
+    BOOST_CHECK_EQUAL(linearHostile[0], hostileLowIdx);
+    BOOST_CHECK_EQUAL(linearHostile[1], hostileHighIdx);
+    BOOST_CHECK(std::find(linearHostile.begin(), linearHostile.end(), farHostileIdx) ==
+        linearHostile.end());
+    BOOST_CHECK(std::find(linearAllied.begin(), linearAllied.end(), neutralIdx) ==
+        linearAllied.end());
+    BOOST_CHECK(std::find(linearHostile.begin(), linearHostile.end(), alliedLowIdx) ==
+        linearHostile.end());
+
+    aiMgr.publishCoarseFrameCaches();
+
+    std::vector<size_t> liveAllied;
+    std::vector<size_t> liveHostile;
+    aiMgr.scanAlliedInRadius(3, center, radius, liveAllied, false);
+    aiMgr.scanHostileInRadius(3, center, radius, liveHostile, false);
+
+    BOOST_REQUIRE_EQUAL(liveAllied.size(), linearAllied.size());
+    BOOST_CHECK_EQUAL_COLLECTIONS(
+        liveAllied.begin(), liveAllied.end(), linearAllied.begin(), linearAllied.end());
+    BOOST_REQUIRE_EQUAL(liveHostile.size(), linearHostile.size());
+    BOOST_CHECK_EQUAL_COLLECTIONS(
+        liveHostile.begin(), liveHostile.end(), linearHostile.begin(), linearHostile.end());
+    BOOST_REQUIRE(!liveHostile.empty());
+    BOOST_CHECK_EQUAL(liveHostile.front(), linearHostile.front());
+    BOOST_CHECK_EQUAL(liveHostile.front(), hostileLowIdx);
+}
+
 BOOST_AUTO_TEST_CASE(IndicesClearedOnStateTransition) {
     auto& edm = EntityDataManager::Instance();
     auto& aiMgr = AIManager::Instance();

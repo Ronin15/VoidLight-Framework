@@ -275,7 +275,7 @@ inline constexpr float FEAR_CONTAGION_RATE = 0.5f;
 /**
  * @brief Pull allied fear onto this creature (worker-safe, own memory only).
  *
- * Scans scanAlliedInRadius within HOSTILE_ENGAGE_RANGE. Skips self, dead,
+ * Walks allied neighbors within HOSTILE_ENGAGE_RANGE. Skips self, dead,
  * unregistered, missing memory, faction >= MAX_FACTIONS, or AIManager down.
  * Neighbor fear comes from the snapshot published on the main thread before
  * the producing batches. When neighbor max fear exceeds self fear, writes
@@ -293,7 +293,8 @@ void applyFearContagion(size_t edmIndex, float effectiveDt);
  * using the receiver's personality and class resilience. Tracked Hibernated
  * creatures pull on their far visit and are not written here. A creature
  * that took this coarse step is not written. Does not wake, retier, or
- * change need, selector, or behavior.
+ * change need, selector, or behavior. Gather may thread; it does not learn,
+ * reset, or hill-climb SystemType::BackgroundSim.
  */
 void pushFearContagionToHibernated(std::span<const size_t> sources, float effectiveDt,
     uint64_t frameCounter, bool staggerActive);

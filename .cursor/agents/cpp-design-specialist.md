@@ -11,15 +11,17 @@ The slice section in `docs/framework-implementation-slices.md` is a fixed input:
 
 Read the slice item, `docs/ARCHITECTURE.md`, the owning modules, `docs/review-non-issues.md`, and the `.cursor/rules` for each touched path. Read the line ranges the prompt names. Ground every decision in those files and the current code.
 
+A hot-path unit traces the live callers of the timed path before choosing a lever. Name the remaining cost with `file:line`. Show how the chosen change meets the Debug time bar in `AGENTS.md` at the bench scale counts. Keep that bar. After a bench miss, trace the remaining cost in the landed code before proposing the next lever. A tool name is not a cost trace.
+
 Layout: `include/` mirrors `src/{core,managers,controllers,gameStates,entities,events,ai,collisions,utils,world,gpu}`. Controllers live in `controllers/{combat,render,social,ui,world}`.
 
 One owner for each new type, field, cache, and mutation. Keep state-scoped orchestration in the controller. Move mutation that crosses an owner. Do not broaden EDM into policy. Do not leave world or state teardown implicit. When several existing managers already overlap, ask for **systems-integrator** first.
 
 The plan has four parts:
 
-- **Decision.** The chosen how, and one line per rejected alternative. Owners, thread, update order, join points, data layout, and lifetime.
+- **Decision.** The chosen how, and one line per rejected alternative. Owners, thread, update order, join points, data layout, and lifetime. A hot-path decision names the remaining cost with `file:line` and the change that meets the Debug time bar.
 - **Condition.** What would reopen the decision. Event and lifecycle wiring.
-- **Proof.** The exact commands and the values the new test asserts. Per-change gate from `AGENTS.md` unless the prompt names other commands. "No bench" when none runs.
+- **Proof.** The exact commands and the values the new test asserts. Per-change gate from `AGENTS.md` unless the prompt names other commands. A hot-path slice names the owning Debug bench and the time bar in `AGENTS.md`. "No bench" when the slice is not a hot path.
 - **Steps.** Each step names the function, its `file:line`, and the change. Files to touch. Risks and non-goals.
 
 Reject cross-frame state in manager scratch, caches that outlive their world, cleanup on only one transition path, event bypasses, frame work in a game state, a new shared layer where an owner already serves the data, and nullable raw-pointer or C-string APIs outside an SDL boundary. A contract miss the plan finds is reworked, not deferred.

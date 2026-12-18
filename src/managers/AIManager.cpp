@@ -27,6 +27,7 @@
 #include "utils/SIMDMath.hpp"
 #include <array>
 #include <algorithm>
+#include <cstdint>
 #include <format>
 #include <memory>
 #include <unordered_map>
@@ -183,8 +184,10 @@ bool AIManager::init() {
         m_edmToStorageIndex.reserve(INITIAL_CAPACITY);
 
         m_activeIndicesBuffer.reserve(INITIAL_CAPACITY);
-        m_fearContagionScanBuffer.reserve(INITIAL_CAPACITY);
         m_fearContagionSnapshot.reserve(INITIAL_CAPACITY);
+        m_coarseVisitSourceStamp.reserve(INITIAL_CAPACITY);
+        m_spatialIndexBuffer.reserve(INITIAL_CAPACITY);
+        m_spatialScanRank.reserve(INITIAL_CAPACITY);
         m_consumptionChanges.reserve(8);
 
         resetFactionStances();
@@ -349,8 +352,13 @@ void AIManager::clean() {
         m_edmToStorageIndex.clear();
         m_guardEdmIndices.clear();
         for (auto& fv : m_factionEdmIndices) fv.clear();
-        m_fearContagionScanBuffer.clear();
         m_fearContagionSnapshot.clear();
+        m_hibernatedContagionReceivers.clear();
+        m_hibernatedContagionFutures.clear();
+        m_npcSpatialGrid.clear();
+        m_spatialIndexBuffer.clear();
+        m_spatialScanRank.clear();
+        clearCoarseVisitSources();
     }
 
     // Clear cached manager references
@@ -396,10 +404,15 @@ void AIManager::prepareForStateTransition() {
         m_handleToIndex.clear();
         m_edmToStorageIndex.clear();
         m_activeIndicesBuffer.clear();
-        m_fearContagionScanBuffer.clear();
         m_fearContagionSnapshot.clear();
+        m_hibernatedContagionReceivers.clear();
+        m_hibernatedContagionFutures.clear();
         m_guardEdmIndices.clear();
         for (auto& fv : m_factionEdmIndices) fv.clear();
+        m_npcSpatialGrid.clear();
+        m_spatialIndexBuffer.clear();
+        m_spatialScanRank.clear();
+        clearCoarseVisitSources();
 
         AI_INFO_IF(entityCount > 0,
             std::format("Cleaned {} AI entities", entityCount));
@@ -532,6 +545,7 @@ void AIManager::update(float deltaTime) {
             m_frameCounter.load(std::memory_order_relaxed);
 
         publishFearContagionSnapshot(m_activeIndicesBuffer, deltaTime);
+        publishCoarseVisitSources(m_activeIndicesBuffer);
 
         if (!frameShouldThread) {
             // Unified single-pass: one call covering all entities. Emotional decay
@@ -1542,13 +1556,12 @@ void AIManager::publishFearContagionSnapshot(std::span<const size_t> decayingInd
     float decayDt) {
     auto& edm = EntityDataManager::Instance();
     const size_t count = edm.getHotDataArray().size();
-    if (m_fearContagionSnapshot.size() != count) {
-        m_fearContagionSnapshot.resize(count);
-    }
+    m_fearContagionSnapshot.assign(count, 0.0f);
 
-    for (size_t i = 0; i < count; ++i) {
-        m_fearContagionSnapshot[i] =
-            edm.hasMemoryData(i) ? edm.getMemoryData(i).emotions.fear : 0.0f;
+    for (size_t edmIdx : m_storage.edmIndices) {
+        if (edmIdx < count && edm.hasMemoryData(edmIdx)) {
+            m_fearContagionSnapshot[edmIdx] = edm.getMemoryData(edmIdx).emotions.fear;
+        }
     }
 
     const float factor = std::max(0.0f, 1.0f - (0.05f * decayDt));
@@ -1557,6 +1570,37 @@ void AIManager::publishFearContagionSnapshot(std::span<const size_t> decayingInd
             m_fearContagionSnapshot[idx] *= factor;
         }
     }
+}
+
+void AIManager::publishCoarseVisitSources(std::span<const size_t> sources) {
+    auto& edm = EntityDataManager::Instance();
+    const size_t count = edm.getHotDataArray().size();
+    if (m_coarseVisitSourceStamp.size() != count) {
+        m_coarseVisitSourceStamp.resize(count, 0);
+    }
+
+    ++m_coarseVisitSourceGeneration;
+    if (m_coarseVisitSourceGeneration == 0) {
+        std::fill(m_coarseVisitSourceStamp.begin(), m_coarseVisitSourceStamp.end(), 0);
+        m_coarseVisitSourceGeneration = 1;
+    }
+
+    for (size_t idx : sources) {
+        if (idx < m_coarseVisitSourceStamp.size()) {
+            m_coarseVisitSourceStamp[idx] = m_coarseVisitSourceGeneration;
+        }
+    }
+}
+
+bool AIManager::isCoarseVisitSource(size_t edmIndex) const {
+    return m_coarseVisitSourceGeneration != 0 &&
+        edmIndex < m_coarseVisitSourceStamp.size() &&
+        m_coarseVisitSourceStamp[edmIndex] == m_coarseVisitSourceGeneration;
+}
+
+void AIManager::clearCoarseVisitSources() {
+    m_coarseVisitSourceStamp.clear();
+    m_coarseVisitSourceGeneration = 0;
 }
 
 float AIManager::getFearContagionSnapshot(size_t edmIndex) const {
@@ -1607,6 +1651,156 @@ void AIManager::publishCoarseFrameCaches() {
         hourToTimePeriod(GameTimeManager::Instance().getGameHour()),
         static_cast<WeatherType>(m_lastWeatherType));
     refreshHarvestableSnapshot();
+    rebuildNpcSpatialGrid();
+}
+
+void AIManager::rebuildNpcSpatialGrid() {
+    auto& edm = EntityDataManager::Instance();
+    const size_t slotCount = edm.getHotDataArray().size();
+    m_spatialIndexBuffer.clear();
+    m_spatialScanRank.assign(slotCount, UINT32_MAX);
+
+    uint32_t rank = 0;
+    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+        for (size_t edmIdx : m_factionEdmIndices[faction]) {
+            if (edmIdx < slotCount) {
+                m_spatialScanRank[edmIdx] = rank;
+            }
+            ++rank;
+        }
+    }
+
+    for (size_t edmIdx : m_storage.edmIndices) {
+        if (edmIdx >= slotCount || edmIdx >= m_edmToStorageIndex.size()) {
+            continue;
+        }
+        const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+        if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(edmIdx).isAlive()) {
+            continue;
+        }
+        m_spatialIndexBuffer.push_back(edmIdx);
+    }
+
+    m_npcSpatialGrid.rebuild(m_spatialIndexBuffer, [&edm](size_t edmIdx) {
+        AISpatialGrid::Entry entry;
+        const auto& hot = edm.getHotDataByIndex(edmIdx);
+        entry.edmIndex = edmIdx;
+        entry.position = hot.transform.position;
+        entry.faction = edm.getCharacterDataByIndex(edmIdx).faction;
+        entry.tier = static_cast<uint8_t>(hot.tier);
+        entry.tracked = edm.isTrackedActor(edmIdx);
+        entry.hasMemory = edm.hasMemoryData(edmIdx);
+        return entry;
+    });
+}
+
+bool AIManager::alliedWalkAccepts(uint8_t fromFaction, size_t edmIdx, uint8_t faction,
+    bool excludePlayer) const {
+    auto& edm = EntityDataManager::Instance();
+    if (edmIdx >= m_edmToStorageIndex.size()) {
+        return false;
+    }
+    const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+    if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+        return false;
+    }
+    if (!edm.getHotDataByIndex(edmIdx).isAlive()) {
+        return false;
+    }
+    if (faction >= MAX_FACTIONS ||
+        m_factionStances[fromFaction][faction] != FactionStance::Allied) {
+        return false;
+    }
+    if (edmIdx >= m_spatialScanRank.size() ||
+        m_spatialScanRank[edmIdx] == UINT32_MAX) {
+        return false;
+    }
+    if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX &&
+        edmIdx == m_cachedPlayerEdmIdx) {
+        return false;
+    }
+    return true;
+}
+
+AISpatialGrid::Entry AIManager::fillAlliedWalkEntry(size_t edmIdx) const {
+    auto& edm = EntityDataManager::Instance();
+    AISpatialGrid::Entry entry;
+    const auto& hot = edm.getHotDataByIndex(edmIdx);
+    entry.edmIndex = edmIdx;
+    entry.position = hot.transform.position;
+    entry.faction = edm.getCharacterDataByIndex(edmIdx).faction;
+    entry.tier = static_cast<uint8_t>(hot.tier);
+    entry.tracked = edm.isTrackedActor(edmIdx);
+    entry.hasMemory = edm.hasMemoryData(edmIdx);
+    return entry;
+}
+
+void AIManager::emitFactionScanHits(uint8_t fromFaction, FactionStance requiredStance,
+    const Vector2D& center, float radius, std::vector<size_t>& outEdmIndices,
+    bool excludePlayer) const {
+    auto& edm = EntityDataManager::Instance();
+    if (m_npcSpatialGrid.empty()) {
+        const float radiusSq = radius * radius;
+        for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+            if (m_factionStances[fromFaction][faction] != requiredStance) {
+                continue;
+            }
+            for (size_t edmIdx : m_factionEdmIndices[faction]) {
+                if (edmIdx >= m_edmToStorageIndex.size()) {
+                    continue;
+                }
+                const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+                if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                    continue;
+                }
+                const auto& hotData = edm.getHotDataByIndex(edmIdx);
+                if (!hotData.isAlive()) {
+                    continue;
+                }
+                const float distSq =
+                    Vector2D::distanceSquared(center, hotData.transform.position);
+                if (distSq <= radiusSq) {
+                    outEdmIndices.push_back(edmIdx);
+                }
+            }
+        }
+    } else {
+        m_npcSpatialGrid.queryRadius(center, radius,
+            [&](const AISpatialGrid::Entry& entry) {
+                const size_t edmIdx = entry.edmIndex;
+                if (edmIdx >= m_edmToStorageIndex.size()) {
+                    return;
+                }
+                const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+                if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                    return;
+                }
+                const auto& hotData = edm.getHotDataByIndex(edmIdx);
+                if (!hotData.isAlive()) {
+                    return;
+                }
+                if (entry.faction >= MAX_FACTIONS ||
+                    m_factionStances[fromFaction][entry.faction] != requiredStance) {
+                    return;
+                }
+                if (edmIdx >= m_spatialScanRank.size() ||
+                    m_spatialScanRank[edmIdx] == UINT32_MAX) {
+                    return;
+                }
+                outEdmIndices.push_back(edmIdx);
+            });
+        std::sort(outEdmIndices.begin(), outEdmIndices.end(),
+            [this](size_t lhs, size_t rhs) {
+                return m_spatialScanRank[lhs] < m_spatialScanRank[rhs];
+            });
+    }
+
+    if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX) {
+        std::erase(outEdmIndices, m_cachedPlayerEdmIdx);
+    }
 }
 
 bool AIManager::isFactionHostileTowardPlayer(uint8_t faction) const {
@@ -1640,36 +1834,8 @@ void AIManager::scanAlliedInRadius(uint8_t fromFaction, const Vector2D& center,
     if (fromFaction >= MAX_FACTIONS) {
         return;
     }
-
-    const float radiusSq = radius * radius;
-    auto& edm = EntityDataManager::Instance();
-    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
-        if (m_factionStances[fromFaction][faction] != FactionStance::Allied) {
-            continue;
-        }
-        for (size_t edmIdx : m_factionEdmIndices[faction]) {
-            if (edmIdx >= m_edmToStorageIndex.size()) {
-                continue;
-            }
-            const size_t storageIdx = m_edmToStorageIndex[edmIdx];
-            if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
-                continue;
-            }
-            const auto& hotData = edm.getHotDataByIndex(edmIdx);
-            if (!hotData.isAlive()) {
-                continue;
-            }
-            const float distSq =
-                Vector2D::distanceSquared(center, hotData.transform.position);
-            if (distSq <= radiusSq) {
-                outEdmIndices.push_back(edmIdx);
-            }
-        }
-    }
-
-    if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX) {
-        std::erase(outEdmIndices, m_cachedPlayerEdmIdx);
-    }
+    emitFactionScanHits(fromFaction, FactionStance::Allied, center, radius,
+        outEdmIndices, excludePlayer);
 }
 
 void AIManager::scanHostileInRadius(uint8_t fromFaction, const Vector2D& center,
@@ -1680,36 +1846,8 @@ void AIManager::scanHostileInRadius(uint8_t fromFaction, const Vector2D& center,
     if (fromFaction >= MAX_FACTIONS || !m_factionHasHostile[fromFaction]) {
         return;
     }
-
-    const float radiusSq = radius * radius;
-    auto& edm = EntityDataManager::Instance();
-    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
-        if (m_factionStances[fromFaction][faction] != FactionStance::Hostile) {
-            continue;
-        }
-        for (size_t edmIdx : m_factionEdmIndices[faction]) {
-            if (edmIdx >= m_edmToStorageIndex.size()) {
-                continue;
-            }
-            const size_t storageIdx = m_edmToStorageIndex[edmIdx];
-            if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
-                continue;
-            }
-            const auto& hotData = edm.getHotDataByIndex(edmIdx);
-            if (!hotData.isAlive()) {
-                continue;
-            }
-            const float distSq =
-                Vector2D::distanceSquared(center, hotData.transform.position);
-            if (distSq <= radiusSq) {
-                outEdmIndices.push_back(edmIdx);
-            }
-        }
-    }
-
-    if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX) {
-        std::erase(outEdmIndices, m_cachedPlayerEdmIdx);
-    }
+    emitFactionScanHits(fromFaction, FactionStance::Hostile, center, radius,
+        outEdmIndices, excludePlayer);
 }
 
 void AIManager::addToIndices(size_t edmIndex, BehaviorType behaviorType) {
@@ -2307,6 +2445,10 @@ void AIManager::resetBehaviors() {
     m_edmToStorageIndex.clear();
     m_guardEdmIndices.clear();
     for (auto& fv : m_factionEdmIndices) fv.clear();
+    m_npcSpatialGrid.clear();
+    m_spatialIndexBuffer.clear();
+    m_spatialScanRank.clear();
+    clearCoarseVisitSources();
     resetFactionStances();
 
     // Reset counters

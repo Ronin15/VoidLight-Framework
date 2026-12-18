@@ -1,14 +1,15 @@
 ---
 name: voidlight-benchmark-regression
-description: Runs the VoidLight-Framework benchmark scripts sequentially and compares results to platform-local baselines in test_results/baseline/ as percentage deltas. Use when the user asks to run benches, check for performance regressions, or refresh/compare baselines, or before merging performance-sensitive AI, collision, pathfinding, event, particle, projectile, threading, GPU, SIMD, or integrated changes. Not a per-change or slice-complete gate.
+description: Runs the VoidLight-Framework benchmark scripts sequentially and compares results to platform-local baselines in test_results/baseline/ as percentage deltas. Use when the user asks to run benches, check for performance regressions, or refresh/compare baselines, at Branch/PR before main, or for a hot-path slice-complete Debug bench. Not a per-change gate.
 ---
 
 # VoidLight-Framework Benchmark Regression
 
-Benches are **not** mixed into correctness tests and are **not** a per-change,
-slice-complete, or default Branch/PR gate (see the gate table in
-`docs/framework-implementation-slices.md`). Run them when the user asks or when a
-change is performance-sensitive. Numbers are machine-local: compare against
+Benches are **not** mixed into correctness tests. A hot-path slice-complete
+runs that slice's owning Debug bench. The full suite in Release is the
+Branch/PR gate before main (see the gate table in
+`docs/framework-implementation-slices.md`). Also run them when the user asks.
+Numbers are machine-local: compare against
 `test_results/baseline/` as percentage deltas, never as portable absolutes.
 Repo rules live in `AGENTS.md` plus `.cursor/rules/`.
 
@@ -23,7 +24,8 @@ Read references only at the step that needs them:
 ## Run
 
 1. `git status --short`. Do not treat an unacknowledged dirty tree as a clean baseline.
-2. Prefer Release. If only Debug is practical, say so. Several scripts are Debug-only
+2. Slice and dev-cycle runs use Debug. Branch/PR before main uses Release.
+   Several scripts are Debug-only
    (see the build-mode column in `references/benchmarks.md`); record the build mode per
    script and never compare a Release result against a Debug baseline.
 3. Use `test_results/baseline/` (read `baseline_metadata.txt` for build mode, platform,

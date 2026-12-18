@@ -1,7 +1,9 @@
 #!/bin/bash
 
 # Script to run BackgroundSimulationManager benchmarks
-# Tests background entity scaling, threading threshold detection, and WorkerBudget adaptive tuning
+# Times mixed middle / far tracked / far anonymous coarse-step load,
+# production frame dt, middle-band processed count, far cadence,
+# threading threshold detection, and WorkerBudget adaptive tuning
 
 # Set up colored output
 RED='\033[0;31m'
@@ -32,10 +34,13 @@ for arg in "$@"; do
       echo -e "  --verbose    Run benchmarks with verbose output"
       echo -e "  --help       Show this help message"
       echo -e "\nBenchmark Coverage:"
-      echo -e "  - Entity Scaling: 100 to 10,000 background entities"
-      echo -e "  - Threading Threshold: Single vs multi-threaded crossover detection"
-      echo -e "  - Adaptive Tuning: WorkerBudget batch sizing and throughput tracking"
-      echo -e "\nEstimated Runtime: 3-5 minutes"
+      echo -e "  - Forced coarse-step scaling: mixed middle / far tracked / far anonymous, 100 to 10,000 including 256"
+      echo -e "  - Production frame scaling: same mixed counts at dt=1/60"
+      echo -e "  - Middle-band processed count: middle-only 1000 and 5000"
+      echo -e "  - Far cadence: tracked individuals advance, anonymous far creatures freeze"
+      echo -e "  - Threading Threshold: SystemType::BackgroundSim crossover detection"
+      echo -e "  - Adaptive Tuning: WorkerBudget BackgroundSim batch sizing and throughput tracking"
+      echo -e "\nEstimated Runtime: 5-8 minutes"
       exit 0
       ;;
   esac
@@ -49,7 +54,7 @@ CURRENT_FILE="$PROJECT_DIR/test_results/background_simulation_benchmark_current.
 echo -e "${MAGENTA}======================================================${NC}"
 echo -e "${MAGENTA}     BackgroundSimulationManager Benchmark            ${NC}"
 echo -e "${MAGENTA}======================================================${NC}"
-echo -e "${YELLOW}Testing background entity processing and tier-based simulation${NC}"
+echo -e "${YELLOW}Timing mixed middle-band and far-band coarse-step load${NC}"
 
 # Check if the test executable exists
 TEST_EXECUTABLE="$PROJECT_DIR/bin/debug/background_simulation_manager_benchmark"
@@ -89,9 +94,12 @@ echo -e "\n${MAGENTA}======================================================${NC}
 if [ $RESULT -eq 0 ]; then
     echo -e "${GREEN}All BackgroundSimulationManager benchmarks completed successfully!${NC}"
     echo -e "\nBenchmark Coverage:"
-    echo -e "  ${GREEN}✓${NC} Entity Scaling (100-10K entities)"
-    echo -e "  ${GREEN}✓${NC} Threading Threshold Detection"
-    echo -e "  ${GREEN}✓${NC} WorkerBudget Adaptive Tuning"
+    echo -e "  ${GREEN}✓${NC} Forced coarse-step scaling (mixed 100-10K, including 256)"
+    echo -e "  ${GREEN}✓${NC} Production frame scaling (dt=1/60)"
+    echo -e "  ${GREEN}✓${NC} Middle-band processed count"
+    echo -e "  ${GREEN}✓${NC} Far cadence (tracked advance, anonymous freeze)"
+    echo -e "  ${GREEN}✓${NC} Threading Threshold Detection (SystemType::BackgroundSim)"
+    echo -e "  ${GREEN}✓${NC} WorkerBudget Adaptive Tuning (SystemType::BackgroundSim)"
 else
     echo -e "${RED}Some benchmarks failed or encountered issues${NC}"
     echo -e "${YELLOW}Check the detailed results in: $RESULTS_FILE${NC}"
@@ -104,11 +112,13 @@ echo -e "${MAGENTA}======================================================${NC}"
 # Performance targets
 if [ $RESULT -eq 0 ]; then
     echo -e "\n${BLUE}Performance Targets:${NC}"
-    echo -e "  • 1000 background entities: < 1ms per update"
-    echo -e "  • 5000 background entities: < 3ms per update"
-    echo -e "  • 10000 background entities: < 6ms per update"
+    echo -e "  • Forced coarse-step rows are dt=0.1, not a frame"
+    echo -e "  • Frame-scaling rows are production dt=1/60"
+    echo -e "  • Middle-band processed count equals the middle-band population"
+    echo -e "  • Far tracked individuals advance; anonymous far creatures stay frozen"
     echo -e "  • Batch sizing convergence verified"
     echo -e "  • Throughput tracking active"
+    echo -e "  • The script does not fail on elapsed time"
 fi
 
 exit $RESULT

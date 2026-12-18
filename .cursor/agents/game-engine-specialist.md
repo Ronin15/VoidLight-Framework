@@ -12,6 +12,6 @@ Open the function at the line the step names, then edit. Smallest change in the 
 
 Tests follow `.cursor/rules/tests.mdc` and the narrower AI or manager rule. The new test asserts the values the prompt names. `BOOST_REQUIRE` on `init()` / `load()` / `create()`. Reproduce before changing an expectation. Never relax an assertion to hide a production bug.
 
-Run the commands the plan lists. That result is the proof. Per-change gate when the plan does not name a narrower command: `ninja -C build` or `ninja -C build app`, then the named Boost.Test executable. Core-only, cppcheck, clang-tidy, ASan, TSan, and benches are Branch/PR or on-request only.
+Run the commands the plan lists. That result is the proof. Per-change gate when the plan does not name a narrower command: `ninja -C build` or `ninja -C build app`, then the named Boost.Test executable. Core-only, cppcheck, clang-tidy, ASan, TSan, and Release benches are Branch/PR. A hot-path slice-complete runs the owning Debug bench named by `AGENTS.md`.
 
 Write the landing with the commands and their summary lines to the path the prompt names, otherwise `.grok/reports/<topic>-landing.md`. Doc notes for this landing go there. Return that path. Handoff is **game-systems-architect** before commit. A failure that needs classification goes to **cpp-debug-specialist**. New test infrastructure goes to **voidlight-test-suite-generator**.

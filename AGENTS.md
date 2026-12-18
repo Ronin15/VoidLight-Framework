@@ -27,7 +27,7 @@ Performance-oriented and data-oriented: memory safety, cache efficiency, low lat
 
 ## Routing
 
-Core loop for one unit: design → implement → review → commit. The main session coordinates. It does not design the change or walk the module. The spawn prompt is the handoff: the slice item, the source paths, and any finding. Agents live in `.cursor/agents/`. Skills live in `.cursor/skills/`.
+Core loop for one unit: design → implement → review → commit. The main session coordinates. It does not design the change or walk the module. It rejects a hot-path plan that does not name the remaining cost with `file:line`. The spawn prompt is the handoff: the slice item, the source paths, and any finding. Agents live in `.cursor/agents/`. Skills live in `.cursor/skills/`.
 
 The slice holds intent only: goal, foundation, constraints, checklist, acceptance. Design and review return their text. The main session saves it under `.grok/reports/` (gitignored). Implement writes `<topic>-landing.md` there. Write `.grok/reports/handoffs.md` only to resume a paused unit in a later session. After the commit, the slice Status is one line: Complete, the landed decision, and the commit. A residual that can fail a test becomes a checklist item on the next slice that touches that contract. An adjudicated won't-fix goes in `docs/review-non-issues.md`.
 
@@ -37,11 +37,11 @@ On every spawn, overlap read-only work. Review, design, **docs-specialist**, and
 
 A large landing uses more than one review agent only when its diff partitions into file sets that do not share a write and do not share a contract (a type, cache, event, or lifecycle both sides change). Pass each reviewer its file list. The main session merges the findings. A shared contract stays with one reviewer.
 
-**cpp-debug-specialist** takes the failing command and the first error block. **docs-specialist** runs after the slice's code has landed and may overlap the next unit's design. **systems-integrator** runs once before a batch of feature controllers, or when the next slice crosses systems one landing review will not see together. It is not a phase of every slice. **quality-engineer** for a requested gate. Run the Branch/PR gate once before the next feature/controller batch.
+**cpp-debug-specialist** takes the failing command and the first error block. **docs-specialist** runs after the slice's code has landed and may overlap the next unit's design. **systems-integrator** runs once before a batch of feature controllers, or when the next slice crosses systems one landing review will not see together. It is not a phase of every slice. **quality-engineer** for a requested gate, and for the owning Debug bench when slice-complete requires it. Run the Branch/PR gate once before main, and once before the next feature/controller batch.
 
 Work inline for one or two files with no ownership, lifecycle, or EDM-AI contract change, unless a specialist was asked for. Stop at the requested phase. One commit per unit. The owner pushes.
 
-On request only: `voidlight-quality-check`, `voidlight-benchmark-regression`, `voidlight-build-validate`, `voidlight-memory-profiler`, `voidlight-dependency-analyzer`, `voidlight-benchmark-report`, `voidlight-changelog-generator`, `voidlight-test-suite-generator`.
+On request only: `voidlight-quality-check`, `voidlight-benchmark-regression`, `voidlight-build-validate`, `voidlight-memory-profiler`, `voidlight-dependency-analyzer`, `voidlight-benchmark-report`, `voidlight-changelog-generator`, `voidlight-test-suite-generator`. A hot-path slice-complete still runs that slice's owning Debug bench. Branch/PR before main still runs Release benches.
 
 ## Commands
 
@@ -66,9 +66,9 @@ export TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan_suppressions.txt"
 Gates (`docs/framework-implementation-slices.md`):
 
 - **Per-change:** `ninja -C build` or `ninja -C build app`, plus the named Boost.Test executable.
-- **Slice complete:** `ninja -C build`, then the Boost.Test executables covering the slice.
+- **Slice complete:** `ninja -C build`, then the Boost.Test executables covering the slice. A hot-path slice also runs the owning Debug bench and meets the time bar in Performance and Threading.
 - **Landing review:** **game-systems-architect** on that landing before its commit. A second pass covers the fixed files only after a High or a contract-level Medium. Fixes fold into the commit.
-- **Branch/PR:** `./tests/test_scripts/run_all_tests.sh --core-only --errors-only`; cppcheck, clang-tidy, ASan, TSan. Run this once before the next feature/controller batch, not on each slice. Slice 6S thread-sanitizer acceptance is part of that run.
+- **Branch/PR:** `./tests/test_scripts/run_all_tests.sh --core-only --errors-only`; cppcheck, clang-tidy, ASan, TSan; Release benches. Run this once before main, and once before the next feature/controller batch, not on each slice. Slice 6S thread-sanitizer acceptance is part of that run.
 
 Boost.Test names are the `BOOST_AUTO_TEST_CASE` name. Confirm with `--list_content`. Docs: `tests/TESTING.md`.
 
@@ -89,6 +89,8 @@ Logs use `std::format`. Conditional logs use `AI_INFO_IF`. Debug-only code uses 
 ## Performance and Threading
 
 No per-frame allocations. Reuse member buffers: `reserve()` when size is known, `clear()` keeps capacity, never `swap()` it away. Worker scratch is `thread_local`.
+
+Hot-path slices prove Debug frame time. A slice that changes AI, background simulation, collision, pathfinding, events, particles, projectiles, threading, GPU, SIMD, or an EDM batch path runs the owning Debug bench at slice-complete. Production-frame average stays within the 10 ms manager budget and production-frame max stays within the 20 ms hitch threshold, at every scale count that bench already runs. A rate-limited step that lands on one frame uses that same max bar. The dev cycle measures Debug. Release benches run at the Branch/PR gate before main. A miss fails the slice: fix it in that slice, or schedule a performance slice before the next feature slice. A measurement slice may land; it does not mark the measured system ready for the next feature while the Debug times miss the bar. Hot-path design traces the live callers of the timed path and names the remaining cost with `file:line` before implement. A plan that keeps the owner's time bar and does not show how the change meets it at the bench scale counts goes back to design. After a bench miss, trace the remaining cost in the landed code before another design pass. Design does not relax the time bar.
 
 The main thread owns SDL events and rendering. Workers process batches through `ThreadSystem`. `WorkerBudget` chooses threading and batch size; report after the work. Futures finish before dependents. A manager's batches join before its update returns. Detached cross-slot work is limited to the exceptions in `docs/ARCHITECTURE.md`. No non-`thread_local` statics on workers. `alignas(64)` on contended hot atomics. SIMD goes through `include/utils/SIMDMath.hpp`: 4-wide plus a scalar tail.
 

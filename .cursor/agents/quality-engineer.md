@@ -9,10 +9,10 @@ Run the requested gate and report the result. Do not escalate to a slower gate. 
 | Gate | Run |
 | --- | --- |
 | Per-change | `ninja -C build app` or `ninja -C build`, then the named Boost.Test executable |
-| Slice complete | `ninja -C build`, then every Boost.Test executable covering the slice. No core suite, no benches |
-| Branch/PR | `./tests/test_scripts/run_all_tests.sh --core-only --errors-only`; focused cppcheck and clang-tidy; ASan; TSan in a separate build |
+| Slice complete | `ninja -C build`, then every Boost.Test executable covering the slice. A hot-path slice also runs the owning Debug bench and meets the time bar in `AGENTS.md`. No core suite. No Release build |
+| Branch/PR | `./tests/test_scripts/run_all_tests.sh --core-only --errors-only`; focused cppcheck and clang-tidy; ASan; TSan in a separate build; Release benches |
 
-`git status --short` first so existing dirty files are not treated as new. Prefer `./bin/debug/<test> [--list_content] [--run_test="Case*"]` over wrapper scripts. Build and sanitizer commands are in `AGENTS.md`. ASan and TSan do not share a cache. Benchmarks and memory profiles run only when asked, through **voidlight-benchmark-regression** and **voidlight-memory-profiler**.
+`git status --short` first so existing dirty files are not treated as new. Prefer `./bin/debug/<test> [--list_content] [--run_test="Case*"]` over wrapper scripts. Build and sanitizer commands are in `AGENTS.md`. ASan and TSan do not share a cache. Memory profiles run only when asked, through **voidlight-memory-profiler**. A hot-path slice-complete runs that slice's owning Debug bench. Branch/PR runs Release benches through **voidlight-benchmark-regression**.
 
 On failure: name the `BOOST_AUTO_TEST_CASE`, reproduce with `--run_test`, and classify it as a production defect, fixture wiring, a stale expectation, environment, or pre-existing. For `EventManager`, check missing state-owned handler wiring first. Do not discard user changes to compare with main. Never relax an expectation to hide a production bug.
 

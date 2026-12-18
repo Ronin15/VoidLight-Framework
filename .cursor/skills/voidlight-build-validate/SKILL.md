@@ -11,9 +11,9 @@ Runs the core-only suite, so it is the **Branch / PR** gate from
 | Gate | What to run | This Skill? |
 | --- | --- | --- |
 | Per-change | `ninja -C build app` (app only, fast) or `ninja -C build <test_exe>` + `./bin/debug/<test_exe> [--run_test="Case*"]` | No — run directly |
-| Slice complete | `ninja -C build` + the Boost.Test executables covering the changed code; no core-only suite, no benches | No |
+| Slice complete | `ninja -C build` + the Boost.Test executables covering the changed code; a hot-path slice also runs the owning Debug bench; no core-only suite; no Release build | No |
 | Slice review | `game-systems-architect` on the slice diff before commit | No |
-| Branch / PR | `run_all_tests.sh --core-only --errors-only` + cppcheck, clang-tidy, ASan, TSan | **Yes** — core-suite part |
+| Branch / PR | `run_all_tests.sh --core-only --errors-only` + cppcheck, clang-tidy, ASan, TSan + Release benches | **Yes** — core-suite part |
 
 For "does it build?" during implementation, run the per-change gate instead and stop.
 Static analysis is `voidlight-quality-check`; sanitizer builds are separate (mutually

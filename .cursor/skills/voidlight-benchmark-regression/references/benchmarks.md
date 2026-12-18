@@ -246,14 +246,25 @@ from the output rather than assuming them.
 
 ```bash
 F=test_results/background_simulation_benchmark_current.txt
-strip $F | grep -A 11 '===== BACKGROUND SIMULATION SCALING TEST ====='
-strip $F | grep -A 11 '===== BACKGROUND SIM THREADING THRESHOLD DETECTION ====='
+strip $F | grep -A 20 '===== BACKGROUND SIMULATION SCALING TEST ====='
+strip $F | grep -A 20 '===== BACKGROUND SIMULATION FRAME SCALING ====='
+strip $F | grep -A 8 '===== BACKGROUND MIDDLE BAND PROCESSED ====='
+strip $F | grep -A 8 '===== BACKGROUND FAR CADENCE ====='
+strip $F | grep -A 12 '===== BACKGROUND SIM THREADING THRESHOLD DETECTION ====='
 strip $F | grep -A 4 '=== ADAPTIVE TUNING SUMMARY ==='
 ```
-Scaling table: `Entities  Avg (ms)  Min (ms)  Max (ms)  Threaded  Batches` (100–10000).
-Throughput (items/ms) is a column of the threshold-detection table. Currently
-single-threaded at every count; `Throughput tracking: NO_DATA` is expected when multi
-never runs.
+Forced-step scaling rows are one `dt = 0.1` coarse step, not a frame. Frame-scaling
+rows use production `dt = 1/60`. Both tables print
+`Total  Middle  FarTracked  FarAnonymous  Avg (ms)  Min (ms)  Max (ms)  LastProcessed  Threaded  Batches`
+for mixed totals 100, 256, 500, 1000, 2500, 5000, 7500, 10000. Mixed `LastProcessed`
+is the last `processIndexList` visit, not the mixed total. Middle-band processed
+cases require processed count equal to the middle-only population. Far cadence
+requires tracked individuals to move toward post/home and anonymous far
+creatures to freeze. Threading and adaptive cases read
+`SystemType::BackgroundSim`. Throughput (items/ms) is a column of the
+threshold-detection table. Mixed forced-step scaling threads at 5000+.
+Threading detection is single at 100 and threads from 250. Adaptive
+`Throughput tracking: PASS`.
 
 ### 10. Adaptive Threading (`adaptive_threading_analysis_current.txt`)
 
@@ -309,7 +320,9 @@ The severity table in SKILL.md applies to every % comparison. Additional rules:
 - **Integrated:** The bench's own `Result: FAIL` (realistic simulation) or a failed
   sustained-degradation check is blocking; P95/P99 over target, coordination-overhead
   FAIL, or max sustainable Active NPCs dropping >15% is at least a warning.
-- **Background sim:** Batch sizing not PASS is a warning; otherwise % rules.
+- **Background sim:** Compare forced coarse-step rows separately from production
+  frame rows. A mixed `LastProcessed` change is a far-visit cadence change, not a
+  total-population change. Batch sizing not PASS is a warning; otherwise % rules.
 - **Adaptive threading:** Any MIN_WORKLOAD row or `Validation:` line not PASS, or Collision
   threshold not learned, is blocking. Multiplier outside [0.4, 2.0] is a warning.
 - **Projectile:** % rules on best throughput and ns/entity at ≥1000 projectiles; a flatter

@@ -35,9 +35,9 @@ Canonical gate names used by agents and `AGENTS.md`:
 | Gate | When | What |
 | --- | --- | --- |
 | **Per-change** | Every edit while implementing | Targeted `ninja -C build` or `ninja -C build app` plus the named Boost.Test executable for the touched system. **Not** cppcheck, clang-tidy, ASan, TSan, or the core-only suite. |
-| **Slice complete** | Before marking the slice done | Every Checklist and Acceptance item `[x]`; owning docs and tests updated; `ninja -C build`; then the Boost.Test executables covering the slice's changed code (`--run_test` when a case is enough). No `run_all_tests.sh --core-only`. No benches. |
+| **Slice complete** | Before marking the slice done | Every Checklist and Acceptance item `[x]`; owning docs and tests updated; `ninja -C build`; then the Boost.Test executables covering the slice's changed code (`--run_test` when a case is enough). A hot-path slice also runs the owning Debug bench and meets the time bar in `AGENTS.md` Performance and Threading. No `run_all_tests.sh --core-only`. No Release build. |
 | **Landing review** | Before committing a landing | `game-systems-architect` on that landing. A second pass covers the fixed files only after a High or a contract-level Medium. Low findings do not start one. Fixes fold into the commit. Do not commit a landing unreviewed. |
-| **Branch / PR** | When the branch is ready to merge, and once before the next feature/controller batch — not each commit or slice completion | `./tests/test_scripts/run_all_tests.sh --core-only --errors-only` (`.bat` on Windows); cppcheck, clang-tidy, ASan, TSan (sanitizers are mutually exclusive). Slice 6S thread-sanitizer acceptance is part of that run. Optional Valgrind. |
+| **Branch / PR** | Before main, and once before the next feature/controller batch — not each commit or slice completion | `./tests/test_scripts/run_all_tests.sh --core-only --errors-only` (`.bat` on Windows); cppcheck, clang-tidy, ASan, TSan (sanitizers are mutually exclusive); Release benches. Slice 6S thread-sanitizer acceptance is part of that run. Optional Valgrind. |
 
 Interactive `./bin/<cfg>/VoidLight_Template` is display-gated. Leave visual/GPU
 residuals `[ ]` until confirmed; they do not block slice-complete.
@@ -143,9 +143,8 @@ Slice 8 (production minimap) is complete, including interactive visual
 confirmation. Slice 12 (weather particle intensity) is complete. Slice 13
 (actor identity and distance rates) is complete. The systems-integrator
 pass for Slices 13–25 is done. Slice 14 (emotion policy) is complete.
-Slice 26, the background cognition-load bench, is next. It is scheduled
-after Slice 14 and before Slice 15. Slices 15–26 stay scheduled in that
-order. 14–16 land the emotions, the wildlife, and
+Slice 26 (background cognition load) is complete. The Slice 13/14 coarse-step Debug frame-time fix has landed, reviewed, and met the hot-path bar.
+Slices 15–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
@@ -854,8 +853,8 @@ Current foundation:
 - `kMonsterFactionId` is 14 and `kAnimalFactionId` is 15 (`include/managers/EntityDataTypes.hpp:244`). `AIManager::MAX_FACTIONS` is 16 (`include/ai/FactionStance.hpp:25`). `resetFactionStances` static-asserts both ids are in range and distinct (`src/managers/AIManager.cpp:1348`).
 - `monster_types.json` `defaultFaction` is 14 (Goblin, Skeleton, Slime, Dragon). `animal_roles.json` `defaultFaction` is 15 (Pup, Adult, Alpha). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:698`, `:775`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:4828`, `:5041`). A failed load uses it on the hardcoded rows: Goblin, Skeleton, Slime, and Dragon (`:4846`); Pup, Adult, and Alpha (`:5057`).
 - `createMonster` / `createAnimal` store `factionOverride` when it is not `0xFF`, otherwise the registry default (`src/managers/EntityDataManager.cpp:891`, `:996`). Kind stays `EntityKind::NPC` (`:646`). Category is `Monster` or `Animal`. Create still calls `setNpcCollisionAsEnemy(index, false)` (`:894`, `:999`). There is still no production caller.
-- `resetFactionStances()` fills Neutral, sets the Allied diagonal, then writes the monster row directly: Hostile toward 0–13, Neutral toward 15, Allied on the diagonal (`src/managers/AIManager.cpp:1355`). It does not call `setStance` and emits nothing. `refreshFactionHasHostile` runs for every row (`:1367`), so only `m_factionHasHostile[14]` is true and `scanHostileInRadius` from faction 14 does not early-out (`:1608`). Humanoid rows and the animal row have no Hostile cell. The NPC-vs-NPC combat handler is unchanged (`:230`).
-- `recordPlayerIncident` returns after the `EntityKind::NPC` check and before the faction read when `CreatureCategory` is `Monster` or `Animal` (`src/managers/AIManager.cpp:1414`). The gate is category, not faction id, so a goblin overridden onto faction 1 does not move Warrior standing. `adjustPlayerStanding` (`:1449`) has no category gate and can still move factions 14 and 15. Incidents leave those standings at 0. Collision follows standing-derived `getPlayerRelation` (`:1521`), so wildlife stays off `Layer_Enemy` while that standing is 0.
+- `resetFactionStances()` fills Neutral, sets the Allied diagonal, then writes the monster row directly: Hostile toward 0–13, Neutral toward 15, Allied on the diagonal (`src/managers/AIManager.cpp:1354`). It does not call `setStance` and emits nothing. `refreshFactionHasHostile` runs for every row (`:1367`), so only `m_factionHasHostile[14]` is true and `scanHostileInRadius` from faction 14 does not early-out (`:1846`). Humanoid rows and the animal row have no Hostile cell. The NPC-vs-NPC combat handler is unchanged (`:230`).
+- `recordPlayerIncident` returns after the `EntityKind::NPC` check and before the faction read when `CreatureCategory` is `Monster` or `Animal` (`src/managers/AIManager.cpp:1414`). The gate is category, not faction id, so a goblin overridden onto faction 1 does not move Warrior standing. `adjustPlayerStanding` (`:1449`) has no category gate and can still move factions 14 and 15. Incidents leave those standings at 0. Collision follows standing-derived `getPlayerRelation` (`:1520`), so wildlife stays off `Layer_Enemy` while that standing is 0.
 - `WorldGenerator` writes settlement faction 0 (`src/world/WorldGenerator.cpp:901`). Populate forwards `settlement.faction` and passes wilderness Warriors faction 1 (`src/world/WorldPopulation.cpp:136`, `:195`). Generated populated NPCs are 0 or 1. `getStance(14, 0)` and `getStance(14, 1)` are Hostile. Humanoid rows stay Neutral toward monsters and animals.
 - No behavior-executor faction branch. Reader contracts: `docs/ai/AIManager.md`, `docs/managers/EntityDataManager.md`, `docs/world/WorldPopulation.md`.
 
@@ -1044,23 +1043,23 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: populations, counts, frame `dt` versus forced step, and the processed-count asserts
-- [ ] Rework the existing bench fixture and cases; keep the runner and result file names
-- [ ] Middle band, far tracked, and far anonymous are each timed
-- [ ] Threading and adaptive cases read `SystemType::BackgroundSim`
-- [ ] Owning docs updated (`docs/managers/BackgroundSimulationManager.md`, and the benchmark notes the runner prints)
-- [ ] The bench executable builds and runs
+- [x] Design: populations, counts, frame `dt` versus forced step, and the processed-count asserts
+- [x] Rework the existing bench fixture and cases; keep the runner and result file names
+- [x] Middle band, far tracked, and far anonymous are each timed
+- [x] Threading and adaptive cases read `SystemType::BackgroundSim`
+- [x] Owning docs updated (`docs/managers/BackgroundSimulationManager.md`, and the benchmark notes the runner prints)
+- [x] The bench executable builds and runs
 
 Acceptance checks:
 
-- [ ] A middle-band run at two counts reports time and a processed count equal to the middle-band population
-- [ ] A far run reports tracked individuals advancing and anonymous far creatures unchanged
-- [ ] The threading case reads the BackgroundSim budget
-- [ ] `ninja -C build` passes
-- [ ] `background_simulation_manager_benchmark` completes
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] A middle-band run at two counts reports time and a processed count equal to the middle-band population
+- [x] A far run reports tracked individuals advancing and anonymous far creatures unchanged
+- [x] The threading case reads the BackgroundSim budget
+- [x] `ninja -C build` passes
+- [x] `background_simulation_manager_benchmark` completes
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 13 and 14. Scheduled after Slice 14 and before Slice 15.
+Status: Complete. The background bench times mixed middle, far tracked, and far anonymous populations, with a forced coarse step and a production frame reported separately. The later Slice 13/14 coarse-step fix meets the Debug hot-path bar at the mixed scale counts. Gate: `ninja -C build`; `background_simulation_manager_benchmark` (7 cases).
 
 ## Slice 15: Wildlife population
 
