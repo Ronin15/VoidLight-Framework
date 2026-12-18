@@ -9,14 +9,33 @@ Read only the section for the selected mode. Run everything from the repo root.
 - **All Systems:** discover at runtime, never freeze a list. Skip `gpu_*`
   (device/display-dependent; manual only per `tests/valgrind/README.md`):
   ```bash
-  mapfile -t TEST_EXECUTABLES < <(find ./bin/debug -maxdepth 1 -name '*tests' ! -name 'gpu_*' -type f -executable | sort)
+  source tests/test_scripts/find_built_binary.sh
+  declare -A seen=()
+  names=()
+  for dir in debug release profile releasesafe; do
+    [ -d "./bin/$dir" ] || continue
+    while IFS= read -r path; do
+      name="$(basename "$path")"
+      if [ -z "${seen[$name]:-}" ]; then
+        seen[$name]=1
+        names+=("$name")
+      fi
+    done < <(find "./bin/$dir" -maxdepth 1 -name '*tests' ! -name 'gpu_*' -type f -executable)
+  done
+  TEST_EXECUTABLES=()
+  if [ ${#names[@]} -gt 0 ]; then
+    mapfile -t names < <(printf '%s\n' "${names[@]}" | sort)
+    for name in "${names[@]}"; do
+      TEST_EXECUTABLES+=("$(find_built_binary "$(pwd)" "$name")")
+    done
+  fi
   ```
 - **Core:** `thread_system_tests buffer_utilization_tests buffer_reuse_tests event_manager_tests`
 - **AI:** `thread_safe_ai_manager_tests ai_optimization_tests behavior_functionality_tests ai_manager_edm_integration_tests`
 - **Collision/Pathfinding:** `collision_system_tests pathfinder_manager_tests collision_pathfinding_integration_tests`
 - **Threading (TSan):** `thread_system_tests thread_safe_ai_manager_tests thread_safe_ai_integration_tests particle_manager_threading_tests event_coordination_integration_tests pathfinder_ai_contention_tests`
 
-Confirm names with `ls bin/debug` if a run reports a missing executable.
+Confirm names with `ls bin/debug bin/release bin/profile bin/releasesafe` if a run reports a missing executable.
 
 ## Mode 1 — Leak check (valgrind memcheck, Linux)
 

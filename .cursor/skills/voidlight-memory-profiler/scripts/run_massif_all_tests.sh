@@ -8,7 +8,7 @@ set -e
 # Configuration
 BASE_DIR="${BASE_DIR:-$(pwd)}"
 OUTPUT_DIR="${OUTPUT_DIR:-$BASE_DIR/test_results/memory_profiles}"
-TEST_DIR="${TEST_DIR:-$BASE_DIR/bin/debug}"
+TEST_DIR="${TEST_DIR:-}"
 
 # Colors
 RED='\033[0;31m'
@@ -27,7 +27,7 @@ Run valgrind massif on all VoidLight-Framework *tests executables
 OPTIONS:
     -h, --help          Show this help message
     -o, --output DIR    Output directory (default: test_results/memory_profiles)
-    -t, --tests DIR     Test executables directory (default: bin/debug)
+    -t, --tests DIR     Test executables directory (default: newest under bin/{debug,release,profile,releasesafe})
     -v, --verbose       Verbose output
 
 ENVIRONMENT:
@@ -40,7 +40,7 @@ EXAMPLES:
     $0
 
     # Specify custom output
-    $0 --output /tmp/memory_profiles
+    $0 --output test_results/memory_profiles
 
     # Verbose mode
     $0 --verbose
@@ -83,8 +83,7 @@ if ! command -v valgrind >/dev/null 2>&1; then
     exit 1
 fi
 
-# Validate directories
-if [ ! -d "$TEST_DIR" ]; then
+if [ -n "$TEST_DIR" ] && [ ! -d "$TEST_DIR" ]; then
     echo -e "${RED}Error: Test directory not found: $TEST_DIR${NC}"
     exit 1
 fi
@@ -95,10 +94,34 @@ mkdir -p "$OUTPUT_DIR"
 # Find all test executables
 # GPU/device tests need a display/device and produce driver noise under
 # valgrind (tests/valgrind/README.md) - profile those manually if needed.
-mapfile -t TEST_EXECUTABLES < <(find "$TEST_DIR" -maxdepth 1 -name "*tests" ! -name 'gpu_*' -type f -executable | sort)
+source "$BASE_DIR/tests/test_scripts/find_built_binary.sh"
+
+if [ -n "$TEST_DIR" ]; then
+    mapfile -t TEST_EXECUTABLES < <(find "$TEST_DIR" -maxdepth 1 -name "*tests" ! -name 'gpu_*' -type f -executable | sort)
+else
+    declare -A seen=()
+    names=()
+    for dir in debug release profile releasesafe; do
+        [ -d "$BASE_DIR/bin/$dir" ] || continue
+        while IFS= read -r path; do
+            name="$(basename "$path")"
+            if [ -z "${seen[$name]:-}" ]; then
+                seen[$name]=1
+                names+=("$name")
+            fi
+        done < <(find "$BASE_DIR/bin/$dir" -maxdepth 1 -name "*tests" ! -name 'gpu_*' -type f -executable)
+    done
+    TEST_EXECUTABLES=()
+    if [ ${#names[@]} -gt 0 ]; then
+        mapfile -t names < <(printf '%s\n' "${names[@]}" | sort)
+        for name in "${names[@]}"; do
+            TEST_EXECUTABLES+=("$(find_built_binary "$BASE_DIR" "$name")")
+        done
+    fi
+fi
 
 if [ ${#TEST_EXECUTABLES[@]} -eq 0 ]; then
-    echo -e "${RED}Error: No test executables found in $TEST_DIR${NC}"
+    echo -e "${RED}Error: No test executables found${NC}"
     exit 1
 fi
 
@@ -110,7 +133,11 @@ START_TIME=$(date +%s)
 echo "=========================================="
 echo "VoidLight-Framework Memory Profiler"
 echo "=========================================="
-echo "Test directory: $TEST_DIR"
+if [ -n "$TEST_DIR" ]; then
+    echo "Test directory: $TEST_DIR"
+else
+    echo "Test directory: newest under bin/{debug,release,profile,releasesafe}"
+fi
 echo "Output directory: $OUTPUT_DIR"
 echo "Total tests: $TOTAL_TESTS"
 echo "Started: $(date)"

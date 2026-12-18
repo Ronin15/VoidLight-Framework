@@ -178,8 +178,8 @@ export TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan_suppressions.txt"
 - **Runtime diagnostics with Profile build** (Valgrind-compatible optimized):
   ```bash
   cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Profile && ninja -C build
-  ./tests/valgrind/runtime_cache_analysis.sh --profile 300   # MPKI analysis
-  ./tests/valgrind/runtime_memory_analysis.sh --profile 300  # Memory analysis
+  ./tests/valgrind/runtime_cache_analysis.sh 300   # MPKI analysis
+  ./tests/valgrind/runtime_memory_analysis.sh 300  # Memory analysis
   ```
 - ASAN/TSAN remain the primary fast memory and race gates; Valgrind is for targeted deeper diagnostics
 - See [tests/valgrind/README.md](tests/valgrind/README.md) for target policy and usage

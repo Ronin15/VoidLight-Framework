@@ -206,7 +206,9 @@ run_test_script() {
   # Run the script with provided arguments
   if [ "$ERRORS_ONLY" = true ]; then
     # Redirect all output to temp file, preserve exit code
-    local temp_output=$(mktemp)
+    mkdir -p "${PROJECT_ROOT}/.grok/tmp"
+    local temp_output
+    temp_output=$(mktemp "${PROJECT_ROOT}/.grok/tmp/run_all_tests.XXXXXX")
     $script $args >"$temp_output" 2>&1
     local result=$?
     

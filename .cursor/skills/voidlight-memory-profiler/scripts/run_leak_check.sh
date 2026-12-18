@@ -8,7 +8,7 @@ set -e
 # Configuration
 BASE_DIR="${BASE_DIR:-$(pwd)}"
 OUTPUT_DIR="${OUTPUT_DIR:-$BASE_DIR/test_results/memory_profiles}"
-TEST_DIR="${TEST_DIR:-$BASE_DIR/bin/debug}"
+TEST_DIR="${TEST_DIR:-}"
 
 # Colors
 RED='\033[0;31m'
@@ -67,10 +67,59 @@ mkdir -p "$OUTPUT_DIR"
 # Find matching test executables
 # GPU/device tests need a display/device and produce driver noise under
 # valgrind (tests/valgrind/README.md) - skip them unless explicitly requested.
+source "$BASE_DIR/tests/test_scripts/find_built_binary.sh"
+
+collect_test_executables() {
+    local pattern="$1"
+    local skip_gpu="$2"
+    local dir path name
+    local -a names=()
+    declare -A seen=()
+
+    if [ -n "$TEST_DIR" ]; then
+        if [ "$skip_gpu" = "1" ]; then
+            mapfile -t TEST_EXECUTABLES < <(find "$TEST_DIR" -maxdepth 1 -name "$pattern" ! -name 'gpu_*' -type f -executable | sort)
+        else
+            mapfile -t TEST_EXECUTABLES < <(find "$TEST_DIR" -maxdepth 1 -name "$pattern" -type f -executable | sort)
+        fi
+        return
+    fi
+
+    for dir in debug release profile releasesafe; do
+        [ -d "$BASE_DIR/bin/$dir" ] || continue
+        if [ "$skip_gpu" = "1" ]; then
+            while IFS= read -r path; do
+                name="$(basename "$path")"
+                if [ -z "${seen[$name]:-}" ]; then
+                    seen[$name]=1
+                    names+=("$name")
+                fi
+            done < <(find "$BASE_DIR/bin/$dir" -maxdepth 1 -name "$pattern" ! -name 'gpu_*' -type f -executable)
+        else
+            while IFS= read -r path; do
+                name="$(basename "$path")"
+                if [ -z "${seen[$name]:-}" ]; then
+                    seen[$name]=1
+                    names+=("$name")
+                fi
+            done < <(find "$BASE_DIR/bin/$dir" -maxdepth 1 -name "$pattern" -type f -executable)
+        fi
+    done
+
+    TEST_EXECUTABLES=()
+    if [ ${#names[@]} -eq 0 ]; then
+        return
+    fi
+    mapfile -t names < <(printf '%s\n' "${names[@]}" | sort)
+    for name in "${names[@]}"; do
+        TEST_EXECUTABLES+=("$(find_built_binary "$BASE_DIR" "$name")")
+    done
+}
+
 if [ -z "$1" ]; then
-    mapfile -t TEST_EXECUTABLES < <(find "$TEST_DIR" -maxdepth 1 -name "$TEST_PATTERN" ! -name 'gpu_*' -type f -executable | sort)
+    collect_test_executables "$TEST_PATTERN" 1
 else
-    mapfile -t TEST_EXECUTABLES < <(find "$TEST_DIR" -maxdepth 1 -name "$TEST_PATTERN" -type f -executable | sort)
+    collect_test_executables "$TEST_PATTERN" 0
 fi
 
 VALGRIND_SUPP_ARGS=()

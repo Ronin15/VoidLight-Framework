@@ -173,9 +173,7 @@ ctest --test-dir build --output-on-failure -LE benchmark             # Core suit
 
 # AI benchmark test examples with automatic threading
 ./tests/test_scripts/run_ai_benchmark.sh                                   # Full realistic benchmark suite
-./tests/test_scripts/run_ai_benchmark.sh --realistic-only                  # Clean realistic performance tests
-./tests/test_scripts/run_ai_benchmark.sh --stress-test                     # 100K entity stress test only
-./tests/test_scripts/run_ai_benchmark.sh --threshold-test                  # Threading threshold validation (200 entities)
+./tests/test_scripts/run_ai_benchmark.sh --verbose                         # Detailed test output
 
 # Save manager test examples with BinarySerializer
 ./tests/test_scripts/run_save_tests.sh --save-test                         # Basic save/load operations

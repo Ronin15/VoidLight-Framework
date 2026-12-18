@@ -13,8 +13,8 @@
 # Duration: Time in seconds (default: 300)
 #
 # Examples:
-#   ./runtime_memory_analysis.sh                  # Debug build, 5 minutes
-#   ./runtime_memory_analysis.sh 600              # Debug build, 10 minutes
+#   ./runtime_memory_analysis.sh                  # already-built binary, 5 minutes
+#   ./runtime_memory_analysis.sh 600              # already-built binary, 10 minutes
 
 set -e
 
@@ -77,12 +77,7 @@ LOG_FILE="${RESULTS_DIR}/runtime_analysis_current_${TIMESTAMP}.log"
 SUMMARY_FILE="${RESULTS_DIR}/runtime_summary_current_${TIMESTAMP}.txt"
 REPORT_FILE="${RESULTS_DIR}/runtime_report_current_${TIMESTAMP}.md"
 
-# Format build type for display
-BUILD_TYPE_UPPER=$(echo "current" | tr '[:lower:]' '[:upper:]')
-case "current" in
-    "profile") BUILD_COLOR="${CYAN}" ;;
-    *) BUILD_COLOR="${YELLOW}" ;;  # debug
-esac
+CONFIG_DIR="$(basename "$(dirname "${EXECUTABLE}")")"
 
 echo -e "${BOLD}${BLUE}╔══════════════════════════════════════════════════════════════╗${NC}"
 echo -e "${BOLD}${BLUE}║           SDL3 VoidLight-Framework Runtime Memory Analysis          ║${NC}"
@@ -90,7 +85,7 @@ echo -e "${BOLD}${BLUE}║                                                      
 echo -e "${BOLD}${BLUE}║  Extended duration memory leak and error detection          ║${NC}"
 echo -e "${BOLD}${BLUE}╚══════════════════════════════════════════════════════════════╝${NC}"
 echo ""
-echo -e "${BOLD}Build Type: ${BUILD_COLOR}${BUILD_TYPE_UPPER}${NC}"
+echo -e "${BOLD}Config: ${CONFIG_DIR}${NC}"
 echo -e "${CYAN}Analysis Timestamp: ${TIMESTAMP}${NC}"
 echo -e "${CYAN}Runtime Duration: ${RUNTIME} seconds ($(($RUNTIME / 60)) minutes)${NC}"
 echo -e "${CYAN}Executable: ${EXECUTABLE}${NC}"

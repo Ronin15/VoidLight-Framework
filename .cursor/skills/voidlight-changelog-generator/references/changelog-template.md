@@ -142,7 +142,7 @@ ninja -C build
 ## Commit History
 
 ```bash
-[git log --oneline main..HEAD output]
+[git log --oneline origin/main...HEAD output]
 ```
 
 ### Suggested merge message

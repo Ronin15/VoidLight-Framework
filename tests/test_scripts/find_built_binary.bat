@@ -5,11 +5,8 @@ set "VL_ROOT=%~1"
 set "VL_NAME=%~2"
 if /i not "%VL_NAME:~-4%"==".exe" set "VL_NAME=%VL_NAME%.exe"
 
-for /f "delims=" %%F in ('dir /b /s /a-d /o-d "%VL_ROOT%\bin\%VL_NAME%" 2^>nul') do (
-    if not defined FOUND_BINARY (
-        echo %%~dpF.| findstr /i /c:"\bin\debug\." /c:"\bin\release\." /c:"\bin\profile\." /c:"\bin\releasesafe\." >nul
-        if not errorlevel 1 set "FOUND_BINARY=%%F"
-    )
+for /f "usebackq delims=" %%F in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$best = $null; foreach ($dir in @('debug','release','profile','releasesafe')) { $path = Join-Path $env:VL_ROOT ('bin\' + $dir + '\' + $env:VL_NAME); if (Test-Path -LiteralPath $path) { $item = Get-Item -LiteralPath $path; if ($null -eq $best -or $item.LastWriteTimeUtc -gt $best.LastWriteTimeUtc) { $best = $item } } }; if ($null -ne $best) { $best.FullName }"`) do (
+    set "FOUND_BINARY=%%F"
 )
 
 if not defined FOUND_BINARY (

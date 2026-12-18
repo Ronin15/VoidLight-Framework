@@ -68,8 +68,8 @@ This guide addresses common issues you might encounter when working with our tes
 
 ## If you still have issues:
 
-1. Clean the build completely: `./tests/test_scripts/run_all_tests.sh --clean-all` or `./tests/test_scripts/run_save_tests.sh --clean-all`
-2. Run the tests with verbose output: `./bin/debug/save_manager_tests --log_level=all`
+1. Configure and build with CMake/Ninja: `cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug && ninja -C build`
+2. Run the already-built binary or runner: `./bin/debug/save_manager_tests --log_level=all` or `./tests/test_scripts/run_save_tests.sh`
 3. Check the console output for detailed error messages
 4. Verify the test formatting by running: `./bin/debug/ai_optimization_tests --list_content`
 5. For thread-safety tests, run with additional options: `--catch_system_errors=no --no_result_code`
@@ -85,7 +85,7 @@ If you need to modify the tests:
 1. Update `tests/mocks/MockPlayer.hpp` if you're changing player-related tests
 2. Edit the test files to add or modify test cases
 3. Follow the standard Boost.Test patterns shown in existing tests
-4. Run with `--clean` to ensure changes are compiled: `./tests/test_scripts/run_save_tests.sh --clean`
+4. Configure and build with CMake/Ninja, then run the already-built binary or runner
 
 ## Boost Test Framework Reference
 

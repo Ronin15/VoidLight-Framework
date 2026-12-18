@@ -25,7 +25,7 @@ strip() { sed 's/\x1b\[[0-9;]*m//g' "$1"; }
 | 3 | `pathfinder_benchmark` | `pathfinder_benchmark_results.txt` (overwritten each run) |
 | 4 | `event_manager_scaling_benchmark` | `event_scaling_benchmark_output.txt` (overwritten) |
 | 5 | `particle_manager_performance_tests` | `particle_benchmark_performance_metrics.txt`, `particle_benchmark.csv`, `particle_benchmark_<ts>.txt`, `particle_manager/particle_manager_performance_tests_output.txt` |
-| 6 | `gpu_frame_timing_benchmark` | `test_results/gpu/gpu_frame_timing_benchmark_{debug,release}.txt` |
+| 6 | `gpu_frame_timing_benchmark` | `test_results/gpu/gpu_frame_timing_benchmark_current.txt` |
 | 7 | `simd_performance_benchmark` | stdout only — capture with `--verbose ... \| tee test_results/simd_benchmark_current.txt` |
 | 8 | `integrated_system_benchmark` | stdout only — capture with `\| tee test_results/integrated_benchmark_current.txt` |
 | 9 | `background_simulation_manager_benchmark` | `background_simulation_benchmark_<ts>.txt`, `background_simulation_benchmark_current.txt` |
@@ -66,7 +66,7 @@ test_results/baseline/
 ├── pathfinder_benchmark_results.txt
 ├── event_scaling_benchmark_output.txt
 ├── particle_benchmark_performance_metrics.txt
-├── gpu_frame_timing_benchmark_debug.txt
+├── gpu_frame_timing_benchmark_current.txt
 ├── background_simulation_benchmark_current.txt
 ├── adaptive_threading_analysis_current.txt
 └── projectile_scaling_current.txt
@@ -201,11 +201,11 @@ cat test_results/particle_benchmark.csv
 Note: `HighCountBench` targets 10K/25K/50K but actual counts land near 100K in all three
 rows (see `actual=` in the output); compare the update averages, not the target labels.
 
-### 6. GPU Frame Timing (`gpu/gpu_frame_timing_benchmark_<debug|release>.txt`)
+### 6. GPU Frame Timing (`gpu/gpu_frame_timing_benchmark_current.txt`)
 
 ```bash
 grep -E 'Mode:|Quads/frame:|Avg frame time:|Avg swapchain:|Avg GPU upload:|Avg GPU submit:' \
-  test_results/gpu/gpu_frame_timing_benchmark_debug.txt
+  test_results/gpu/gpu_frame_timing_benchmark_current.txt
 ```
 Frame and swapchain times are VSync-bound (~16.6ms at 60Hz); regressions show in upload
 and submit. Environment-sensitive: the script skips if the executable is not built, and

@@ -28,9 +28,10 @@ slice-complete check. ASan and TSan are mutually exclusive builds.
 
 ## Bundled scripts (`scripts/`, run from repo root)
 
-- `run_leak_check.sh [PATTERN]` — ad-hoc memcheck over `bin/debug/<PATTERN>`
-  (default `*tests`, skips `gpu_*`), uses `tests/valgrind/valgrind_suppressions.supp`,
-  logs to `test_results/memory_profiles/`.
+- `run_leak_check.sh [PATTERN]` — ad-hoc memcheck over the newest already-built
+  `<PATTERN>` under `bin/{debug,release,profile,releasesafe}` (default `*tests`,
+  skips `gpu_*`), uses `tests/valgrind/valgrind_suppressions.supp`, logs to
+  `test_results/memory_profiles/`.
 - `run_massif_all_tests.sh [-o DIR] [-t DIR] [-v]` — massif + `ms_print` over
   all non-GPU `*tests` (tens of minutes).
 - `parse_massif.py` — summarizes `*_massif_report.txt` in `$OUTPUT_DIR`

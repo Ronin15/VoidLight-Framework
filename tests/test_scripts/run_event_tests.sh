@@ -75,7 +75,7 @@ for EXEC in "${EXECUTABLES[@]}"; do
 
   
   # Run the tests with only the reliable tests
-  echo -e "${GREEN}Build successful. Running $EXEC...${NC}"
+  echo -e "${GREEN}Running already-built binary $EXEC...${NC}"
   echo -e "${BLUE}====================================${NC}"
   
     # Run all tests

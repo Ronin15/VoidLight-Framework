@@ -13,8 +13,8 @@
 # Duration: Time in seconds (default: 180)
 #
 # Examples:
-#   ./runtime_cache_analysis.sh                  # Debug build, 3 minutes
-#   ./runtime_cache_analysis.sh 300              # Debug build, 5 minutes
+#   ./runtime_cache_analysis.sh                  # already-built binary, 3 minutes
+#   ./runtime_cache_analysis.sh 300              # already-built binary, 5 minutes
 
 set -e
 
@@ -106,12 +106,8 @@ declare -A BENCHMARKS=(
     ["branch_average"]="10.0"
 )
 
-# Format build type for display
-BUILD_TYPE_UPPER=$(echo "current" | tr '[:lower:]' '[:upper:]')
-case "current" in
-    "profile") BUILD_COLOR="${CYAN}" ;;
-    *) BUILD_COLOR="${YELLOW}" ;;  # debug
-esac
+CONFIG_DIR="$(basename "$(dirname "${EXECUTABLE}")")"
+BUILD_TYPE_UPPER=$(echo "${CONFIG_DIR}" | tr '[:lower:]' '[:upper:]')
 
 echo -e "${BOLD}${PURPLE}╔══════════════════════════════════════════════════════════════╗${NC}"
 echo -e "${BOLD}${PURPLE}║         SDL3 VoidLight-Framework Runtime Cache Analysis            ║${NC}"
@@ -119,7 +115,7 @@ echo -e "${BOLD}${PURPLE}║                                                    
 echo -e "${BOLD}${PURPLE}║  Extended duration cache performance profiling              ║${NC}"
 echo -e "${BOLD}${PURPLE}╚══════════════════════════════════════════════════════════════╝${NC}"
 echo ""
-echo -e "${BOLD}Build Type: ${BUILD_COLOR}${BUILD_TYPE_UPPER}${NC}"
+echo -e "${BOLD}Config: ${CONFIG_DIR}${NC}"
 echo -e "${CYAN}Analysis Timestamp: ${TIMESTAMP}${NC}"
 echo -e "${CYAN}Runtime Duration: ${RUNTIME} seconds ($(($RUNTIME / 60)) minutes)${NC}"
 echo -e "${CYAN}Executable: ${EXECUTABLE}${NC}"
@@ -312,7 +308,7 @@ LL_MISSES_FMT=$(format_number "${TOTAL_LL_MISSES}")
 BRANCH_MISSES_FMT=$(format_number "${BRANCH_MISSES}")
 
 # Generate summary file (different format for profile vs debug)
-if [[ "current" == "profile" ]]; then
+if [[ "${CONFIG_DIR}" == "profile" ]]; then
     cat > "${SUMMARY_FILE}" << EOF
 SDL3 VoidLight-Framework Runtime Cache Analysis Summary
 ================================================
@@ -371,7 +367,7 @@ EOF
 fi
 
 # Generate markdown report (different format for profile vs debug)
-if [[ "current" == "profile" ]]; then
+if [[ "${CONFIG_DIR}" == "profile" ]]; then
     cat > "${REPORT_FILE}" << EOF
 # SDL3 VoidLight-Framework Runtime Cache Analysis Report
 
@@ -642,7 +638,7 @@ color_level() {
     esac
 }
 
-if [[ "current" == "profile" ]]; then
+if [[ "${CONFIG_DIR}" == "profile" ]]; then
     # Profile build: Show MPKI analysis (more meaningful for optimized code)
     echo -e "${BOLD}Key Metrics (Instructions Executed: ${I_REFS_FMT}):${NC}"
     echo ""
@@ -661,7 +657,7 @@ if [[ "current" == "profile" ]]; then
     echo -e "  ${CYAN}LLC misses are most expensive (~200 CPU cycles each)${NC}"
     echo ""
 else
-    # Debug build: Show traditional miss rate analysis
+    # Show traditional miss rate analysis
     echo -e "${BOLD}Cache Performance Summary:${NC}"
     echo ""
     printf "  %-20s %15s %12s\n" "Cache Level" "Miss Rate" "Assessment"

@@ -22,7 +22,7 @@ Read on demand:
    ls -lt test_results/*_current.txt test_results/pathfinder_benchmark_results.txt \
      test_results/event_scaling_benchmark_output.txt \
      test_results/particle_benchmark_performance_metrics.txt \
-     test_results/gpu/gpu_frame_timing_benchmark_*.txt 2>/dev/null
+     test_results/gpu/gpu_frame_timing_benchmark_current.txt 2>/dev/null
    cat test_results/baseline/baseline_metadata.txt
    ```
    Record per file: mtime, build mode (header line in most outputs), platform. Flag

@@ -368,11 +368,12 @@ find_global_hotspots() {
     echo -e "${BOLD}${RED}=== Global Performance Hotspots ===${NC}"
     echo ""
     
-    # Create temporary files for different test categories
-    local all_functions="/tmp/all_functions.txt"
-    local core_functions="/tmp/core_functions.txt"
-    local threading_functions="/tmp/threading_functions.txt"
-    local scaling_functions="/tmp/scaling_functions.txt"
+    local scratch_dir="${PROJECT_ROOT}/.grok/tmp"
+    mkdir -p "${scratch_dir}"
+    local all_functions="${scratch_dir}/all_functions.txt"
+    local core_functions="${scratch_dir}/core_functions.txt"
+    local threading_functions="${scratch_dir}/threading_functions.txt"
+    local scaling_functions="${scratch_dir}/scaling_functions.txt"
     
     rm -f "$all_functions" "$core_functions" "$threading_functions" "$scaling_functions"
     
@@ -515,7 +516,9 @@ EOF
     echo "" >> "${ANALYSIS_REPORT}"
     
     # Add function analysis summaries to report
-    local temp_file="/tmp/report_functions.txt"
+    local scratch_dir="${PROJECT_ROOT}/.grok/tmp"
+    mkdir -p "${scratch_dir}"
+    local temp_file="${scratch_dir}/report_functions.txt"
     rm -f "$temp_file"
     
     for file in "${summary_files[@]}"; do

@@ -163,25 +163,6 @@
             "detail": "Clean build artifacts"
         },
         {
-            "label": "Run Tests (Windows)",
-            "type": "shell",
-            "command": "powershell",
-            "args": [
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                "${workspaceFolder}/run_all_tests.ps1"
-            ],
-            "group": "test",
-            "presentation": {
-                "echo": true,
-                "reveal": "always",
-                "focus": false,
-                "panel": "shared"
-            },
-            "detail": "Run all project tests on Windows"
-        },
-        {
             "label": "Run Tests (Windows Batch)",
             "type": "shell",
             "command": "${workspaceFolder}/run_all_tests.bat",

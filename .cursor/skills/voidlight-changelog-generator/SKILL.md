@@ -23,14 +23,14 @@ Ask only what the request left open.
 
 ```bash
 git rev-parse --abbrev-ref HEAD
-git log --oneline main..HEAD
-git log --format='%ad' --date=short main..HEAD | sort | sed -n '1p;$p'   # date range
-git diff --shortstat main...HEAD
-git diff --stat main...HEAD | tail -n 40
-git diff --name-status main...HEAD
+git log --oneline origin/main...HEAD
+git log --format='%ad' --date=short origin/main...HEAD | sort | sed -n '1p;$p'   # date range
+git diff --shortstat origin/main...HEAD
+git diff --stat origin/main...HEAD | tail -n 40
+git diff --name-status origin/main...HEAD
 ```
 
-Read diffs for the high-signal files (`git diff main...HEAD -- <path>`) rather than whole
+Read diffs for the high-signal files (`git diff origin/main...HEAD -- <path>`) rather than whole
 files. Group changes by system (`src/<subsystem>/`, `include/<subsystem>/`, `tests/`, `docs/`,
 `res/`). Note per-frame allocation changes, buffer reuse, WorkerBudget/ThreadSystem changes,
 event handler ownership, and API/behavior changes — use `AGENTS.md` rules as the lens,
@@ -52,7 +52,7 @@ the Branch/PR gate. Record exact commands and results.
 
 ## Step 4 — Architect review (only if requested)
 
-Launch **game-systems-architect** on `git diff main...HEAD`. Ask for architecture coherence,
+Launch **game-systems-architect** on `git diff origin/main...HEAD`. Ask for architecture coherence,
 performance (per-frame allocations, buffer reuse), thread safety, cross-system integration,
 and compliance with `AGENTS.md` and `.cursor/rules/`. Request grades /10 per category, an
 overall /100, strengths, observations, and recommended actions.
