@@ -39,6 +39,7 @@
 #include "managers/ResourceTemplateManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -1350,6 +1351,165 @@ BOOST_AUTO_TEST_CASE(TestPlayerFactionStandingSidecarLifetime) {
     BOOST_REQUIRE(reusedIdx != SIZE_MAX);
     edm.prepareForStateTransition();
     BOOST_CHECK_EQUAL(edm.getPlayerFactionStanding(reusedIdx, 1), 0);
+}
+
+BOOST_AUTO_TEST_CASE(TestRestorePlayerStandingReplacesSeedForMatchingWorld) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9301, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.adjustPlayerStanding(player, 1, -50);
+    aiMgr.adjustPlayerStanding(player, 0, 15);
+
+    std::array<int8_t, 16> scores{};
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        scores[faction] = aiMgr.getPlayerStanding(player, faction);
+    }
+
+    edm.destroyEntity(player);
+    edm.processDestructionQueue();
+
+    EntityHandle newPlayer = edm.registerPlayer(9302, Vector2D(10.0f, 10.0f));
+    BOOST_REQUIRE(newPlayer.isValid());
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(newPlayer, 1), 0);
+
+    aiMgr.restorePlayerFactionStanding(newPlayer, "world_a", scores, "world_a");
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(newPlayer, 1), -50);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(newPlayer, 0), 15);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(newPlayer, 2), 0);
+
+    aiMgr.restorePlayerFactionStanding(newPlayer, "world_a", scores, "world_a");
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(newPlayer, 1), -50);
+}
+
+BOOST_AUTO_TEST_CASE(TestRestorePlayerStandingMismatchWorldStartsAtZero) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9303, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.adjustPlayerStanding(player, 1, -50);
+
+    std::array<int8_t, 16> scores{};
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        scores[faction] = aiMgr.getPlayerStanding(player, faction);
+    }
+    BOOST_REQUIRE_EQUAL(scores[1], -50);
+
+    EntityHandle mismatched = edm.registerPlayer(9304, Vector2D(20.0f, 20.0f));
+    BOOST_REQUIRE(mismatched.isValid());
+    aiMgr.restorePlayerFactionStanding(mismatched, "world_a", scores, "world_b");
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(mismatched, faction), 0);
+    }
+
+    EntityHandle emptyId = edm.registerPlayer(9305, Vector2D(30.0f, 30.0f));
+    BOOST_REQUIRE(emptyId.isValid());
+    aiMgr.restorePlayerFactionStanding(emptyId, "", scores, "world_a");
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(emptyId, faction), 0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TestRestoreDoesNotWriteWildlifeScores) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9306, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.setPlayerHandle(player);
+
+    EntityHandle wolf = edm.createAnimal(Vector2D(40.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm.createAnimal(Vector2D(80.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    aiMgr.assignBehavior(wolf, "Wander");
+    aiMgr.assignBehavior(deer, "Wander");
+
+    const size_t wolfIdx = edm.getIndex(wolf);
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE(wolfIdx != SIZE_MAX);
+    BOOST_REQUIRE(deerIdx != SIZE_MAX);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfIdx) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(deerIdx) == FactionStance::Neutral);
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Gift, player, wolf);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfIdx) == FactionStance::Neutral);
+
+    std::array<int8_t, 16> scores{};
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        scores[faction] = aiMgr.getPlayerStanding(player, faction);
+    }
+
+    edm.destroyEntity(wolf);
+    edm.processDestructionQueue();
+
+    EntityHandle newWolf = edm.createAnimal(Vector2D(40.0f, 0.0f), "Wolf", "Adult");
+    BOOST_REQUIRE(newWolf.isValid());
+    aiMgr.assignBehavior(newWolf, "Wander");
+    const size_t newWolfIdx = edm.getIndex(newWolf);
+    BOOST_REQUIRE(newWolfIdx != SIZE_MAX);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(newWolfIdx) == FactionStance::Hostile);
+
+    aiMgr.restorePlayerFactionStanding(player, "world_a", scores, "world_a");
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 1), scores[1]);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(newWolfIdx) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(deerIdx) == FactionStance::Neutral);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, kMonsterFactionId), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 15), 0);
+}
+
+BOOST_AUTO_TEST_CASE(TestRestoreThenSetPlayerHandleResyncsCollision) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle playerA = edm.registerPlayer(9307, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(playerA.isValid());
+    aiMgr.setPlayerHandle(playerA);
+
+    EntityHandle warrior = edm.createNPCWithRaceClass(
+        Vector2D(100.0f, 100.0f), "Human", "Warrior");
+    BOOST_REQUIRE(warrior.isValid());
+    const size_t warriorIdx = edm.getIndex(warrior);
+    BOOST_REQUIRE(warriorIdx != SIZE_MAX);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(warriorIdx).faction, 1);
+
+    aiMgr.adjustPlayerStanding(playerA, 1, AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_REQUIRE(aiMgr.getPlayerRelation(1) == FactionStance::Hostile);
+
+    std::array<int8_t, 16> scores{};
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        scores[faction] = aiMgr.getPlayerStanding(playerA, faction);
+    }
+
+    EntityHandle playerB = edm.registerPlayer(9308, Vector2D(8.0f, 8.0f));
+    BOOST_REQUIRE(playerB.isValid());
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(playerB, 1), 0);
+
+    aiMgr.restorePlayerFactionStanding(playerB, "world_a", scores, "world_a");
+    aiMgr.setPlayerHandle(playerB);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(warriorIdx).collisionLayers,
+        CollisionLayer::Layer_Enemy);
+
+    aiMgr.restorePlayerFactionStanding(playerB, "world_a", scores, "world_b");
+    aiMgr.setPlayerHandle(playerB);
+    BOOST_CHECK_NE(edm.getHotDataByIndex(warriorIdx).collisionLayers,
+        CollisionLayer::Layer_Enemy);
+}
+
+BOOST_AUTO_TEST_CASE(TestPreSliceStandingBlobLeavesDefaults) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9309, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+
+    std::array<int8_t, 16> emptyScores{};
+    aiMgr.restorePlayerFactionStanding(player, "", emptyScores, "world_a");
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, faction), 0);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(TestKillingMonsterOrAnimalLeavesHumanoidStandingUnchanged) {

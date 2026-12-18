@@ -57,6 +57,12 @@ bool SaveGameManager::save(const std::string& saveFileName, const Player& player
 
 bool SaveGameManager::save(const std::string& saveFileName,
     const Player& player, const DiscoverySaveBlob& discovery) {
+    return save(saveFileName, player, discovery, PlayerStandingSaveBlob{});
+}
+
+bool SaveGameManager::save(const std::string& saveFileName,
+    const Player& player, const DiscoverySaveBlob& discovery,
+    const PlayerStandingSaveBlob& standing) {
     if (discovery.bytes.size() > 65536) {
         SAVEGAME_ERROR("Discovery blob exceeds 65536 bytes");
         return false;
@@ -157,6 +163,32 @@ bool SaveGameManager::save(const std::string& saveFileName,
             }
         }
 
+        if (!writer.writeString(standing.worldId)) {
+            SAVEGAME_ERROR("Failed to write standing world id");
+            file.close();
+            return false;
+        }
+        const uint8_t scoreCount =
+            static_cast<uint8_t>(standing.scores.size());
+        if (scoreCount != 16) {
+            SAVEGAME_ERROR(std::format("Standing score count must be 16, got {}",
+                scoreCount));
+            file.close();
+            return false;
+        }
+        if (!writer.write(scoreCount)) {
+            SAVEGAME_ERROR("Failed to write standing score count");
+            file.close();
+            return false;
+        }
+        for (int8_t score : standing.scores) {
+            if (!writer.write(score)) {
+                SAVEGAME_ERROR("Failed to write standing scores");
+                file.close();
+                return false;
+            }
+        }
+
         // End of data section - calculate data size
         std::streampos dataEnd = file.tellp();
         uint32_t dataSize = static_cast<uint32_t>(dataEnd - dataStart);
@@ -181,13 +213,18 @@ bool SaveGameManager::saveToSlot(int slotNumber, const Player& player) {
 
 bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
     const DiscoverySaveBlob& discovery) {
+    return saveToSlot(slotNumber, player, discovery, PlayerStandingSaveBlob{});
+}
+
+bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
+    const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing) {
     if (slotNumber < 1) {
         SAVEGAME_ERROR(std::format("Invalid slot number: {}", slotNumber));
         return false;
     }
 
     std::string fileName = getSlotFileName(slotNumber);
-    return save(fileName, player, discovery);
+    return save(fileName, player, discovery, standing);
 }
 
 bool SaveGameManager::load(const std::string& saveFileName, Player& player) const {
@@ -197,7 +234,15 @@ bool SaveGameManager::load(const std::string& saveFileName, Player& player) cons
 
 bool SaveGameManager::load(const std::string& saveFileName,
     Player& player, DiscoverySaveBlob& discovery) const {
+    PlayerStandingSaveBlob ignored;
+    return load(saveFileName, player, discovery, ignored);
+}
+
+bool SaveGameManager::load(const std::string& saveFileName,
+    Player& player, DiscoverySaveBlob& discovery,
+    PlayerStandingSaveBlob& standing) const {
     discovery = DiscoverySaveBlob{};
+    standing = PlayerStandingSaveBlob{};
     // No need for null check with references - they're always valid
 
     // Check if the file exists
@@ -223,7 +268,7 @@ bool SaveGameManager::load(const std::string& saveFileName,
             return false;
         }
 
-        if (header.version != 1 && header.version != 2) {
+        if (header.version != 1 && header.version != 2 && header.version != 3) {
             SAVEGAME_ERROR(std::format("Unsupported save version: {}", header.version));
             file.close();
             return false;
@@ -239,10 +284,6 @@ bool SaveGameManager::load(const std::string& saveFileName,
             file.close();
             return false;
         }
-
-        // Apply position to player
-        player.setVelocity(Vector2D(0, 0)); // Reset velocity
-        player.setPosition(position);
 
         // Read textureID
         std::string textureID;
@@ -260,9 +301,6 @@ bool SaveGameManager::load(const std::string& saveFileName,
             return false;
         }
 
-        // Apply state to player
-        player.changeState(state);
-
         // Read level ID (not using it yet, but reading for future use)
         std::string levelID;
         if (!reader.readString(levelID)) {
@@ -271,43 +309,71 @@ bool SaveGameManager::load(const std::string& saveFileName,
             return false;
         }
 
-        if (header.version == 1) {
-            file.close();
-            SAVEGAME_INFO(std::format("Game loaded: {}", saveFileName));
-            return true;
-        }
-
-        if (!reader.readString(discovery.worldId)) {
-            SAVEGAME_ERROR("Error reading discovery world id");
-            file.close();
-            return false;
-        }
-        if (!reader.read(discovery.chunksX) || !reader.read(discovery.chunksY)) {
-            SAVEGAME_ERROR("Error reading discovery dimensions");
-            file.close();
-            return false;
-        }
-        uint32_t byteCount = 0;
-        if (!reader.read(byteCount)) {
-            SAVEGAME_ERROR("Error reading discovery byte count");
-            file.close();
-            return false;
-        }
-        if (byteCount > 65536) {
-            SAVEGAME_ERROR(std::format("Discovery byte count exceeds 65536: {}", byteCount));
-            file.close();
-            return false;
-        }
-        discovery.bytes.resize(byteCount);
-        if (byteCount > 0) {
-            file.read(reinterpret_cast<char*>(discovery.bytes.data()),
-                static_cast<std::streamsize>(byteCount));
-            if (!file.good() || file.gcount() != static_cast<std::streamsize>(byteCount)) {
-                SAVEGAME_ERROR("Error reading discovery bytes");
+        if (header.version >= 2) {
+            if (!reader.readString(discovery.worldId)) {
+                SAVEGAME_ERROR("Error reading discovery world id");
                 file.close();
                 return false;
             }
+            if (!reader.read(discovery.chunksX) || !reader.read(discovery.chunksY)) {
+                SAVEGAME_ERROR("Error reading discovery dimensions");
+                file.close();
+                return false;
+            }
+            uint32_t byteCount = 0;
+            if (!reader.read(byteCount)) {
+                SAVEGAME_ERROR("Error reading discovery byte count");
+                file.close();
+                return false;
+            }
+            if (byteCount > 65536) {
+                SAVEGAME_ERROR(std::format("Discovery byte count exceeds 65536: {}", byteCount));
+                file.close();
+                return false;
+            }
+            discovery.bytes.resize(byteCount);
+            if (byteCount > 0) {
+                file.read(reinterpret_cast<char*>(discovery.bytes.data()),
+                    static_cast<std::streamsize>(byteCount));
+                if (!file.good() || file.gcount() != static_cast<std::streamsize>(byteCount)) {
+                    SAVEGAME_ERROR("Error reading discovery bytes");
+                    file.close();
+                    return false;
+                }
+            }
         }
+
+        if (header.version >= 3) {
+            if (!reader.readString(standing.worldId)) {
+                SAVEGAME_ERROR("Error reading standing world id");
+                file.close();
+                return false;
+            }
+            uint8_t scoreCount = 0;
+            if (!reader.read(scoreCount)) {
+                SAVEGAME_ERROR("Error reading standing score count");
+                file.close();
+                return false;
+            }
+            if (scoreCount != 16) {
+                SAVEGAME_ERROR(std::format("Standing score count must be 16, got {}",
+                    scoreCount));
+                file.close();
+                return false;
+            }
+            for (int8_t& score : standing.scores) {
+                if (!reader.read(score)) {
+                    SAVEGAME_ERROR("Error reading standing scores");
+                    file.close();
+                    return false;
+                }
+            }
+        }
+
+        // Apply player fields only after the full slot has been read.
+        player.setVelocity(Vector2D(0, 0)); // Reset velocity
+        player.setPosition(position);
+        player.changeState(state);
 
         file.close();
 
@@ -326,13 +392,19 @@ bool SaveGameManager::loadFromSlot(int slotNumber, Player& player) const {
 
 bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
     DiscoverySaveBlob& discovery) const {
+    PlayerStandingSaveBlob ignored;
+    return loadFromSlot(slotNumber, player, discovery, ignored);
+}
+
+bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
+    DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing) const {
     if (slotNumber < 1) {
         SAVEGAME_ERROR(std::format("Invalid slot number: {}", slotNumber));
         return false;
     }
 
     std::string fileName = getSlotFileName(slotNumber);
-    return load(fileName, player, discovery);
+    return load(fileName, player, discovery, standing);
 }
 
 bool SaveGameManager::deleteSave(const std::string& saveFileName) const {
@@ -624,7 +696,7 @@ bool SaveGameManager::writeHeader(std::ofstream& file,
     // Initialize signature using the same constant
     std::memcpy(header.signature, SAVE_SIGNATURE,
         SAVE_SIGNATURE_SIZE);
-    header.version = 2;
+    header.version = 3;
     header.timestamp =
         std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     header.dataSize = dataSize;

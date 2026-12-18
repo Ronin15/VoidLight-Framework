@@ -856,6 +856,13 @@ public:
      */
     void addPlayerFactionStanding(size_t edmIndex, uint8_t faction, int8_t delta);
 
+    /**
+     * @brief Replace the 16 player standing scores. Storage only: bounds-check,
+     *        apply(), copy. No clamp and no relation policy.
+     */
+    void replacePlayerFactionStanding(size_t edmIndex,
+        const std::array<int8_t, PlayerFactionStanding::FACTION_COUNT>& scores);
+
     // ========================================================================
     // NPC NEED SIDECAR ACCESS (SparseSidecar<NpcNeedData>)
     // Storage only; need growth, threshold, and backoff are Behaviors:: policy.

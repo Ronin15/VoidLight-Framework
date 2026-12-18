@@ -36,6 +36,7 @@
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -264,6 +265,20 @@ public:
    */
     void adjustPlayerStanding(EntityHandle playerHandle, uint8_t towardFaction, int8_t delta);
     [[nodiscard]] int8_t getPlayerStanding(EntityHandle playerHandle, uint8_t faction) const;
+    /**
+     * @brief Replace player faction standing from a saved blob. Main thread only.
+     * @details No-op unless player is a live EntityKind::Player and scores.size()
+     *          is 16. Empty savedWorldId or a mismatch with currentWorldId
+     *          replaces all 16 scores with 0. Otherwise each score is clamped to
+     *          [PLAYER_STANDING_MIN, PLAYER_STANDING_MAX] and the sidecar row is
+     *          replaced. If player is the current handle, resyncs all 16 humanoid
+     *          factions. Does not write PlayerCreatureRelation and does not emit
+     *          StanceChangedEvent.
+     */
+    void restorePlayerFactionStanding(EntityHandle player,
+        std::string_view savedWorldId,
+        std::span<const int8_t> scores,
+        std::string_view currentWorldId);
     /**
    * @brief Relation of an NPC faction toward the current player handle, derived
    *        from standing. Neutral without a player or for an out-of-range

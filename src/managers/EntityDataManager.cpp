@@ -3605,6 +3605,17 @@ void EntityDataManager::addPlayerFactionStanding(size_t edmIndex, uint8_t factio
     standing.scores[faction] = static_cast<int8_t>(next);
 }
 
+void EntityDataManager::replacePlayerFactionStanding(size_t edmIndex,
+    const std::array<int8_t, PlayerFactionStanding::FACTION_COUNT>& scores) {
+    if (edmIndex >= m_hotData.size()) {
+        return;
+    }
+
+    PlayerFactionStanding& standing =
+        m_playerFactionStanding.apply(static_cast<uint32_t>(edmIndex));
+    standing.scores = scores;
+}
+
 // ============================================================================
 // NPC NEED SIDECAR ACCESS
 // ============================================================================

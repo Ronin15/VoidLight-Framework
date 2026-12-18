@@ -144,8 +144,8 @@ confirmation. Slice 12 (weather particle intensity) is complete. Slice 13
 (actor identity and distance rates) is complete. The systems-integrator
 pass for Slices 13–25 is done. Slice 14 (emotion policy) is complete.
 Slice 26 (background cognition load) is complete. The Slice 13/14 coarse-step Debug frame-time fix has landed, reviewed, and met the hot-path bar.
-Slice 15 (wildlife population) is complete.
-Slices 16–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
+Slice 15 (wildlife population) is complete. Slice 16 (persist player standing) is complete.
+Slices 17–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
@@ -1105,7 +1105,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: `world_population_tests`, `ai_manager_edm_integration_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Complete. World load places capped wildlife on the existing populate path; Monster and Animal player relation is a per-creature score seeded from kind data. Gate: `ninja -C build`; `world_population_tests` (17 cases); `ai_manager_edm_integration_tests` (56 cases); `entity_data_manager_tests` (100 cases); `behavior_functionality_tests` (141 cases); `background_simulation_manager_tests` (51 cases); `background_simulation_manager_benchmark` (7 cases).
+Status: Complete. World load places capped wildlife on the existing populate path; Monster and Animal player relation is a per-creature score seeded from kind data. Committed as `0fd2fa47`. Gate: `ninja -C build`; `world_population_tests` (17 cases); `ai_manager_edm_integration_tests` (56 cases); `entity_data_manager_tests` (100 cases); `behavior_functionality_tests` (141 cases); `background_simulation_manager_tests` (51 cases); `background_simulation_manager_benchmark` (7 cases).
 
 ## Slice 16: Persist player standing
 
@@ -1127,23 +1127,23 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: blob layout, version, and mismatch behavior
-- [ ] Save and load standing with the existing slot, keyed by `worldId`
-- [ ] An old slot without the block still loads
-- [ ] A loaded standing replaces the seed; it does not add to it
-- [ ] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/ai/AIManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: blob layout, version, and mismatch behavior
+- [x] Save and load standing with the existing slot, keyed by `worldId`
+- [x] An old slot without the block still loads
+- [x] A loaded standing replaces the seed; it does not add to it
+- [x] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/ai/AIManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Save, then load, restores each faction's standing for the same `worldId`
-- [ ] A different `worldId` starts from defaults
-- [ ] A pre-slice save still loads the player
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: save coverage and `ai_manager_edm_integration_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Save, then load, restores each faction's standing for the same `worldId`
+- [x] A different `worldId` starts from defaults
+- [x] A pre-slice save still loads the player
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: save coverage and `ai_manager_edm_integration_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 5, 11, and 15. Scheduled after Slice 15.
+Status: Complete. Version-3 saves store faction standing keyed by `worldId`; restore replaces the 16 scores; wildlife scores stay unsaved. Gate: `ninja -C build`; `save_manager_tests` (14 cases); `ai_manager_edm_integration_tests` (61 cases); `entity_data_manager_tests` (100 cases).
 
 ## Slice 17: Witnessed scores
 

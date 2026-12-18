@@ -46,4 +46,4 @@ Dot color is `AIManager::getPlayerRelation(settlement.faction)`, read again when
 
 ## Save
 
-Persistence is the version-2 tail on the existing `FORGESAVE` slot. The header layout, version rules, byte limit, and save/load overloads are in [SaveGameManager](../managers/SaveGameManager.md). `SaveGameManager` returns the blob and does not call `WorldManager`. Applying it is `WorldManager::restoreDiscovery`.
+Persistence is the discovery tail on the existing `FORGESAVE` slot. The header layout, version rules, byte limit, and save/load overloads are in [SaveGameManager](../managers/SaveGameManager.md). `SaveGameManager` returns the blob and does not call `WorldManager`. Applying it is `WorldManager::restoreDiscovery`.

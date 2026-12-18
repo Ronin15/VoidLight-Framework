@@ -379,9 +379,11 @@ slot reuse, destroy, `prepareForStateTransition()`, and `clean()`.
 ```cpp
 int8_t getPlayerFactionStanding(size_t edmIndex, uint8_t faction) const; // 0 if missing/oob
 void addPlayerFactionStanding(size_t edmIndex, uint8_t faction, int8_t delta); // clamp; lazy apply()
+void replacePlayerFactionStanding(size_t edmIndex,
+    const std::array<int8_t, PlayerFactionStanding::FACTION_COUNT>& scores);
 ```
 
-Storage only; the source of truth for humanoid NPC-faction relations toward the player. Incident deltas, clamp, and the derived Hostile/Neutral/Allied relation live on `AIManager` (main thread). Types header does not include AIManager. Cleared on slot destroy, reuse, `prepareForStateTransition()`, and `clean()`.
+Storage only; the source of truth for humanoid NPC-faction relations toward the player. `replacePlayerFactionStanding` bounds-checks the index, `apply()`s the sidecar, and copies 16 scores. It does not clamp and does not apply relation policy (`src/managers/EntityDataManager.cpp:3608-3616`). Incident deltas, clamp, worldId match, and the derived Hostile/Neutral/Allied relation live on `AIManager` (main thread), including `restorePlayerFactionStanding`. Types header does not include AIManager. Cleared on slot destroy, reuse, `prepareForStateTransition()`, and `clean()`.
 
 The player has no faction: `registerPlayer` sets `CharacterData::faction = CharacterData::NO_FACTION` (0xFF), and `setFaction` rejects `EntityKind::Player` with a warning. (The factory `factionOverride = 0xFF` "no override" parameter is unrelated.)
 

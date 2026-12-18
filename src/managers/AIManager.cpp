@@ -1603,6 +1603,41 @@ int8_t AIManager::getPlayerStanding(EntityHandle playerHandle, uint8_t faction) 
     return edm.getPlayerFactionStanding(idx, faction);
 }
 
+void AIManager::restorePlayerFactionStanding(EntityHandle player,
+    std::string_view savedWorldId,
+    std::span<const int8_t> scores,
+    std::string_view currentWorldId) {
+    if (scores.size() != PlayerFactionStanding::FACTION_COUNT) {
+        return;
+    }
+    if (!player.isValid()) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    const size_t idx = edm.getIndex(player);
+    if (idx == SIZE_MAX || edm.getHotDataByIndex(idx).kind != EntityKind::Player) {
+        return;
+    }
+
+    std::array<int8_t, PlayerFactionStanding::FACTION_COUNT> next{};
+    if (!savedWorldId.empty() && savedWorldId == currentWorldId) {
+        for (uint8_t faction = 0; faction < PlayerFactionStanding::FACTION_COUNT; ++faction) {
+            next[faction] = static_cast<int8_t>(std::clamp(
+                static_cast<int16_t>(scores[faction]),
+                static_cast<int16_t>(PLAYER_STANDING_MIN),
+                static_cast<int16_t>(PLAYER_STANDING_MAX)));
+        }
+    }
+    edm.replacePlayerFactionStanding(idx, next);
+
+    if (player == m_playerHandle) {
+        for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+            syncFactionCollisionTowardPlayer(faction);
+        }
+    }
+}
+
 FactionStance AIManager::getPlayerRelation(uint8_t faction) const {
     return relationFromStanding(getPlayerStanding(m_playerHandle, faction));
 }
