@@ -292,6 +292,55 @@ void abandonForageInventoryFull(size_t edmIndex, NpcNeedData& need) {
     restoreHomeRole(edmIndex);
 }
 
+bool restoreHarvestShed(size_t edmIndex, uint32_t inventoryIndex,
+    std::vector<InventoryResourceChange>& changes) {
+    auto& edm = EntityDataManager::Instance();
+
+    // Reverse restore. A failed add is logged; only units that stayed removed
+    // are reported, aggregated per handle against the post-rollback quantity.
+    struct StuckRemoval {
+        VoidLight::ResourceHandle handle{};
+        int amount{0};
+    };
+    std::vector<StuckRemoval> stuck;
+    bool rollbackFailed = false;
+    for (auto it = changes.rbegin(); it != changes.rend(); ++it) {
+        const int amount = it->oldQuantity - it->newQuantity;
+        if (amount <= 0) {
+            continue;
+        }
+        if (edm.addToInventory(inventoryIndex, it->resourceHandle, amount)) {
+            continue;
+        }
+        rollbackFailed = true;
+        AI_WARN(std::format(
+            "restoreHarvestShed: failed to restore {} units into inventory {} (edm {})",
+            amount, inventoryIndex, edmIndex));
+        bool merged = false;
+        for (auto& entry : stuck) {
+            if (entry.handle == it->resourceHandle) {
+                entry.amount += amount;
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) {
+            stuck.push_back({it->resourceHandle, amount});
+        }
+    }
+
+    changes.clear();
+    if (!rollbackFailed) {
+        return true;
+    }
+
+    for (const auto& entry : stuck) {
+        const int now = edm.getInventoryQuantity(inventoryIndex, entry.handle);
+        changes.push_back({entry.handle, now + entry.amount, now});
+    }
+    return false;
+}
+
 bool consumeForHarvest(size_t edmIndex, uint32_t inventoryIndex,
     VoidLight::ResourceHandle yieldResource, int required,
     std::vector<InventoryResourceChange>& outChanges) {
@@ -302,14 +351,6 @@ bool consumeForHarvest(size_t edmIndex, uint32_t inventoryIndex,
 
     auto& edm = EntityDataManager::Instance();
     const auto& templates = ResourceTemplateManager::Instance();
-
-    const auto resetNeed = [&edm, edmIndex]() {
-        if (NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(edmIndex))) {
-            need->pressure = 0.0f;
-            need->failCount = 0;
-            need->retryCooldown = 0.0f;
-        }
-    };
 
     const auto removeUnits = [&edm, inventoryIndex, &outChanges](
                                  VoidLight::ResourceHandle handle, int amount) {
@@ -383,61 +424,14 @@ bool consumeForHarvest(size_t edmIndex, uint32_t inventoryIndex,
         return edm.canAddToInventory(inventoryIndex, yieldResource, required);
     };
 
-    if (fits() && !outChanges.empty()) {
-        resetNeed();
-        return true;
-    }
     if (fits()) {
         return true;
     }
 
-    // Reverse restore. A failed add is logged; only units that stayed removed
-    // are reported, aggregated per handle against the post-rollback quantity.
-    struct StuckRemoval {
-        VoidLight::ResourceHandle handle{};
-        int amount{0};
-    };
-    std::vector<StuckRemoval> stuck;
-    bool rollbackFailed = false;
-    for (auto it = outChanges.rbegin(); it != outChanges.rend(); ++it) {
-        const int amount = it->oldQuantity - it->newQuantity;
-        if (amount <= 0) {
-            continue;
-        }
-        if (edm.addToInventory(inventoryIndex, it->resourceHandle, amount)) {
-            continue;
-        }
-        rollbackFailed = true;
-        AI_WARN(std::format(
-            "consumeForHarvest: failed to restore {} units into inventory {} (edm {})",
-            amount, inventoryIndex, edmIndex));
-        bool merged = false;
-        for (auto& entry : stuck) {
-            if (entry.handle == it->resourceHandle) {
-                entry.amount += amount;
-                merged = true;
-                break;
-            }
-        }
-        if (!merged) {
-            stuck.push_back({it->resourceHandle, amount});
-        }
-    }
-
-    outChanges.clear();
-    if (!rollbackFailed) {
+    if (restoreHarvestShed(edmIndex, inventoryIndex, outChanges)) {
         return false;
     }
-
-    for (const auto& entry : stuck) {
-        const int now = edm.getInventoryQuantity(inventoryIndex, entry.handle);
-        outChanges.push_back({entry.handle, now + entry.amount, now});
-    }
-    if (fits() && !outChanges.empty()) {
-        resetNeed();
-        return true;
-    }
-    return false;
+    return fits() && !outChanges.empty();
 }
 
 void initForage(size_t edmIndex, const VoidLight::ForageBehaviorConfig&,

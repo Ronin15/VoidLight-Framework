@@ -333,18 +333,28 @@ void abandonForageInventoryFull(size_t edmIndex, NpcNeedData& need);
  * slots (smallest quantity, lowest index on a tie) until the yield fits or
  * no such slot remains. Does not emit events, switch behavior, or commit.
  *
- * When the yield fits and at least one unit was removed, clears pressure,
- * failCount, and retryCooldown if a need entry exists, and returns true with
- * one InventoryResourceChange per removal. When the yield already fits and
- * nothing was removed, returns true with an empty list and leaves need
- * unchanged. When the yield still does not fit, restores every removal in
- * reverse and returns false with an empty list. A failed restore is logged;
- * outChanges then holds only the units that stayed removed, and the return
- * is true only if the yield then fits (need cleared in that case too).
+ * When the yield fits and at least one unit was removed, returns true with
+ * one InventoryResourceChange per removal and leaves need unchanged. When
+ * the yield already fits and nothing was removed, returns true with an empty
+ * list. When the yield still does not fit, restores every removal in reverse
+ * via restoreHarvestShed and returns false with an empty list. A failed
+ * restore is logged; outChanges then holds only the units that stayed
+ * removed, and the return is true only if the yield then fits.
  */
 [[nodiscard]] bool consumeForHarvest(size_t edmIndex, uint32_t inventoryIndex,
     VoidLight::ResourceHandle yieldResource, int required,
     std::vector<InventoryResourceChange>& outChanges);
+
+/**
+ * @brief Restore a forage shed into the same inventory (main thread)
+ *
+ * Reverse-adds each oldQuantity - newQuantity. On full success clears
+ * changes and returns true. On failure logs, rewrites changes to one entry
+ * per handle for units that stayed removed (now + stuck, now), and returns
+ * false. Does not emit events, write need, or call HarvestCommit.
+ */
+[[nodiscard]] bool restoreHarvestShed(size_t edmIndex, uint32_t inventoryIndex,
+    std::vector<InventoryResourceChange>& changes);
 
 /**
  * @brief Count down NPCMemoryData::selectorCooldown (every entity, every frame).

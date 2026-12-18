@@ -223,20 +223,23 @@ main-thread snapshot of the active world's harvestables:
   `EDM::canAddToInventory(inventory, yieldResource, required)`. On a miss,
   `Behaviors::consumeForHarvest` sheds Material into the reusable
   `m_consumptionChanges` buffer (`reserve(8)` in `init`, `clear()` per command
-  and in `clean()` / `prepareForStateTransition()`, capacity kept). Every
-  change left in that buffer is dispatched as `ResourceChangeEvent`
-  (`"consumed"`) before the branch. A false return calls
-  `Behaviors::abandonForageInventoryFull` (cooldown to the 240 s cap,
-  `restoreHomeRole`, pressure kept) and does not deplete. A full rollback
-  restored the inventory and left need untouched, so that dispatch is empty.
-  A true return calls
-  `HarvestCommit::commit(node, harvester, NPC_HARVEST_RESERVE)`. On a yield it
-  adds to the NPC inventory, dispatches `"harvested"`, resets the need, and
+  and in `clean()` / `prepareForStateTransition()`, capacity kept). A shed
+  does not clear need. A false return dispatches any stuck `"consumed"`
+  changes, calls `Behaviors::abandonForageInventoryFull` (cooldown to the
+  240 s cap, `restoreHomeRole`, pressure kept), and does not deplete. A full
+  rollback restored the inventory and left need untouched, so that dispatch
+  is empty. A true return calls
+  `HarvestCommit::commit(node, harvester, NPC_HARVEST_RESERVE)`. A `nullopt`
+  with a non-empty shed calls `Behaviors::restoreHarvestShed`; `"consumed"`
+  is dispatched only for units that stayed removed, and need is left at the
+  pre-shed values. On a yield it dispatches `"consumed"` for the shed, adds
+  to the NPC inventory, dispatches `"harvested"`, resets the need, and
   calls `Behaviors::restoreHomeRole` (assign-time home config; `returnBehavior`
   is diagnostics/fallback only when `homeRole` is None). A failed
-  `addToInventory` during rollback is logged inside `consumeForHarvest`; the
+  `addToInventory` during restore is logged inside `restoreHarvestShed`; the
   buffer then holds one change per handle for the units that stayed removed,
-  and the return is true only when the yield then fits. Workers do not consume.
+  and `consumeForHarvest` returns true only when the yield then fits. Workers
+  do not consume.
   `BackgroundSimulationManager` publishes coarse caches with
   `publishCoarseFrameCaches()`, lets workers enqueue harvests from
   `advanceCoarseForage`, then calls `commitQueuedHarvests()` and

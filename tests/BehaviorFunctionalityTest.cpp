@@ -1382,6 +1382,199 @@ BOOST_AUTO_TEST_CASE(HarvestArbitrationPrefersLowestHarvesterIndex) {
     BOOST_CHECK_EQUAL(oreQuantity(high), highBefore);
 }
 
+BOOST_AUTO_TEST_CASE(TwoFullPacksSameNodeRestoresLoserShed) {
+    clearGeneratedHarvestables();
+    const Vector2D nodePos(700.0f, 700.0f);
+    const EntityHandle node = createNode(nodePos);
+    const EntityHandle reserve = createNode(nodePos + Vector2D(0.0f, 400.0f));
+
+    const EntityHandle first = createCivilian(nodePos + Vector2D(-20.0f, 0.0f), "Villager");
+    const EntityHandle second = createCivilian(nodePos + Vector2D(20.0f, 0.0f), "Villager");
+    const bool firstIsLower = indexOf(first) < indexOf(second);
+    const EntityHandle low = firstIsLower ? first : second;
+    const EntityHandle high = firstIsLower ? second : first;
+
+    fillInventoryWithOre(low, oreHandle);
+    fillInventoryWithOre(high, oreHandle);
+    const int lowOreFull = oreQuantity(low);
+    const int highOreFull = oreQuantity(high);
+    const int lowGold = itemQuantity(low, goldHandle);
+    const int highGold = itemQuantity(high, goldHandle);
+    const int lowBread = itemQuantity(low, breadHandle);
+    const int highBread = itemQuantity(high, breadHandle);
+
+    constexpr float kSeededPressure = 0.42f;
+    constexpr uint8_t kSeededFailCount = 3;
+    constexpr float kSeededCooldown = 18.0f;
+    needOf(low).pressure = kSeededPressure;
+    needOf(low).failCount = kSeededFailCount;
+    needOf(low).retryCooldown = kSeededCooldown;
+    needOf(high).pressure = kSeededPressure;
+    needOf(high).failCount = kSeededFailCount;
+    needOf(high).retryCooldown = kSeededCooldown;
+
+    auto& bus = VoidLight::AICommandBus::Instance();
+    const auto nodeIndex = static_cast<uint32_t>(indexOf(node));
+    bus.enqueueHarvest(high, indexOf(high), node, nodeIndex);
+    bus.enqueueHarvest(low, indexOf(low), node, nodeIndex);
+    step(nodePos);
+
+    BOOST_CHECK(isDepleted(node));
+    BOOST_CHECK(!isDepleted(reserve));
+    BOOST_CHECK_EQUAL(oreQuantity(low), lowOreFull);
+    BOOST_CHECK_EQUAL(itemQuantity(low, goldHandle), lowGold);
+    BOOST_CHECK_EQUAL(itemQuantity(low, breadHandle), lowBread);
+    BOOST_CHECK_EQUAL(oreQuantity(high), highOreFull);
+    BOOST_CHECK_EQUAL(itemQuantity(high, goldHandle), highGold);
+    BOOST_CHECK_EQUAL(itemQuantity(high, breadHandle), highBread);
+
+    std::vector<ResourceRecord> winnerEvents;
+    for (const auto& record : resourceEvents) {
+        if (record.owner == low && record.resource == oreHandle) {
+            winnerEvents.push_back(record);
+        }
+    }
+    BOOST_REQUIRE_EQUAL(winnerEvents.size(), 2u);
+    BOOST_CHECK_EQUAL(winnerEvents[0].reason, "consumed");
+    BOOST_CHECK_EQUAL(winnerEvents[0].delta, -1);
+    BOOST_CHECK_EQUAL(winnerEvents[1].reason, "harvested");
+    BOOST_CHECK_EQUAL(winnerEvents[1].delta, 1);
+    BOOST_CHECK(std::none_of(resourceEvents.begin(), resourceEvents.end(),
+        [&](const ResourceRecord& r) { return r.owner == high; }));
+
+    BOOST_CHECK_EQUAL(needOf(low).pressure, 0.0f);
+    BOOST_CHECK_EQUAL(needOf(low).failCount, 0u);
+    BOOST_CHECK_EQUAL(needOf(low).retryCooldown, 0.0f);
+
+    const float expectedPressure =
+        std::min(1.0f, kSeededPressure + Behaviors::NEED_PRESSURE_PER_SECOND * DT);
+    const float expectedCooldown = std::max(0.0f, kSeededCooldown - DT);
+    BOOST_CHECK_EQUAL(needOf(high).pressure, expectedPressure);
+    BOOST_CHECK_EQUAL(needOf(high).failCount, kSeededFailCount);
+    BOOST_CHECK_EQUAL(needOf(high).retryCooldown, expectedCooldown);
+}
+
+BOOST_AUTO_TEST_CASE(PlayerHarvestBeforeFullPackNpcCommitRestoresShed) {
+    clearGeneratedHarvestables();
+    const Vector2D nodePos(700.0f, 700.0f);
+    const EntityHandle target = createNode(nodePos);
+    const EntityHandle reserve = createNode(nodePos + Vector2D(0.0f, 400.0f));
+
+    auto player = std::make_shared<Player>();
+    player->initializeInventory();
+    BOOST_REQUIRE(player->getInventoryIndex() != INVALID_INVENTORY_INDEX);
+    player->setPosition(nodePos + Vector2D(20.0f, 0.0f));
+    HarvestController controller(player);
+
+    const EntityHandle villager = createCivilian(nodePos + Vector2D(-20.0f, 0.0f), "Villager");
+    fillInventoryWithOre(villager, oreHandle);
+    const int oreFull = oreQuantity(villager);
+    const int goldBefore = itemQuantity(villager, goldHandle);
+    const int breadBefore = itemQuantity(villager, breadHandle);
+
+    constexpr float kSeededPressure = 0.42f;
+    constexpr uint8_t kSeededFailCount = 3;
+    constexpr float kSeededCooldown = 18.0f;
+    needOf(villager).pressure = kSeededPressure;
+    needOf(villager).failCount = kSeededFailCount;
+    needOf(villager).retryCooldown = kSeededCooldown;
+
+    BOOST_REQUIRE(controller.startHarvest());
+    for (int i = 0; i < 200 && controller.isHarvesting(); ++i) {
+        controller.update(DT);
+    }
+    BOOST_REQUIRE(isDepleted(target));
+    const int playerOre = EntityDataManager::Instance().getInventoryQuantity(
+        player->getInventoryIndex(), oreHandle);
+    BOOST_REQUIRE_GT(playerOre, 0);
+
+    resourceEvents.clear();
+    auto& bus = VoidLight::AICommandBus::Instance();
+    bus.enqueueHarvest(villager, indexOf(villager), target,
+        static_cast<uint32_t>(indexOf(target)));
+    step(nodePos);
+
+    BOOST_CHECK(isDepleted(target));
+    BOOST_CHECK(!isDepleted(reserve));
+    BOOST_CHECK_EQUAL(EntityDataManager::Instance().getInventoryQuantity(
+                          player->getInventoryIndex(), oreHandle),
+        playerOre);
+    BOOST_CHECK_EQUAL(oreQuantity(villager), oreFull);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, goldHandle), goldBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, breadHandle), breadBefore);
+    BOOST_CHECK(std::none_of(resourceEvents.begin(), resourceEvents.end(),
+        [&](const ResourceRecord& r) { return r.owner == villager; }));
+
+    const float expectedPressure =
+        std::min(1.0f, kSeededPressure + Behaviors::NEED_PRESSURE_PER_SECOND * DT);
+    const float expectedCooldown = std::max(0.0f, kSeededCooldown - DT);
+    BOOST_CHECK_EQUAL(needOf(villager).pressure, expectedPressure);
+    BOOST_CHECK_EQUAL(needOf(villager).failCount, kSeededFailCount);
+    BOOST_CHECK_EQUAL(needOf(villager).retryCooldown, expectedCooldown);
+}
+
+BOOST_AUTO_TEST_CASE(PlayerHarvestOfReserveRejectsFullPackNpcCommitRestoresShed) {
+    clearGeneratedHarvestables();
+    const Vector2D nodeAPos(700.0f, 700.0f);
+    const Vector2D nodeBPos(700.0f, 900.0f);
+    BOOST_REQUIRE_LT((nodeBPos - nodeAPos).length(), VoidLight::HarvestCommit::SCARCITY_RADIUS);
+    const EntityHandle nodeA = createNode(nodeAPos);
+    const EntityHandle nodeB = createNode(nodeBPos);
+
+    auto player = std::make_shared<Player>();
+    player->initializeInventory();
+    BOOST_REQUIRE(player->getInventoryIndex() != INVALID_INVENTORY_INDEX);
+    player->setPosition(nodeBPos + Vector2D(20.0f, 0.0f));
+    HarvestController controller(player);
+
+    const EntityHandle villager = createCivilian(nodeAPos + Vector2D(-20.0f, 0.0f), "Villager");
+    fillInventoryWithOre(villager, oreHandle);
+    const int oreFull = oreQuantity(villager);
+    const int goldBefore = itemQuantity(villager, goldHandle);
+    const int breadBefore = itemQuantity(villager, breadHandle);
+
+    constexpr float kSeededPressure = 0.42f;
+    constexpr uint8_t kSeededFailCount = 3;
+    constexpr float kSeededCooldown = 18.0f;
+    needOf(villager).pressure = kSeededPressure;
+    needOf(villager).failCount = kSeededFailCount;
+    needOf(villager).retryCooldown = kSeededCooldown;
+
+    BOOST_REQUIRE(controller.startHarvest());
+    for (int i = 0; i < 200 && controller.isHarvesting(); ++i) {
+        controller.update(DT);
+    }
+    BOOST_REQUIRE(isDepleted(nodeB));
+    BOOST_REQUIRE(!isDepleted(nodeA));
+    const int playerOre = EntityDataManager::Instance().getInventoryQuantity(
+        player->getInventoryIndex(), oreHandle);
+    BOOST_REQUIRE_GT(playerOre, 0);
+
+    resourceEvents.clear();
+    auto& bus = VoidLight::AICommandBus::Instance();
+    bus.enqueueHarvest(villager, indexOf(villager), nodeA,
+        static_cast<uint32_t>(indexOf(nodeA)));
+    step(nodeAPos);
+
+    BOOST_CHECK(!isDepleted(nodeA));
+    BOOST_CHECK(isDepleted(nodeB));
+    BOOST_CHECK_EQUAL(EntityDataManager::Instance().getInventoryQuantity(
+                          player->getInventoryIndex(), oreHandle),
+        playerOre);
+    BOOST_CHECK_EQUAL(oreQuantity(villager), oreFull);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, goldHandle), goldBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, breadHandle), breadBefore);
+    BOOST_CHECK(std::none_of(resourceEvents.begin(), resourceEvents.end(),
+        [&](const ResourceRecord& r) { return r.owner == villager; }));
+
+    const float expectedPressure =
+        std::min(1.0f, kSeededPressure + Behaviors::NEED_PRESSURE_PER_SECOND * DT);
+    const float expectedCooldown = std::max(0.0f, kSeededCooldown - DT);
+    BOOST_CHECK_EQUAL(needOf(villager).pressure, expectedPressure);
+    BOOST_CHECK_EQUAL(needOf(villager).failCount, kSeededFailCount);
+    BOOST_CHECK_EQUAL(needOf(villager).retryCooldown, expectedCooldown);
+}
+
 BOOST_AUTO_TEST_CASE(MerchantForageStaysWithinLeash) {
     clearGeneratedHarvestables();
     constexpr float LEASH = Behaviors::MERCHANT_FORAGE_LEASH_RADIUS;

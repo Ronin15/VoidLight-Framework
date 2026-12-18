@@ -2258,10 +2258,10 @@ void AIManager::commitQueuedHarvests() {
                 node.yieldResource, required, m_consumptionChanges);
             // Failed rollback still reports units that stayed removed. Harvest
             // runs only when the yield fits.
-            for (const auto& change : m_consumptionChanges) {
-                dispatchResourceChange(cmd.harvesterHandle, change, "consumed");
-            }
             if (!fits) {
+                for (const auto& change : m_consumptionChanges) {
+                    dispatchResourceChange(cmd.harvesterHandle, change, "consumed");
+                }
                 if (auto* need = needSidecar.get(static_cast<uint32_t>(harvesterIdx))) {
                     Behaviors::abandonForageInventoryFull(harvesterIdx, *need);
                 }
@@ -2272,7 +2272,17 @@ void AIManager::commitQueuedHarvests() {
         const auto yield = VoidLight::HarvestCommit::commit(cmd.harvestableHandle,
             cmd.harvesterHandle, VoidLight::HarvestCommit::NPC_HARVEST_RESERVE);
         if (!yield) {
+            if (!m_consumptionChanges.empty()) {
+                (void)Behaviors::restoreHarvestShed(harvesterIdx, inventoryIndex, m_consumptionChanges);
+                for (const auto& change : m_consumptionChanges) {
+                    dispatchResourceChange(cmd.harvesterHandle, change, "consumed");
+                }
+            }
             continue;
+        }
+
+        for (const auto& change : m_consumptionChanges) {
+            dispatchResourceChange(cmd.harvesterHandle, change, "consumed");
         }
 
         const int oldQuantity = edm.getInventoryQuantity(inventoryIndex, yield->resource);
