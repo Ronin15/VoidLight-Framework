@@ -140,8 +140,15 @@ corrections to Slices 2–6) is complete. Slice 6S is complete. Slice 6.1
 Slices 9–11 (background-tier simulation, NPC inventory consumption, and
 monster and animal faction ids) are complete. That core-scale pass is done.
 Slice 8 (production minimap) is complete, including interactive visual
-confirmation. Slice 12 (weather particle intensity) is complete. The
-scheduled slices are done, including interactive visual confirmation.
+confirmation. Slice 12 (weather particle intensity) is complete. Slices
+13–25 are scheduled, in that order. 13–16 land the individual, the rates,
+the emotions, the wildlife, and faction standing. 17–20 make that world
+react, hunt, meet, and persist. 21–25 close the loops those systems
+already open: factions can heal, scarcity moves people, the day has a
+schedule, the young follow, and a death stays dead. Further feature
+controllers stay unscheduled until named. Run **systems-integrator** once
+before Slice 13; that pass covers through Slice 25. The Branch/PR gate
+stays on request.
 Do not pull a later slice forward. Do not rebuild the stance table, the need
 sidecar, the harvestable snapshot, or `HarvestCommit`.
 
@@ -165,6 +172,29 @@ order; do not pull a later slice forward unless this file is updated first.
 | 11 Monster and animal faction ids | 5 | 10; before any production `createMonster` / `createAnimal` caller |
 | 8 Production minimap | 2 (5 for faction-colored dots) | 11 |
 | 12 Weather particle intensity | — | 8 |
+| 13 Actor identity and distance rates | 7, 9 | 12 |
+| 14 Emotion policy | 7 | 13 |
+| 15 Wildlife population | 2, 11, 13 | 14 |
+| 16 Persist player standing | 5, 11, 15 | 15 |
+| 17 Witnessed scores | 15 | 16 |
+| 18 Coarse encounters | 13, 15 | 17 |
+| 19 Creature hunger | 7, 13, 15, 18 | 18 |
+| 20 Persist tracked actors | 13, 15, 16, 19 | 19 |
+| 21 Stance recovery | 5 | 20 |
+| 22 Scarcity relocation | 6, 13 | 21 |
+| 23 Role schedules | 4, 7, 13 | 22 |
+| 24 Kin follow | 13, 15 | 23 |
+| 25 Death facts | 17, 19, 20 | 24 |
+
+## Slices 13–25 share these rules
+
+Later slices slot into these. They do not grow a second id, a second relation, or a second off-screen combat path.
+
+- **Who keeps moving.** Significance `1` (tracked) takes the far coarse step. Spawn writes that for every NPC, every monster, and every predator, name allowed to be empty. Other animals stay anonymous unless a caller passes an identity. Anonymous creatures past the far radius stay at 0 Hz.
+- **Motive order.** The Active selector and the coarse step use one order: combat and flee, then hunger, then scarcity travel, then the role schedule, then the assigned home role. Pup Follow is that home role.
+- **0 Hz is not a wall.** A witness score or a fear write may touch a 0 Hz creature in radius and does not wake it. An encounter or a hunt includes a 0 Hz creature only while it is in range of a creature on the coarse clock, then it returns to 0 Hz.
+- **One harm commit.** Slice 18 is the only off-screen damage commit. It counts as a faction hit for Slice 21. Slice 19 drops predator hunger on that commit when the target is prey. Slice 25 records the death and does not apply hunger a second time. Slice 20 skips a tracked id marked dead.
+- **What save keeps.** Slice 16 stores faction standing. Slice 20 stores tracked individuals. Follow targets and scarcity goals are recomputed. Anonymous herds are not saved.
 
 ## Slice 1: Gameplay HUD ownership and vitals cohesion
 
@@ -890,3 +920,511 @@ Acceptance checks:
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
 Status: Complete. Emission scales by intensity clamped to [0, 2]; Rainy (0.7) and Stormy (1.0) both stay HeavyRain. Gate: `ninja -C build`; `particle_manager_weather_tests` (14 cases, 97 assertions); `particle_manager_core_tests` (43 cases, 431 assertions); `particle_manager_threading_tests` (7 cases, 22 assertions); `TestWeatherEventCoordination` (5 assertions).
+
+## Slice 13: Actor identity and distance rates
+
+Goal: Any NPC, animal, or monster can be a specific individual, and the far band reads that fact. Individuals keep living on a slow clock. Anonymous wildlife can sit at 0 Hz only when far. The near band stays the full frame update. One coarse step covers the middle band at 10 Hz and the far band at about 1 Hz for individuals. The Active executors, collision, and path requests stay on the near band.
+
+Current foundation:
+
+- A creature has `CreatureCategory` plus `typeId` / `subtypeId` (race and class, monster type and variant, or species and role). That names the kind. Nothing names the individual. Slot index is reused and is not an identity.
+- `CharacterData::stateFlags` has `FLAG_MERCHANT`. There is no shared record for a proper name, a stable id, or "this one stays simulated."
+- Inside `activeRadius` (about 1650 px at 1080p), `AIManager` and collision run every frame. `BackgroundSimulationManager` retier every 120 frames.
+- From `activeRadius` to `backgroundRadius` (about 2200 px), the manager runs at 10 Hz: patrol walks in a straight line, forage stays frozen, other behaviors coast on velocity, and `Behaviors::tickNeed` grows pressure. No `execute*`, no collision, no path request.
+- Past `backgroundRadius`, the tier is Hibernated and the entity is stored with no updates. That band is most of a 200×200 world.
+- The selector and `updateEmotionalDecay` run only in the Active fused loop. The player and projectiles are always Active. Slice 15 is the first production wildlife spawn.
+
+Architecture notes:
+
+- EDM stores an `ActorIdentity` sparse sidecar. Present means this creature is an individual. Absent means anonymous. The record holds a `uint32_t` id assigned at creation (not the slot index), a fixed-capacity name, and a `uint8_t` significance. Significance `1` is tracked. Higher values stay reserved and unset. The name and the record stay off `EntityHotData` and off the coarse-step inner loop.
+- The far band reads significance. It does not branch on `CreatureCategory`. Tracked individuals, of any category, take the far coarse step. Everyone else past `backgroundRadius` stays at 0 Hz.
+- Spawn policy is the only place that looks at category. `spawnNpc` / world populate write a tracked identity for each NPC. Slice 15 also writes one for each monster and each predator. `createMonster` and `createAnimal` store an identity only when the caller passes one. The factories do not decide who is important. An empty name is allowed.
+- Later save, dialogue, and minimap marks read this same record. They do not add a second id or a second "is this someone" flag. This slice does not save the record and does not implement those readers.
+- Owner of the rates stays `BackgroundSimulationManager`. One coarse step, two rates. Do not add a second simulation manager, and do not call the Active `execute*` path with a larger `dt`.
+- The coarse step calls the existing behavior functions for need, emotional decay, and the selector, then moves in a straight line toward the current goal (patrol point, home, or the last forage target). A finished forage commits on the main thread through `HarvestCommit`. Creature-versus-creature harm is Slice 18, not this step. No collision, no path request, no projectiles, no render. The motive order is in "Slices 13–25 share these rules."
+- Middle band: 10 Hz, every creature in that ring, including anonymous wildlife.
+- Far band: about 1 Hz, staggered, tracked individuals only. Each frame visits a slice of that index list and advances it by the full interval. The pass does not allocate and does not walk every entity.
+- The player never leaves Active. Crossing back into the near band does not re-init behavior. It resumes from the position, need, and behavior the coarse step wrote.
+- Unload and `prepareForStateTransition()` drop the sidecar with the entity.
+- Out of scope: Slice 14 contagion, inventory consumption, saving individuals, dialogue, a minimap mark, a spatial-hash rebuild, pathfinding, collision on the coarse step.
+
+Checklist:
+
+- [ ] Design: `ActorIdentity` layout, id assignment, name capacity, and the spawn calls that write it
+- [ ] Sidecar created for populated NPCs; wildlife stays anonymous unless the caller passes an identity
+- [ ] Far-band membership tests significance, not category
+- [ ] Design: far cadence, stagger, and the straight-line goal for each behavior the coarse step can be in
+- [ ] One coarse step at 10 Hz in the middle band and about 1 Hz, staggered, for far tracked individuals
+- [ ] Far anonymous creatures stay at 0 Hz
+- [ ] Coarse step uses `tickNeed`, existing emotional decay, and the selector; movement is straight-line
+- [ ] Finished forage commits on the main thread through `HarvestCommit`; no creature-versus-creature damage on this step
+- [ ] No `execute*`, collision, or path request on the coarse step
+- [ ] Unload / `prepareForStateTransition()` drops identities
+- [ ] Owning docs updated (`docs/managers/EntityDataManager.md`, `docs/managers/BackgroundSimulationManager.md`, `docs/world/WorldPopulation.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] A far villager and a far wolf that was given an identity both advance over a second of far-band time
+- [ ] A far wolf with no identity does not advance
+- [ ] Removing the identity from an NPC puts that NPC on the 0 Hz far band
+- [ ] The identity id survives a behavior change and is not the slot index
+- [ ] A finished off-screen forage commits once on the main thread and does not request a path
+- [ ] Entering the near band resumes the current behavior without `init`
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: `background_simulation_manager_tests`, `behavior_functionality_tests`, `entity_data_manager_tests`
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started. Depends on Slices 7 and 9. Scheduled after Slice 12. First unit of the next core-scale pass. **systems-integrator** once before design.
+
+## Slice 14: Emotion policy
+
+Goal: Personality scales emotion deltas, and nearby witnessed fear can raise an NPC's own fear, using the emotion fields the selector already reads. EDM stays storage. No new emotion store and no per-frame allocation.
+
+Current foundation:
+
+- `NPCMemoryData` holds emotion values. `EntityDataManager::updateEmotionalDecay` runs in the AI fused loop. `recordCombatEvent()` writes combat totals, last-attacker bookkeeping, and memory entries only.
+- Personality scales Slice 7 selector weights (bravery, aggression, loyalty). It does not scale emotion deltas. Social writes in `AIManager::applySocialInteraction` use fixed deltas.
+- The selector scores fear. Contagion and personality-scaled deltas are not implemented (`docs/ai/NPCMemory.md`).
+- Radius scans already exist (`scanHostileInRadius`, allied scans). Crowd queries stay inside Chase/Flee.
+
+Architecture notes:
+
+- Behavior / AI policy owns the scale and the contagion. `recordCombatEvent()` stays personality-agnostic. Controllers do not write emotion fields.
+- Contagion reads an existing radius scan and writes the witnessing NPC's own emotion fields. It does not add a spatial index, a message type, or a second memory buffer.
+- The write is allocation-free and runs where emotional decay already runs, including the Slice 13 coarse step at that step's `dt`. A 0 Hz creature in radius can receive the fear write and is not woken. Design names the cadence so it is not a full pair scan every entity every frame.
+- Out of scope: new emotion channels, GOAP/HTN/BT, Follow as a selector target, a Crowd term on selector scores, controllers displaying emotion.
+
+Checklist:
+
+- [ ] Design: which deltas personality scales, contagion source, radius, and cadence
+- [ ] Personality scales the chosen deltas outside `recordCombatEvent()`
+- [ ] Contagion writes existing emotion fields from an existing radius scan
+- [ ] Hot path stays allocation-free
+- [ ] Owning docs updated (`docs/ai/NPCMemory.md`, `docs/ai/BehaviorExecutionPipeline.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] Two NPCs with different bravery end with different fear after the same stimulus
+- [ ] An NPC inside the contagion radius gains fear when a neighbor is afraid; one outside does not
+- [ ] `recordCombatEvent()` remains personality-agnostic
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `npc_memory_tests`
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started. Depends on Slice 7. Scheduled after Slice 13.
+
+## Slice 15: Wildlife population
+
+Goal: World load places a capped number of monsters and animals through the existing populate path, on the Slice 11 faction ids. Settlements still spawn. Unload removes the wildlife with the rest of that `worldId`. No new manager and no per-species faction rows.
+
+Current foundation:
+
+- `createMonster` / `createAnimal` have no production caller. They store faction 14 / 15 unless overridden, auto-register JSON `suggestedBehavior`, and keep `EntityKind::NPC` with category `Monster` or `Animal`.
+- `resetFactionStances()` makes faction 14 Hostile toward humanoid factions 0–13 and Neutral toward animals. Humanoid rows stay Neutral toward 14 and 15. `recordPlayerIncident` ignores Monster and Animal victims, so a kill does not move Warrior standing.
+- Wildlife player relation starts from kind data, then moves per creature. `species.json` already has `predator` (wolf and bear true, deer and rabbit false). All animals share faction 15, so a faction-wide standing cannot make wolves hostile and deer neutral. `recordPlayerIncident` currently ignores Monster and Animal victims.
+- Populate is keyed by `worldId`, capped at 256, and cleared on `unloadWorldLocked`. Villages take a merchant, two guards, and four villagers before wilderness Warriors.
+
+Architecture notes:
+
+- Spawn from the existing world-population owner, inside the 256 cap. Design reserves enough of that cap for the settlement set. `GamePlayState` does not loop tiles and create wildlife.
+- Placement uses the walkable rules already used for wilderness Warriors. Monsters and animals use their JSON behavior. Do not add policy in `createMonster` / `createAnimal`.
+- One faction id per category. A goblin overridden onto faction 1 must still not move Warrior standing. Faction rows stay the NPC-versus-NPC table. They are not the player relation for wildlife.
+- Owner decision: monsters start Hostile to the player. Animals start Neutral unless `predator` is true, then Hostile. The seed is data on the kind. A missing monster key defaults Hostile. A missing animal `predator` defaults Neutral. No species name is special-cased in code.
+- The live score is per creature, same clamp and thresholds as faction standing (`[-100, 100]`, Hostile at `<= -50`, Allied at `>= +50`). Hostile seeds at `-50` and Neutral at `0`, so one Gift or one Assault can cross the line. `recordPlayerIncident` writes that score for a Monster or Animal and still does not write the humanoid faction sidecar. `Layer_Enemy` for that creature follows its own score.
+- A named individual uses the same score. `ActorIdentity` does not grow a second relation. Slice 17 adds a witness fraction onto that score. It does not add a species-global variable.
+- Populate writes a tracked identity, name empty, for every monster and every predator. Other animals stay anonymous, so the far band leaves them at 0 Hz. A caller may still pass an identity for one of them. The factory does not decide significance.
+- Out of scope: per-species factions, new behaviors, minimap dots, save/load of the spawned actors, a species-global grudge, a dungeon world.
+
+Checklist:
+
+- [ ] Kind data seeds the starting relation; the per-creature score moves with incidents
+- [ ] Design: counts, biomes, and the cap reserved for settlements
+- [ ] Production populate calls `createMonster` / `createAnimal`, registers them on the `worldId`, and writes a tracked identity for monsters and predators only
+- [ ] Unload clears them with that world. Pause/resume does not respawn
+- [ ] Killing wildlife still leaves Warrior standing unchanged
+- [ ] Owning docs updated (`docs/world/WorldPopulation.md`, `docs/ai/AIManager.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] `loadNewWorld` places wildlife without `GamePlayState` calling `createMonster` or `createAnimal`
+- [ ] Settlement NPCs still spawn under the shared cap
+- [ ] Unload then load does not leave the previous world's wildlife
+- [ ] A wolf starts Hostile and a deer starts Neutral; one Gift makes that wolf Neutral; one Assault makes that deer Hostile; another deer is unchanged
+- [ ] A monster kill does not change player standing with faction 1
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: `world_population_tests`, `ai_manager_edm_integration_tests`
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started. Depends on Slices 2 and 11. Scheduled after Slice 14.
+
+## Slice 16: Persist player standing
+
+Goal: Per-faction player standing is saved and restored with the existing save slot, keyed by `worldId`, so a later session keeps how humanoid factions regard the player. Wildlife scores are per creature and wait for Slice 20. Live NPCs are not saved here.
+
+Current foundation:
+
+- Standing is an EDM `SparseSidecar<PlayerFactionStanding>` written on the main thread by `AIManager::recordPlayerIncident` and `adjustPlayerStanding`. It dies with the process.
+- `SaveGameManager` already stores a `DiscoverySaveBlob` beside the player in the `FORGESAVE` slot. A worldId mismatch starts discovery unexplored.
+- Wildlife player relation is the per-creature score from Slice 15, not a faction-14 or faction-15 seed. A new spawn starts from kind data. This slice does not save those scores.
+- Monster and Animal incidents still do not move humanoid standing.
+
+Architecture notes:
+
+- Extend the existing slot with the faction-standing bytes and `worldId`. Do not add a second save manager. Old slots that have no standing block still load the player and discovery.
+- Restore runs once, on the main thread, into the faction sidecar. A worldId mismatch starts faction standing at 0. Wildlife scores are re-seeded from kind data when those creatures spawn.
+- EDM remains the store. The save manager does not own relation policy.
+- Out of scope: saving `ActorIdentity` or live NPCs, inventories, or needs; implementing `WorldManager::loadWorld`; a diplomacy UI. A later actor save uses the Slice 13 id. It does not mint a second one.
+
+Checklist:
+
+- [ ] Design: blob layout, version, and mismatch behavior
+- [ ] Save and load standing with the existing slot, keyed by `worldId`
+- [ ] An old slot without the block still loads
+- [ ] A loaded standing replaces the seed; it does not add to it
+- [ ] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/ai/AIManager.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] Save, then load, restores each faction's standing for the same `worldId`
+- [ ] A different `worldId` starts from defaults
+- [ ] A pre-slice save still loads the player
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: save coverage and `ai_manager_edm_integration_tests`
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started. Depends on Slices 5, 11, and 15. Scheduled after Slice 15.
+
+## Slice 17: Witnessed scores
+
+Goal: A creature that sees an incident against its own kind takes a smaller step on its own player-relation score. The herd learns from what it watched. The faction table does not move, and creatures that were not there do not change.
+
+Current foundation:
+
+- Slice 15 keeps a per-creature score for monsters and animals. Assault, Kill, and Gift write that creature only. A second deer stays as it was.
+- Radius scans already exist. Emotion contagion (Slice 14) writes fear, not relation scores.
+- Humanoid faction standing stays the player relation for NPCs. Wildlife incidents still must not move it.
+
+Architecture notes:
+
+- The witness pass runs on the main thread beside `recordPlayerIncident`. It reads an existing radius scan. Each witness of the same kind (`typeId` within the same `CreatureCategory`) adds a fraction of the incident delta to its own score. Same clamp and thresholds as Slice 15.
+- Anonymous and tracked individuals use the same score. No species-global variable. A later rule can add another fraction; it does not replace this pass.
+- A 0 Hz creature in radius still receives the score write and is not woken. Seeing the incident does not put it on the coarse clock.
+- The fraction is data, one constant, not a per-species branch. No new spatial index and no per-frame allocation.
+- Out of scope: humanoid faction standing changes, dialogue, a grudge stored apart from the creature score.
+
+Checklist:
+
+- [ ] Design: fraction, radius, and which incident types witness
+- [ ] Same-kind witnesses move their own scores; others do not
+- [ ] Humanoid faction standing stays unchanged
+- [ ] Owning docs updated (`docs/ai/AIManager.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] Killing a deer moves a nearby deer's score and leaves a far deer and a nearby wolf unchanged
+- [ ] Warrior standing is unchanged
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: `ai_manager_edm_integration_tests`, `behavior_functionality_tests`
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started. Depends on Slice 15. Scheduled after Slice 16.
+
+## Slice 18: Coarse encounters
+
+Goal: Two creatures on the coarse clock can meet and resolve one fight or a flee without collision or a path request. A monster can reach a village while the player is elsewhere. The near band still uses the full combat path.
+
+Current foundation:
+
+- Slice 13's coarse step moves in a straight line and can commit a finished forage or combat action on the main thread. It does not run `execute*` or collision.
+- Slice 15 makes monsters Hostile to villagers through the existing faction row, and Hostile to the player through the creature score. Anonymous wildlife past the far radius are at 0 Hz and are not in this pass.
+- Active combat, damage, and death already exist for the near band.
+
+Architecture notes:
+
+- The encounter test lives in the coarse step. A creature already on that clock, within a short range of another, with a Hostile stance or a Hostile creature score, produces one main-thread damage commit. A 0 Hz target in that range is included for the resolution only, then returns to 0 Hz. An anonymous monster does not cross the map; a tracked one does.
+- That commit is the hit Slice 21's quiet timer resets on, and the prey hit Slice 19's hunger reads. No path request, no collision world, no projectile. One commit per pair per coarse tick.
+- The player is never resolved here. The player stays on the Active combat path.
+- Out of scope: formation combat, siege, a new damage formula.
+
+Checklist:
+
+- [ ] Design: range, who may pair, and the single commit
+- [ ] A far tracked monster and a far villager in range resolve one damage commit
+- [ ] A 0 Hz deer in range is included for that commit only, then returns to 0 Hz
+- [ ] A far anonymous monster does not travel to the fight
+- [ ] No path request and no collision query from the coarse step
+- [ ] Owning docs updated (`docs/managers/BackgroundSimulationManager.md`, `docs/ai/AIManager.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] A tracked monster and a villager left in the far band lose health while the player is elsewhere
+- [ ] The same pair inside the near band still uses the Active combat path
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: `background_simulation_manager_tests`, `behavior_functionality_tests`
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started. Depends on Slices 13 and 15. Scheduled after Slice 17.
+
+## Slice 19: Creature hunger
+
+Goal: Hunger can live on any creature, seeded from kind data, and the selector already in the coarse and Active loops reads it. A predator hunts when hungry. A deer does not grow a civilian forage need.
+
+Current foundation:
+
+- `NpcNeedData` is seeded for civilian humanoid Idle/Wander roles. The selector scores Forage from that pressure. Wildlife do not get an entry.
+- `species.json` `predator` is the kind fact Slice 15 uses for the starting player relation. Monster types have no hunger field.
+- Slice 13's coarse step already calls `tickNeed` for whoever has an entry.
+
+Architecture notes:
+
+- The sidecar stays the store. A kind template, not a species name in code, decides whether a creature gets an entry and whether high pressure raises Attack against prey or Forage against a harvestable. Prey is "animal whose `predator` is false." Monsters get a template key; a missing key means no hunger.
+- `tickNeed` and the selector stay the policy. `createMonster` / `createAnimal` only store the entry the template asked for.
+- Anonymous and tracked creatures use the same hunger. A full inventory still follows Slice 10 for foragers. Hunter pressure falls on the Slice 18 damage commit when the target is prey. Slice 25 does not subtract hunger again. A 0 Hz prey animal in range is included for that commit only.
+- Out of scope: a new behavior type, migration, carcass items, a hunger HUD.
+
+Checklist:
+
+- [ ] Design: template fields, who counts as prey, and the selector weight
+- [ ] Predators and opted-in monsters gain a need entry; non-predator animals do not
+- [ ] High predator pressure selects Attack against a prey animal in range on the coarse step and in the Active loop
+- [ ] A successful hunt commit lowers that pressure
+- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/managers/EntityDataManager.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] A hungry wolf on the coarse step closes on a deer; a hungry deer does not gain a forage need
+- [ ] After a hunt commit the wolf's pressure drops
+- [ ] A villager's existing forage need is unchanged
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `background_simulation_manager_tests`
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started. Depends on Slices 7, 13, and 15. Scheduled after Slice 18.
+
+## Slice 20: Persist tracked actors
+
+Goal: Tracked individuals come back after a load with the same id, name, position, player-relation score, and hunger. Anonymous wildlife are generated again. The Slice 13 id is the key. No second id, and no full-world save.
+
+Current foundation:
+
+- Slice 13 assigns an id when `ActorIdentity` is created. Slice 16 saves faction standing in the existing `FORGESAVE` slot and does not save creatures.
+- `WorldManager::loadWorld` is still a stub. New games enter through `loadNewWorld`, which would populate a fresh set and duplicate anyone restored if both run.
+- Anonymous creatures have no identity. Tracked creatures are significance `1`, any category.
+
+Architecture notes:
+
+- Extend the same slot. One record per tracked individual: id, name, category, type ids, position, relation score, and need pressure when an entry exists. Old slots with no actor block still load the player, discovery, and faction standing.
+- Restore runs on the main thread before populate. Populate must not create a second creature for an id already restored. Anonymous wildlife still spawn inside the 256 cap, counting the restored individuals.
+- A worldId mismatch drops the actor block and populates fresh. Unload still destroys everyone.
+- The block does not store a follow target or a scarcity goal. Slice 24 rebinds pups after restore. Slice 22 recomputes a scarcity goal from the live reserve.
+- Out of scope: inventories, behavior-tree snapshots, anonymous herds, dialogue, a new save manager. Slice 25 adds the dead skip on this restore.
+
+Checklist:
+
+- [ ] Design: actor-block layout and the populate skip
+- [ ] Save and load tracked individuals in the existing slot
+- [ ] An old slot without the block still loads
+- [ ] Reload does not duplicate a restored id
+- [ ] Anonymous wildlife still generate
+- [ ] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/world/WorldPopulation.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] A named wolf and a villager return with the same id, score, and hunger
+- [ ] An anonymous deer does not return as the same creature
+- [ ] A pre-slice save still loads the player and faction standing
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: save coverage, `world_population_tests`
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started. Depends on Slices 13, 15, 16, and 19. Scheduled after Slice 19.
+
+## Slice 21: Stance recovery
+
+Goal: A faction pair can step back from Hostile toward Neutral, and from Neutral toward Allied. Combat still makes enemies. Quiet time and trade can undo it. The 16×16 table stays the only NPC-versus-NPC store.
+
+Current foundation:
+
+- `worsenStance` steps Allied → Neutral → Hostile. A hit between different factions sets both directions Hostile. Nothing steps a cell back.
+- Gifts, trade, and theft already write player standing and NPC memory through `SocialController`. They do not write the stance table.
+- `setStance` emits `StanceChangedEvent`. Reset fills Neutral and does not emit.
+
+Architecture notes:
+
+- `AIManager` owns the step back, main thread only. One step per quiet interval, and one step from a gift or a completed trade between members of the two factions. Theft does not heal.
+- The interval and the gift/trade count are data, not per-faction code. Design picks the numbers. The table does not gain a float; it stays the three-value cell.
+- Player standing is unchanged here. Wildlife scores are unchanged here. A Slice 18 damage commit is a hit: the quiet interval restarts, and a fresh hit still forces Hostile.
+- Out of scope: a diplomacy UI, scripted treaties, per-species factions.
+
+Checklist:
+
+- [ ] Design: quiet interval, and how many gifts or trades buy one step
+- [ ] Hostile can become Neutral, and Neutral Allied, without a reload
+- [ ] A fresh hit still forces Hostile
+- [ ] Owning docs updated (`docs/ai/AIManager.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] Two factions left Hostile with no further hits are Neutral after the interval
+- [ ] A gift or a completed trade between them steps the cell back once
+- [ ] An assault during the interval leaves them Hostile
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: `ai_manager_edm_integration_tests`
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started. Depends on Slice 5. Scheduled after Slice 20.
+
+## Slice 22: Scarcity relocation
+
+Goal: A scarce area pushes civilians who live there to leave toward food. `ScarcityEvent` currently only writes the event log when the player is near. The selector and the coarse step read the same scarcity fact.
+
+Current foundation:
+
+- `HarvestCommit` emits `ScarcityEvent` when a local reserve is exhausted. `GamePlayState` logs it if the player harvested or stands inside the radius. No behavior reads it.
+- Forage already refuses a node that would break `NPC_HARVEST_RESERVE` and backs off. The NPC then stands at home.
+- Settlements and the harvestable snapshot already exist. The coarse step can walk a straight line.
+
+Architecture notes:
+
+- One scarcity record per area, edge-triggered, cleared when respawn refills the reserve. Civilians whose `need.home` lies in a scarce area get a temporary goal: the nearest settlement or snapshot cluster that is not scarce. That goal sits under combat, flee, and hunger in the motive order, and above the role schedule. The coarse step walks it. The goal is not saved.
+- No new behavior type and no migration system. The goal is a point on the need entry or a sibling field, dropped when the area recovers or the NPC arrives.
+- Anonymous wildlife do not relocate. Tracked predators follow Slice 19, not this.
+- Out of scope: a caravan, a new village, the player being pushed.
+
+Checklist:
+
+- [ ] Design: where the goal is stored, and how recovery clears it
+- [ ] A villager in a scarce area walks toward a stocked area on the coarse step
+- [ ] Recovery or arrival clears the goal and the home role returns
+- [ ] The event log behavior is unchanged
+- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/events/EventManager.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] After a local depletion, a civilian leaves home and a civilian outside the area does not
+- [ ] Respawn of the reserve stops the push
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `world_resource_manager_tests`
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started. Depends on Slices 6 and 13. Scheduled after Slice 21.
+
+## Slice 23: Role schedules
+
+Goal: Time of day can change what a role is for, from data on that role. A merchant works by day and goes home at night. The environment snapshot keeps scaling detection, speed, and caution. The schedule picks the role bias. It does not replace the selector's fear, hunger, or combat.
+
+Current foundation:
+
+- `EnvironmentSnapshot` scales detection, move speed, and caution from time period and weather. It does not change behavior type.
+- Home role is whatever `assignBehavior` stored. Populate assigns merchant Idle, guard Guard, villager Wander, and they keep that for the whole day.
+- The coarse step and the Active selector both already run.
+
+Architecture notes:
+
+- A schedule is a small table on the class or role: time period → home-role bias. Missing table means no change. The bias is the home target only when combat, flee, hunger, and scarcity travel are clear. The coarse step uses the same table.
+- Do not add a script runner or a new behavior type. Guards and merchants use roles that already exist.
+- Weather can be a column later. This slice is time period only.
+- Out of scope: a calendar UI, seasonal migration, unique dialogue at night.
+
+Checklist:
+
+- [ ] Design: table layout and which roles ship a schedule
+- [ ] A scheduled merchant is Idle by day and at home at night, unless the selector has a stronger motive
+- [ ] A role with no table does not change across the day
+- [ ] The coarse step and the Active loop agree
+- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/ai/BehaviorExecutionPipeline.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] Advancing the clock moves a scheduled NPC and leaves an unscheduled NPC in its assigned role
+- [ ] A hostile contact during the night role still preempts the schedule
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: `behavior_functionality_tests`
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started. Depends on Slices 4, 7, and 13. Scheduled after Slice 22.
+
+## Slice 24: Kin follow
+
+Goal: A young animal follows the nearest adult of its species. `Follow` already exists. Pup's suggested behavior is Follow, and nothing ever gives it a leader.
+
+Current foundation:
+
+- `animal_roles.json` Pup suggests Follow. Adult suggests Wander. Alpha suggests Guard. Populate does not spawn animals until Slice 15.
+- `Follow` keeps a target and a distance. The selector does not enter Follow (Slice 7 left that out).
+- Same-kind is `CreatureCategory` plus `typeId`, the same key Slice 17 uses for witnesses.
+
+Architecture notes:
+
+- On spawn, after a Slice 20 restore, and when a leader dies, a Pup that is on the Active loop or the coarse clock binds Follow to the nearest living Adult or Alpha of the same species within a data radius. No leader in range leaves the Pup on Wander until the next tick finds one. A far anonymous herd stays at 0 Hz together, so those pups are not pulled across the map. The leader id is not saved.
+- This is the one selector enter into Follow, and only for a role whose suggested behavior is Follow. Humanoids do not gain it.
+- The coarse step walks the follow offset in a straight line. The near band uses the existing Follow executor.
+- Out of scope: breeding, packs with ranks beyond Pup/Adult/Alpha, a new behavior type.
+
+Checklist:
+
+- [ ] Design: bind radius, retarget on death, and the coarse-step offset
+- [ ] A Pup follows the nearest same-species adult
+- [ ] The adult's death binds a different adult, or Wander when none remain
+- [ ] A humanoid is never bound by this rule
+- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/world/WorldPopulation.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] A Pup stays with an adult across a coarse-step interval
+- [ ] Killing that adult moves the Pup to the other adult
+- [ ] A villager does not start following
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `world_population_tests`
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started. Depends on Slices 13 and 15. Scheduled after Slice 23.
+
+## Slice 25: Death facts
+
+Goal: A death is a fact other systems can read. A tracked individual who died is not restored by Slice 20. A hungry predator can finish a hunt on a fresh prey death. The body is not a loot screen.
+
+Current foundation:
+
+- Death already updates health, memory, and the combat totals. Slice 17 moves witness scores. Slice 19 drops hunger on a hunt commit. Slice 20 would restore whoever was saved, including someone who died after the save if the block still says alive, and would also restore a corpse saved at death if the block has no dead bit.
+- Harvestables are the only spawned resource. There is no corpse entity.
+
+Architecture notes:
+
+- EDM stores a short-lived death record: id if the victim had an `ActorIdentity`, category, type id, position, time. The record expires on a data timer or on unload. It is not a new entity and not a harvestable node.
+- Slice 20's restore skips an id whose record says dead, or whose saved block carries the dead bit written at save time. A living save of someone who later dies stays dead across the next load.
+- Hunger already dropped on the Slice 18 commit that caused the death. This record does not drop it again. The record is what Slice 20 skips, and it expires on a data timer or on unload. No item is created.
+- Witnesses stay Slice 17. This slice does not move scores.
+- Out of scope: a loot window, inventory transfer, a carcass mesh, resurrection.
+
+Checklist:
+
+- [ ] Design: record layout, lifetime, and the save bit
+- [ ] A dead tracked id does not come back on load
+- [ ] A predator's hunger commit can consume a fresh prey death in range
+- [ ] An anonymous death still expires and is not saved
+- [ ] Owning docs updated (`docs/managers/EntityDataManager.md`, `docs/managers/SaveGameManager.md`, `docs/ai/BehaviorModes.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] Save after a named wolf dies, then load: that id is absent
+- [ ] A hungry wolf next to a fresh deer death loses hunger and no item spawns
+- [ ] A villager who was alive at save returns
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: save coverage, `behavior_functionality_tests`
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started. Depends on Slices 17, 19, and 20. Scheduled after Slice 24. Last scheduled unit. Feature controllers stay unscheduled until named.
