@@ -27,8 +27,10 @@ AI-layer behavior code owns interpretation:
 - alert/fear/aggression responses
 - emotional **decay** in the AI batch fused loop (`edm.updateEmotionalDecay`)
 - selector cooldown arming/ticking and retaliation keep-window policy (`RETALIATION_KEEP_SECONDS`); controllers never clear `lastAttacker`
+- personality scale on AI-owned emotion deltas (`Behaviors::scaleEmotionDelta`)
+- witnessed allied fear contagion (`Behaviors::applyFearContagion` pull, `Behaviors::pushFearContagionToHibernated` for 0 Hz receivers)
 
-Personality-scaled emotion deltas and an emotional contagion pre-pass are **not** implemented. `recordCombatEvent()` is personality-agnostic. Social emotion writes in `AIManager::applySocialInteraction` use fixed deltas. Personality **does** scale Slice 7 selector flee/attack/home weights (bravery, aggression, loyalty).
+`recordCombatEvent()` is personality-agnostic and does not write emotions. `modifyEmotions`, decay, and `CALM_DOWN` stay unscaled storage. Social writes in `AIManager::applySocialInteraction` and contagion fear gains scale with `scale = 1.5 - personality.getEffectiveResilience(classResilience)` (average traits yield `1.0`; loyalty does not enter). Contagion reads allied `emotions.fear` through `scanAlliedInRadius` within `HOSTILE_ENGAGE_RANGE` (250 px, not detection-scaled). The main thread publishes a fear snapshot before Active and coarse batches; the snapshot is indexed by the EDM hot-data slot span (`getHotDataArray().size()`), not live entity count. Workers read that snapshot and write only their own fear. After producing batches join, the main thread skips tracked actors and this step's sources, writes anonymous Hibernated receivers, and does not wake them. Active pull uses the selector 8-way stagger with `effectiveDt = deltaTime * 8`. The coarse step uses that step's `dt`. Personality **does** scale Slice 7 selector flee/attack/home weights (bravery, aggression, loyalty).
 
 ## Common Flows
 
@@ -50,7 +52,7 @@ responses are behavior policy, not EDM storage policy.
 
 ### Social interactions
 
-`SocialController` writes gifts, trade, theft, and other interactions into memory-backed relationship flows.
+`SocialController` writes gifts, trade, theft, and other interactions into memory-backed relationship flows. `AIManager::applySocialInteraction` records the memory and scales the emotion deltas; controllers do not write emotion fields.
 
 ## Testing Coverage
 
@@ -59,5 +61,6 @@ Dedicated memory coverage lives in `tests/managers/NPCMemoryTests.cpp`, includin
 - structure/layout assumptions
 - add/find memory behavior
 - emotional state decay and clamping
-- combat statistics
+- combat statistics (personality-agnostic totals; emotions unchanged)
+- unscaled `modifyEmotions` storage
 - cleanup and state transition handling

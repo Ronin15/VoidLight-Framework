@@ -246,7 +246,15 @@ void BackgroundSimulationManager::update(const Vector2D& referencePoint, float d
             m_backgroundIndices.clear();
             m_backgroundIndices.insert(m_backgroundIndices.end(),
                 backgroundSpan.begin(), backgroundSpan.end());
+            if (m_aiCachesReady) {
+                AIManager::Instance().publishFearContagionSnapshot(
+                    m_backgroundIndices, m_updateInterval);
+            }
             processIndexList(m_updateInterval, m_backgroundIndices);
+            if (m_aiCachesReady) {
+                Behaviors::pushFearContagionToHibernated(
+                    m_backgroundIndices, m_updateInterval, 0, false);
+            }
         }
     }
 
@@ -364,7 +372,15 @@ void BackgroundSimulationManager::processFarTracked(float deltaTime) {
         m_farVisitIndices.push_back(m_farTrackedIndices[m_farCursor]);
         m_farCursor = (m_farCursor + 1) % farCount;
     }
+    if (m_aiCachesReady) {
+        AIManager::Instance().publishFearContagionSnapshot(
+            m_farVisitIndices, FAR_INTERVAL_SECONDS);
+    }
     processIndexList(FAR_INTERVAL_SECONDS, m_farVisitIndices);
+    if (m_aiCachesReady) {
+        Behaviors::pushFearContagionToHibernated(
+            m_farVisitIndices, FAR_INTERVAL_SECONDS, 0, false);
+    }
 }
 
 void BackgroundSimulationManager::commitCoarseCommandBus() {
@@ -534,6 +550,8 @@ void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t inde
         configRef.type != BehaviorType::None && configRef.type != BehaviorType::COUNT;
 
     if (aiReady && registered && memoryValid) {
+        Behaviors::applyFearContagion(index, deltaTime);
+
         auto& ai = AIManager::Instance();
         auto& behaviorData = edm.getBehaviorData(index);
         PathData* pathData = &edm.getPathData(index);

@@ -183,6 +183,8 @@ bool AIManager::init() {
         m_edmToStorageIndex.reserve(INITIAL_CAPACITY);
 
         m_activeIndicesBuffer.reserve(INITIAL_CAPACITY);
+        m_fearContagionScanBuffer.reserve(INITIAL_CAPACITY);
+        m_fearContagionSnapshot.reserve(INITIAL_CAPACITY);
         m_consumptionChanges.reserve(8);
 
         resetFactionStances();
@@ -347,6 +349,8 @@ void AIManager::clean() {
         m_edmToStorageIndex.clear();
         m_guardEdmIndices.clear();
         for (auto& fv : m_factionEdmIndices) fv.clear();
+        m_fearContagionScanBuffer.clear();
+        m_fearContagionSnapshot.clear();
     }
 
     // Clear cached manager references
@@ -392,6 +396,8 @@ void AIManager::prepareForStateTransition() {
         m_handleToIndex.clear();
         m_edmToStorageIndex.clear();
         m_activeIndicesBuffer.clear();
+        m_fearContagionScanBuffer.clear();
+        m_fearContagionSnapshot.clear();
         m_guardEdmIndices.clear();
         for (auto& fv : m_factionEdmIndices) fv.clear();
 
@@ -522,14 +528,17 @@ void AIManager::update(float deltaTime) {
         VOIDLIGHT_DEBUG_ONLY(
             bool logWasThreaded = false;)
 
+        const uint64_t frameCounter =
+            m_frameCounter.load(std::memory_order_relaxed);
+
+        publishFearContagionSnapshot(m_activeIndicesBuffer, deltaTime);
+
         if (!frameShouldThread) {
             // Unified single-pass: one call covering all entities. Emotional decay
             // + behavior dispatch fused into the same loop inside processBatch.
             m_singleBatchEvents.clear();
             m_singleBatchKnockbackClears.clear();
             m_singleBatchMessages.clear();
-            const uint64_t frameCounter =
-                m_frameCounter.load(std::memory_order_relaxed);
             processBatch(m_activeIndicesBuffer, 0, entityCount, deltaTime,
                 worldWidth, worldHeight, cachedPlayerHandle,
                 cachedPlayerPosition, cachedPlayerVelocity,
@@ -579,8 +588,6 @@ void AIManager::update(float deltaTime) {
             m_batchFutures.clear();
             m_batchFutures.reserve(totalBatchCount);
 
-            const uint64_t frameCounter =
-                m_frameCounter.load(std::memory_order_relaxed);
             for (size_t i = 0; i < totalBatchCount; ++i) {
                 const size_t bStart = i * entitiesPerBatch;
                 const size_t bEnd = bStart + entitiesPerBatch + (i == totalBatchCount - 1 ? remainder : 0);
@@ -619,6 +626,12 @@ void AIManager::update(float deltaTime) {
                 }
             }
         }
+
+        // 0 Hz receive after producing batches join, using the frameCounter the
+        // batches used. Before command-bus commit and before the increment.
+        Behaviors::pushFearContagionToHibernated(m_activeIndicesBuffer,
+            deltaTime * static_cast<float>(Behaviors::SELECTOR_STAGGER_MOD),
+            frameCounter, true);
 
         // Drain knockback-expiry queues on the main thread. SparseSidecar::remove()
         // mutates shared m_dense/m_sparse via swap-pop and cannot be called from
@@ -1188,6 +1201,17 @@ void AIManager::applySocialInteraction(EntityHandle npcHandle,
             break;
     }
 
+    const auto& memoryData = edm.getMemoryData(idx);
+    const CharacterData& characterData = edm.getCharacterDataByIndex(idx);
+    aggression = Behaviors::scaleEmotionDelta(
+        memoryData.personality, characterData.emotionalResilience, aggression);
+    fear = Behaviors::scaleEmotionDelta(
+        memoryData.personality, characterData.emotionalResilience, fear);
+    curiosity = Behaviors::scaleEmotionDelta(
+        memoryData.personality, characterData.emotionalResilience, curiosity);
+    suspicion = Behaviors::scaleEmotionDelta(
+        memoryData.personality, characterData.emotionalResilience, suspicion);
+
     edm.modifyEmotions(idx, aggression, fear, curiosity, suspicion);
 }
 
@@ -1512,6 +1536,34 @@ std::optional<AIManager::TerritoryQueryResult> AIManager::queryTerritoryAtTile(
         return std::nullopt;
     }
     return TerritoryQueryResult{settlement->id, settlement->faction};
+}
+
+void AIManager::publishFearContagionSnapshot(std::span<const size_t> decayingIndices,
+    float decayDt) {
+    auto& edm = EntityDataManager::Instance();
+    const size_t count = edm.getHotDataArray().size();
+    if (m_fearContagionSnapshot.size() != count) {
+        m_fearContagionSnapshot.resize(count);
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        m_fearContagionSnapshot[i] =
+            edm.hasMemoryData(i) ? edm.getMemoryData(i).emotions.fear : 0.0f;
+    }
+
+    const float factor = std::max(0.0f, 1.0f - (0.05f * decayDt));
+    for (size_t idx : decayingIndices) {
+        if (idx < count && edm.hasMemoryData(idx)) {
+            m_fearContagionSnapshot[idx] *= factor;
+        }
+    }
+}
+
+float AIManager::getFearContagionSnapshot(size_t edmIndex) const {
+    if (edmIndex >= m_fearContagionSnapshot.size()) {
+        return 0.0f;
+    }
+    return m_fearContagionSnapshot[edmIndex];
 }
 
 void AIManager::publishCoarseFrameCaches() {
@@ -2454,6 +2506,12 @@ void AIManager::processBatch(
         const auto ref = edm.getBehaviorConfigRef(edmIdx);
         if (ref.type == BehaviorType::None || ref.type == BehaviorType::COUNT) {
             continue;
+        }
+
+        if ((edmIdx % Behaviors::SELECTOR_STAGGER_MOD) ==
+            (frameCounter % Behaviors::SELECTOR_STAGGER_MOD)) {
+            Behaviors::applyFearContagion(edmIdx,
+                deltaTime * static_cast<float>(Behaviors::SELECTOR_STAGGER_MOD));
         }
 
         if (auto* need = needSidecar.get(static_cast<uint32_t>(edmIdx))) {

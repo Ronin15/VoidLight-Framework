@@ -1378,4 +1378,176 @@ BOOST_AUTO_TEST_CASE(TestCoarseForageCommitsOnceWithoutPath) {
     edm->processDestructionQueue();
 }
 
+BOOST_AUTO_TEST_CASE(TestCoarseStepContagionUsesStepDt) {
+    BOOST_REQUIRE(CollisionManager::Instance().init());
+    BOOST_REQUIRE(PathfinderManager::Instance().init());
+    BOOST_REQUIRE(AIManager::Instance().init());
+
+    bgsm->setActiveRadius(500.0f);
+    bgsm->setBackgroundRadius(1000.0f);
+    bgsm->setUpdateRate(10.0f);
+
+    EntityHandle source = edm->createNPCWithRaceClass(Vector2D(750.0f, 100.0f), "Human", "Guard");
+    EntityHandle witness = edm->createNPCWithRaceClass(Vector2D(850.0f, 100.0f), "Human", "Guard");
+    BOOST_REQUIRE(source.isValid());
+    BOOST_REQUIRE(witness.isValid());
+
+    const size_t sourceIdx = edm->getIndex(source);
+    const size_t witnessIdx = edm->getIndex(witness);
+    auto& sourceMem = edm->getMemoryData(sourceIdx);
+    auto& witnessMem = edm->getMemoryData(witnessIdx);
+    sourceMem.personality.bravery = 0.5f;
+    sourceMem.personality.composure = 0.5f;
+    witnessMem.personality.bravery = 0.5f;
+    witnessMem.personality.composure = 0.5f;
+    edm->getCharacterDataByIndex(sourceIdx).emotionalResilience = 0.5f;
+    edm->getCharacterDataByIndex(witnessIdx).emotionalResilience = 0.5f;
+    sourceMem.emotions.clear();
+    witnessMem.emotions.clear();
+    edm->modifyEmotions(sourceIdx, 0.0f, 0.8f, 0.0f, 0.0f);
+
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(source).tier),
+        static_cast<int>(SimulationTier::Background));
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(witness).tier),
+        static_cast<int>(SimulationTier::Background));
+
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
+
+    const float sourceFearAfterDecay = 0.8f * (1.0f - 0.05f * 0.1f);
+    const float scale = 1.5f - witnessMem.personality.getEffectiveResilience(0.5f);
+    const float expected = Behaviors::FEAR_CONTAGION_RATE * sourceFearAfterDecay * 0.1f * scale;
+    BOOST_CHECK_SMALL(witnessMem.emotions.fear - expected, 0.001f);
+
+    AIManager::Instance().clean();
+    PathfinderManager::Instance().clean();
+    CollisionManager::Instance().clean();
+    edm->destroyEntity(source);
+    edm->destroyEntity(witness);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestCoarseSourceWritesHibernatedFearWithoutWaking) {
+    BOOST_REQUIRE(CollisionManager::Instance().init());
+    BOOST_REQUIRE(PathfinderManager::Instance().init());
+    BOOST_REQUIRE(AIManager::Instance().init());
+
+    bgsm->setActiveRadius(100.0f);
+    bgsm->setBackgroundRadius(200.0f);
+    bgsm->setUpdateRate(10.0f);
+
+    EntityHandle source = edm->createNPCWithRaceClass(Vector2D(150.0f, 0.0f), "Human", "Guard");
+    EntityHandle receiver = edm->createNPCWithRaceClass(Vector2D(250.0f, 0.0f), "Human", "Guard");
+    BOOST_REQUIRE(source.isValid());
+    BOOST_REQUIRE(receiver.isValid());
+
+    const size_t sourceIdx = edm->getIndex(source);
+    const size_t receiverIdx = edm->getIndex(receiver);
+    auto& sourceMem = edm->getMemoryData(sourceIdx);
+    auto& receiverMem = edm->getMemoryData(receiverIdx);
+    sourceMem.personality.bravery = 0.5f;
+    sourceMem.personality.composure = 0.5f;
+    receiverMem.personality.bravery = 0.5f;
+    receiverMem.personality.composure = 0.5f;
+    edm->getCharacterDataByIndex(sourceIdx).emotionalResilience = 0.5f;
+    edm->getCharacterDataByIndex(receiverIdx).emotionalResilience = 0.5f;
+    sourceMem.emotions.clear();
+    receiverMem.emotions.clear();
+    edm->modifyEmotions(sourceIdx, 0.0f, 0.8f, 0.0f, 0.0f);
+
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(source).tier),
+        static_cast<int>(SimulationTier::Background));
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(receiver).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
+
+    BOOST_CHECK_GT(receiverMem.emotions.fear, 0.0f);
+    BOOST_CHECK_EQUAL(static_cast<int>(edm->getHotData(receiver).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+    const auto active = edm->getActiveIndices();
+    const auto background = edm->getBackgroundIndices();
+    BOOST_CHECK(std::find(active.begin(), active.end(), receiverIdx) == active.end());
+    BOOST_CHECK(std::find(background.begin(), background.end(), receiverIdx) == background.end());
+
+    AIManager::Instance().clean();
+    PathfinderManager::Instance().clean();
+    CollisionManager::Instance().clean();
+    edm->destroyEntity(source);
+    edm->destroyEntity(receiver);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestFarTrackedNeighborPullsFearOnceAndStaysHibernated) {
+    BOOST_REQUIRE(CollisionManager::Instance().init());
+    BOOST_REQUIRE(PathfinderManager::Instance().init());
+    BOOST_REQUIRE(AIManager::Instance().init());
+
+    bgsm->setActiveRadius(100.0f);
+    bgsm->setBackgroundRadius(200.0f);
+    bgsm->setUpdateRate(10.0f);
+
+    EntityHandle source = edm->createNPCWithRaceClass(Vector2D(150.0f, 0.0f), "Human", "Guard");
+    EntityHandle receiver = VoidLight::spawnNpc(Vector2D(250.0f, 0.0f), "Human", "Guard");
+    BOOST_REQUIRE(source.isValid());
+    BOOST_REQUIRE(receiver.isValid());
+
+    const size_t sourceIdx = edm->getIndex(source);
+    const size_t receiverIdx = edm->getIndex(receiver);
+    BOOST_REQUIRE(edm->isTrackedActor(receiverIdx));
+    BOOST_REQUIRE(!edm->isTrackedActor(sourceIdx));
+
+    auto& sourceMem = edm->getMemoryData(sourceIdx);
+    auto& receiverMem = edm->getMemoryData(receiverIdx);
+    sourceMem.personality.bravery = 0.5f;
+    sourceMem.personality.composure = 0.5f;
+    receiverMem.personality.bravery = 0.5f;
+    receiverMem.personality.composure = 0.5f;
+    edm->getCharacterDataByIndex(sourceIdx).emotionalResilience = 0.5f;
+    edm->getCharacterDataByIndex(receiverIdx).emotionalResilience = 0.5f;
+    sourceMem.emotions.clear();
+    receiverMem.emotions.clear();
+    edm->modifyEmotions(sourceIdx, 0.0f, 0.8f, 0.0f, 0.0f);
+    edm->getCharacterDataByIndex(sourceIdx).moveSpeed = 0.0f;
+    edm->getCharacterDataByIndex(receiverIdx).moveSpeed = 0.0f;
+    if (edm->hasBehaviorData(sourceIdx)) {
+        edm->getBehaviorData(sourceIdx).moveSpeed = 0.0f;
+    }
+    if (edm->hasBehaviorData(receiverIdx)) {
+        edm->getBehaviorData(receiverIdx).moveSpeed = 0.0f;
+    }
+
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(source).tier),
+        static_cast<int>(SimulationTier::Background));
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(receiver).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    constexpr float farVisitDt = 1.0f;
+    bgsm->update(Vector2D(0.0f, 0.0f), farVisitDt);
+
+    const float scale = 1.5f - receiverMem.personality.getEffectiveResilience(0.5f);
+    const float expected =
+        Behaviors::FEAR_CONTAGION_RATE * sourceMem.emotions.fear * farVisitDt * scale;
+    BOOST_CHECK_GT(receiverMem.emotions.fear, 0.0f);
+    BOOST_CHECK_SMALL(receiverMem.emotions.fear - expected, 0.001f);
+    BOOST_CHECK_EQUAL(static_cast<int>(edm->getHotData(receiver).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+    const auto active = edm->getActiveIndices();
+    const auto background = edm->getBackgroundIndices();
+    BOOST_CHECK(std::find(active.begin(), active.end(), receiverIdx) == active.end());
+    BOOST_CHECK(std::find(background.begin(), background.end(), receiverIdx) == background.end());
+
+    AIManager::Instance().clean();
+    PathfinderManager::Instance().clean();
+    CollisionManager::Instance().clean();
+    edm->destroyEntity(source);
+    edm->destroyEntity(receiver);
+    edm->processDestructionQueue();
+}
+
 BOOST_AUTO_TEST_SUITE_END()

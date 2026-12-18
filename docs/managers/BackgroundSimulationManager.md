@@ -34,6 +34,7 @@ Entities in the Background tier receive reduced simulation:
 - **Previous position**: Every alive Background NPC stores `previousPosition` before the branch.
 - **Patrol**: Only when `BehaviorConfigRef::type` is `Patrol`. Dwell uses `applyCautionScale(waypointCooldown, cautionScale)` (default 0.75 s). Travel is direct toward `patrolTargets[currentPatrolIndex % 4]` at `moveSpeed * moveSpeedScale`, where `moveSpeed` is `behaviorData.moveSpeed`, or `CharacterData::moveSpeed` when behavior move speed is 0. No pathfinding, no teleport, and travel does not apply the 0.98 velocity decay.
 - **Decay**: Every coarse-stepped NPC with valid memory calls `edm.updateEmotionalDecay`.
+- **Fear contagion**: When AI caches are ready, the main thread publishes `publishFearContagionSnapshot` before each `processIndexList`. After decay, a registered NPC with valid memory pulls allied fear with `Behaviors::applyFearContagion` using that step's `dt`. Workers read the snapshot and write only their own fear. After each join, the post-join write skips tracked actors and this step's sources, and still writes anonymous Hibernated receivers in radius without waking them. Far visits use `FAR_INTERVAL_SECONDS`.
 - **Selector**: When AIManager is initialized, caches are published, the entity is registered, and memory is valid, each coarse step runs `tickSelectorCooldown` and `selectBehaviorIfNeeded` (no 8-way stagger).
 - **Forage**: `Behaviors::advanceCoarseForage` searches, walks straight-line, harvests, and enqueues. No path request. Finished forage commits on the main thread at the end of `update` through `AIManager::commitQueuedHarvests()` and `HarvestCommit`.
 - **Other behaviors**: Straight-line toward the behavior goal (patrol point, guard post, idle origin, wander home, chase/attack/follow target, flee away). Wander without a need entry and None coast at 0.98.
@@ -147,7 +148,9 @@ GameEngine::update()
             │
             └─► Phase 2: Coarse step (10 Hz middle, ~1 Hz far tracked)
                 ├─► Publish AI caches, scales, and world box (main thread)
-                ├─► simulateCoarseNPC
+                ├─► publishFearContagionSnapshot (before each index-list)
+                ├─► simulateCoarseNPC (decay, contagion pull, selector, move)
+                ├─► pushFearContagionToHibernated (after each index-list join)
                 └─► commitQueuedHarvests (HarvestCommit), then commitQueuedBehaviorTransitions
 ```
 

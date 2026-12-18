@@ -563,4 +563,135 @@ void collectDeferredBehaviorMessages(
     t_deferredBehaviorMessages.clear();
 }
 
+// ============================================================================
+// EMOTION POLICY (Slice 14)
+// ============================================================================
+
+namespace {
+
+[[nodiscard]] bool isAiRegisteredNpc(const EntityDataManager& edm, size_t edmIndex) {
+    if (!edm.hasBehaviorData(edmIndex)) {
+        return false;
+    }
+    const BehaviorConfigRef ref = edm.getBehaviorConfigRef(edmIndex);
+    return ref.type != BehaviorType::None && ref.type != BehaviorType::COUNT;
+}
+
+[[nodiscard]] bool canWitnessFear(const EntityDataManager& edm, size_t edmIndex) {
+    if (!AIManager::Instance().isInitialized()) {
+        return false;
+    }
+    if (edmIndex >= edm.getHotDataArray().size() || !edm.getHotDataByIndex(edmIndex).isAlive()) {
+        return false;
+    }
+    if (!edm.hasMemoryData(edmIndex) || !isAiRegisteredNpc(edm, edmIndex)) {
+        return false;
+    }
+    return edm.getCharacterDataByIndex(edmIndex).faction < AIManager::MAX_FACTIONS;
+}
+
+void applyFearGap(EntityDataManager& edm, size_t receiverIdx, float neighborMax,
+    float effectiveDt) {
+    auto& memory = edm.getMemoryData(receiverIdx);
+    const float selfFear = memory.emotions.fear;
+    if (!(neighborMax > selfFear)) {
+        return;
+    }
+    const float raw = FEAR_CONTAGION_RATE * (neighborMax - selfFear) * effectiveDt;
+    const CharacterData& character = edm.getCharacterDataByIndex(receiverIdx);
+    const float gain =
+        scaleEmotionDelta(memory.personality, character.emotionalResilience, raw);
+    edm.modifyEmotions(receiverIdx, 0.0f, gain, 0.0f, 0.0f);
+}
+
+[[nodiscard]] float maxAlliedNeighborFear(const EntityDataManager& edm, const AIManager& ai,
+    size_t selfIdx, const std::vector<size_t>& allied) {
+    float neighborMax = edm.getMemoryData(selfIdx).emotions.fear;
+    for (size_t neighborIdx : allied) {
+        if (neighborIdx == selfIdx || !edm.hasMemoryData(neighborIdx)) {
+            continue;
+        }
+        neighborMax = std::max(neighborMax, ai.getFearContagionSnapshot(neighborIdx));
+    }
+    return neighborMax;
+}
+
+[[nodiscard]] bool sourceSteppedThisBatch(std::span<const size_t> sources, size_t receiverIdx) {
+    return std::find(sources.begin(), sources.end(), receiverIdx) != sources.end();
+}
+
+} // namespace
+
+float scaleEmotionDelta(const PersonalityTraits& personality, float classResilience,
+    float rawDelta) {
+    const float resilience = personality.getEffectiveResilience(classResilience);
+    const float scale = 1.5f - resilience;
+    return rawDelta * scale;
+}
+
+void applyFearContagion(size_t edmIndex, float effectiveDt) {
+    auto& edm = EntityDataManager::Instance();
+    if (!canWitnessFear(edm, edmIndex)) {
+        return;
+    }
+
+    thread_local std::vector<size_t> allied;
+    if (allied.capacity() == 0) {
+        allied.reserve(64);
+    }
+
+    const CharacterData& character = edm.getCharacterDataByIndex(edmIndex);
+    const Vector2D center = edm.getHotDataByIndex(edmIndex).transform.position;
+    AIManager::Instance().scanAlliedInRadius(
+        character.faction, center, HOSTILE_ENGAGE_RANGE, allied, true);
+
+    const float neighborMax =
+        maxAlliedNeighborFear(edm, AIManager::Instance(), edmIndex, allied);
+    applyFearGap(edm, edmIndex, neighborMax, effectiveDt);
+}
+
+void pushFearContagionToHibernated(std::span<const size_t> sources, float effectiveDt,
+    uint64_t frameCounter, bool staggerActive) {
+    auto& ai = AIManager::Instance();
+    if (!ai.isInitialized()) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    auto& allied = ai.m_fearContagionScanBuffer;
+
+    for (size_t sourceIdx : sources) {
+        if (staggerActive &&
+            (sourceIdx % SELECTOR_STAGGER_MOD) != (frameCounter % SELECTOR_STAGGER_MOD)) {
+            continue;
+        }
+        if (!canWitnessFear(edm, sourceIdx)) {
+            continue;
+        }
+
+        const float sourceFear = edm.getMemoryData(sourceIdx).emotions.fear;
+        const CharacterData& sourceCharacter = edm.getCharacterDataByIndex(sourceIdx);
+        const Vector2D center = edm.getHotDataByIndex(sourceIdx).transform.position;
+        ai.scanAlliedInRadius(
+            sourceCharacter.faction, center, HOSTILE_ENGAGE_RANGE, allied, true);
+
+        for (size_t receiverIdx : allied) {
+            if (receiverIdx == sourceIdx || !edm.hasMemoryData(receiverIdx)) {
+                continue;
+            }
+            if (edm.getHotDataByIndex(receiverIdx).tier != SimulationTier::Hibernated) {
+                continue;
+            }
+            if (edm.isTrackedActor(receiverIdx) ||
+                sourceSteppedThisBatch(sources, receiverIdx)) {
+                continue;
+            }
+            if (!(sourceFear > edm.getMemoryData(receiverIdx).emotions.fear)) {
+                continue;
+            }
+            applyFearGap(edm, receiverIdx, sourceFear, effectiveDt);
+        }
+    }
+}
+
 } // namespace Behaviors

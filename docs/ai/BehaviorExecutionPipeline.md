@@ -4,13 +4,14 @@
 
 The behavior system uses a data-oriented pipeline:
 
-1. `AIManager` gathers active EDM indices into `m_activeIndicesBuffer`
-2. **pre-batch** main-thread command-bus commit (faction, transitions, messages) so workers see this frame's assignments, then the environment snapshot and the harvestable snapshot (`refreshHarvestableSnapshot()`, rebuilt only when `WorldResourceManager::getHarvestableVersion()` changed)
-3. a single `getBatchStrategy` call against the full workload chooses batch count/size
-4. each worker batch runs `processBatch` over a contiguous slice of the index buffer
-5. inside `processBatch`, one fused loop runs emotional decay + survival need tick (`Behaviors::tickNeed` on the entity's own `NpcNeedData` entry, if present) + **autonomous selector** (`Behaviors::tickSelectorCooldown` every entity; staggered `Behaviors::selectBehaviorIfNeeded` when `edmIndex % 8 == frameCounter % 8`) + behavior dispatch + SIMD movement per entity — a `switch` on the per-entity `BehaviorConfigRef::type` calls the direct typed executor (`Behaviors::executeIdle`, `executeWander`, ...) with the variant's dense config and state pool entries
-6. worker code emits command-bus changes and deferred events
-7. **post-batch** main-thread commit of remaining command-bus outputs (ranged attacks, then harvests via `commitQueuedHarvests()`, then behavior transitions) and deferred event drain
+1. **pre-batch** main-thread command-bus commit (faction, transitions, messages) so workers see this frame's assignments
+2. `AIManager` gathers active EDM indices into `m_activeIndicesBuffer`
+3. the environment snapshot, the harvestable snapshot (`refreshHarvestableSnapshot()`, rebuilt only when `WorldResourceManager::getHarvestableVersion()` changed), then the fear-contagion snapshot (`publishFearContagionSnapshot`), indexed by the EDM hot-data slot span
+4. a single `getBatchStrategy` call against the full workload chooses batch count/size
+5. each worker batch runs `processBatch` over a contiguous slice of the index buffer
+6. inside `processBatch`, one fused loop runs emotional decay, then staggered fear-contagion pull (`Behaviors::applyFearContagion` when `edmIndex % 8 == frameCounter % 8`, `effectiveDt = deltaTime * 8`; neighbor fear comes from the snapshot, and the worker writes only its own fear) + survival need tick (`Behaviors::tickNeed` on the entity's own `NpcNeedData` entry, if present) + **autonomous selector** (`Behaviors::tickSelectorCooldown` every entity; staggered `Behaviors::selectBehaviorIfNeeded` when `edmIndex % 8 == frameCounter % 8`) + behavior dispatch + SIMD movement per entity — a `switch` on the per-entity `BehaviorConfigRef::type` calls the direct typed executor (`Behaviors::executeIdle`, `executeWander`, ...) with the variant's dense config and state pool entries
+7. worker code emits command-bus changes and deferred events
+8. after batches join, the main thread pushes fear onto anonymous Hibernated allied receivers (`Behaviors::pushFearContagionToHibernated`) using the same pre-increment `frameCounter`; only sources on the 8-way stagger produce, tracked actors and this step's sources are skipped, and receivers are not woken. Then knockback-expiry queues drain, deferred damage events enqueue, and remaining command-bus outputs commit (ranged attacks, then harvests via `commitQueuedHarvests()`, then behavior transitions)
 
 ## Autonomous selector (Slice 7)
 
@@ -38,7 +39,7 @@ Hysteresis: leave home when `overrideScore >= homeScore + 0.15`; return when `ho
 - `knockback` and `needs`: required references to EDM's `SparseSidecar<KnockbackData>` and `SparseSidecar<NpcNeedData>`. Workers only mutate their own entity's entry via `get()`; entries are created on the main thread only
 - `harvestables`: `HarvestableSnapshotView` over the active world's non-depleted harvestables (entries of position, handle, static index, grouped by 512 px grid cell with per-cell offsets), defaulting to empty
 
-The goal is to avoid repeated singleton lookups and scattered map access during the hot loop. `AIManager::update()` fills `envSnapshot` on the main thread; worker batches read the by-value copy and must not call `GameTimeManager` or `WeatherController`. The harvestable view points at `AIManager`'s snapshot, which is rebuilt only before batches and is read-only while they run; workers never query `WorldResourceManager`.
+The goal is to avoid repeated singleton lookups and scattered map access during the hot loop. `AIManager::update()` fills `envSnapshot` on the main thread; worker batches read the by-value copy and must not call `GameTimeManager` or `WeatherController`. The harvestable view points at `AIManager`'s snapshot, which is rebuilt only before batches and is read-only while they run; workers never query `WorldResourceManager`. The fear-contagion snapshot is published on the main thread before batches and is read-only while they run; workers write only their own live fear.
 
 ## Dispatch and Initialization
 

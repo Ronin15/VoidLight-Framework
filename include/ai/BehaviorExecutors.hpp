@@ -257,6 +257,47 @@ inline constexpr float SELECTOR_COOLDOWN_SECONDS = 2.0f;
 inline constexpr float RETALIATION_KEEP_SECONDS = COMBAT_TIMEOUT_SECONDS;
 inline constexpr uint64_t SELECTOR_STAGGER_MOD = 8;
 
+// Slice 14 fear contagion. Witnessed allied fear closes this fraction of the
+// gap per second. Radius is HOSTILE_ENGAGE_RANGE (not detection-scaled).
+inline constexpr float FEAR_CONTAGION_RATE = 0.5f;
+
+/**
+ * @brief Scale an AI-owned emotion delta by personality and class resilience.
+ *
+ * resilience = personality.getEffectiveResilience(classResilience)
+ * scale      = 1.5f - resilience
+ * Loyalty does not enter the scale. Negative deltas use the same scale.
+ * EDM modifyEmotions, recordCombatEvent, decay, and CALM_DOWN stay unscaled.
+ */
+[[nodiscard]] float scaleEmotionDelta(const PersonalityTraits& personality,
+    float classResilience, float rawDelta);
+
+/**
+ * @brief Pull allied fear onto this creature (worker-safe, own memory only).
+ *
+ * Scans scanAlliedInRadius within HOSTILE_ENGAGE_RANGE. Skips self, dead,
+ * unregistered, missing memory, faction >= MAX_FACTIONS, or AIManager down.
+ * Neighbor fear comes from the snapshot published on the main thread before
+ * the producing batches. When neighbor max fear exceeds self fear, writes
+ * scaleEmotionDelta(..., FEAR_CONTAGION_RATE * gap * effectiveDt) to self.
+ * Does not change tier, behavior, or need.
+ */
+void applyFearContagion(size_t edmIndex, float effectiveDt);
+
+/**
+ * @brief Main-thread 0 Hz receive after producing batches join.
+ *
+ * Walks sources. When staggerActive, only sources matching the selector
+ * 8-way stagger for frameCounter produce. Writes only anonymous Hibernated
+ * allied receivers in HOSTILE_ENGAGE_RANGE whose fear is below the source,
+ * using the receiver's personality and class resilience. Tracked Hibernated
+ * creatures pull on their far visit and are not written here. A creature
+ * that took this coarse step is not written. Does not wake, retier, or
+ * change need, selector, or behavior.
+ */
+void pushFearContagionToHibernated(std::span<const size_t> sources, float effectiveDt,
+    uint64_t frameCounter, bool staggerActive);
+
 /**
  * @brief Initialize a newly created need entry (main thread)
  *

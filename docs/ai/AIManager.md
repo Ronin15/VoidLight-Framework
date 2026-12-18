@@ -34,13 +34,17 @@ Responsibilities:
 1. **pre-batch main-thread commit** of the command bus (faction, melee fallback, queued transitions, messages) — required so workers see this frame's assignments
 2. gather active EDM indices into `m_activeIndicesBuffer`
 3. cache world bounds, then `publishCoarseFrameCaches()` fills per-frame player position, game time, `EnvironmentSnapshot`, player-hostile-by-faction, and `refreshHarvestableSnapshot()` (see [Harvestable Snapshot and Survival Need](#harvestable-snapshot-and-survival-need))
-4. ask `WorkerBudgetManager` for a batch strategy against the full active workload
-5. run each contiguous batch through `processBatch(...)`
-6. in the per-entity fused loop, apply emotional **decay** (`edm.updateEmotionalDecay`), tick survival need (`Behaviors::tickNeed`) for entities with an `NpcNeedData` entry, tick `Behaviors::tickSelectorCooldown` every entity and call staggered `Behaviors::selectBehaviorIfNeeded` when `edmIndex % 8 == frameCounter % 8` (value passed into `processBatch` before the end-of-frame increment), then switch on `BehaviorConfigRef::type`, call the typed executor, process movement, and consume knockback sidecar state. There is no emotional contagion pre-pass. Selector details: [Behavior Execution Pipeline](BehaviorExecutionPipeline.md#autonomous-selector-slice-7).
-7. flush deferred `EventManager::DeferredEvent` batches
-8. **post-batch** main-thread commit of command-bus outputs (ranged spawns, equipment, `commitQueuedHarvests()`, transitions, messages). Harvests commit before transitions so a successful forager's `restoreHomeRole` enqueue lands in the same frame
+4. publish the fear-contagion snapshot (`publishFearContagionSnapshot`), indexed by `getHotDataArray().size()`, so worker pull reads post-decay allied fear without racing neighbor writes
+5. ask `WorkerBudgetManager` for a batch strategy against the full active workload
+6. run each contiguous batch through `processBatch(...)`
+7. in the per-entity fused loop, apply emotional **decay** (`edm.updateEmotionalDecay`), then staggered fear-contagion pull (`Behaviors::applyFearContagion` on the same 8-way stagger as the selector, `effectiveDt = deltaTime * 8`), tick survival need (`Behaviors::tickNeed`) for entities with an `NpcNeedData` entry, tick `Behaviors::tickSelectorCooldown` every entity and call staggered `Behaviors::selectBehaviorIfNeeded` when `edmIndex % 8 == frameCounter % 8` (value passed into `processBatch` before the end-of-frame increment), then switch on `BehaviorConfigRef::type`, call the typed executor, process movement, and consume knockback sidecar state. Selector details: [Behavior Execution Pipeline](BehaviorExecutionPipeline.md#autonomous-selector-slice-7).
+8. after batches join, push fear onto anonymous Hibernated allied receivers (`Behaviors::pushFearContagionToHibernated`) with the pre-increment `frameCounter`. Only sources on the 8-way stagger produce. The write skips tracked actors and this step's sources and does not wake the receiver
+9. drain knockback-expiry queues on the main thread
+10. enqueue deferred damage events collected from the batches
+11. **post-batch** main-thread commit of command-bus outputs (ranged spawns, equipment, `commitQueuedHarvests()`, transitions, messages). Harvests commit before transitions so a successful forager's `restoreHomeRole` enqueue lands in the same frame. `applySocialInteraction` scales social emotion deltas before `modifyEmotions`.
+12. increment the frame counter
 
-`BehaviorContext` pre-fetches shared state needed by the typed executors, including the EDM knockback sidecar and a by-value `envSnapshot`. Worker threads may read/update their entity's behavior state, but structural behavior changes and sidecar removal are committed on the main thread. Workers must not call `GameTimeManager` or `WeatherController`. AIManager workers read the by-value `BehaviorContext` copy of the snapshot. After the main thread publishes caches with `publishCoarseFrameCaches()`, BSM workers may read `getEnvironmentSnapshot()`.
+`BehaviorContext` pre-fetches shared state needed by the typed executors, including the EDM knockback sidecar and a by-value `envSnapshot`. Worker threads may read/update their entity's behavior state, but structural behavior changes and sidecar removal are committed on the main thread. Workers must not call `GameTimeManager` or `WeatherController`. AIManager workers read the by-value `BehaviorContext` copy of the environment snapshot. After the main thread publishes caches with `publishCoarseFrameCaches()`, BSM workers may read `getEnvironmentSnapshot()`.
 
 ## Behavior Assignment
 
@@ -238,8 +242,10 @@ behavior logic:
 - EDM stores combat totals, last attacker/target bookkeeping, and memory records
 - behavior executors consume those records and decide fear, aggression, alert,
   flee, guard, or attack responses
-- `AIManager::update()` runs emotional decay and behavior execution in the
-  fused batch loop. There is no contagion pre-pass.
+- `AIManager::update()` publishes `publishFearContagionSnapshot` before
+  batches. The snapshot is indexed by the EDM hot-data slot span, not live
+  entity count. The fused batch loop then runs emotional decay, staggered
+  fear-contagion pull, and behavior execution.
 
 Ranged attack behavior queues projectile work through `AICommandBus`. The main
 thread validates the attacker handle/index before spawning projectiles; failed

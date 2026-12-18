@@ -142,8 +142,10 @@ monster and animal faction ids) are complete. That core-scale pass is done.
 Slice 8 (production minimap) is complete, including interactive visual
 confirmation. Slice 12 (weather particle intensity) is complete. Slice 13
 (actor identity and distance rates) is complete. The systems-integrator
-pass for Slices 13–25 is done. Slice 14 is next. Slices 14–25 stay
-scheduled, in that order. 14–16 land the emotions, the wildlife, and
+pass for Slices 13–25 is done. Slice 14 (emotion policy) is complete.
+Slice 26, the background cognition-load bench, is next. It is scheduled
+after Slice 14 and before Slice 15. Slices 15–26 stay scheduled in that
+order. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
@@ -174,7 +176,8 @@ order; do not pull a later slice forward unless this file is updated first.
 | 12 Weather particle intensity | — | 8 |
 | 13 Actor identity and distance rates | 7, 9 | 12 |
 | 14 Emotion policy | 7 | 13 |
-| 15 Wildlife population | 2, 11, 13 | 14 |
+| 26 Background cognition load | 13, 14 | 14 |
+| 15 Wildlife population | 2, 11, 13 | 26 |
 | 16 Persist player standing | 5, 11, 15 | 15 |
 | 17 Witnessed scores | 15 | 16 |
 | 18 Coarse encounters | 13, 15 | 17 |
@@ -997,23 +1000,67 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: which deltas personality scales, contagion source, radius, and cadence
-- [ ] Personality scales the chosen deltas outside `recordCombatEvent()`
-- [ ] Contagion writes existing emotion fields from an existing radius scan
-- [ ] Hot path stays allocation-free
-- [ ] Owning docs updated (`docs/ai/NPCMemory.md`, `docs/ai/BehaviorExecutionPipeline.md`)
-- [ ] Tests updated in the same change
+- [x] Design: which deltas personality scales, contagion source, radius, and cadence
+- [x] Personality scales the chosen deltas outside `recordCombatEvent()`
+- [x] Contagion writes existing emotion fields from an existing radius scan
+- [x] Hot path stays allocation-free
+- [x] Owning docs updated (`docs/ai/NPCMemory.md`, `docs/ai/BehaviorExecutionPipeline.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Two NPCs with different bravery end with different fear after the same stimulus
-- [ ] An NPC inside the contagion radius gains fear when a neighbor is afraid; one outside does not
-- [ ] `recordCombatEvent()` remains personality-agnostic
+- [x] Two NPCs with different bravery end with different fear after the same stimulus
+- [x] An NPC inside the contagion radius gains fear when a neighbor is afraid; one outside does not
+- [x] `recordCombatEvent()` remains personality-agnostic
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `behavior_functionality_tests`, `npc_memory_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Complete. Personality scales social and contagion deltas; allied fear contagion reads a pre-batch snapshot; anonymous Hibernated receivers are written without waking. Gate: `ninja -C build`; `behavior_functionality_tests` (140 cases, 6973 assertions); `npc_memory_tests` (37 cases, 269 assertions); `background_simulation_manager_tests` (49 cases, 416 assertions).
+
+## Slice 26: Background cognition load
+
+Goal: The background bench times the coarse step the game actually runs, at several entity counts, across the middle band and the far band. A count that stays at 0 Hz is visible in the result. The existing scaling runner stays the entry point.
+
+Current foundation:
+
+- `tests/managers/BackgroundSimulationManagerBenchmark.cpp` scales 100 to 10,000 Guards created with `createNPCWithRaceClass`. The fixture sets the background radius to 100000, so every Guard lands in the middle band. Nothing is Hibernated.
+- Slice 13 made that middle band a coarse step: emotional decay, the selector, need when an entry exists, and a straight-line move. Far tracked individuals take the same step at about 1 Hz. Anonymous far creatures stay at 0 Hz.
+- Slice 14 adds allied fear contagion on that same coarse step, including a main-thread write onto a Hibernated neighbor.
+- The scaling case calls `update` with `dt = 0.1`, so every call fires the 10 Hz accumulator. That times one coarse step, not a normal frame.
+- `BackgroundEntityScaling` checks only that some entities were processed. The threading and adaptive cases read `WorkerBudget` `SystemType::AI`. `BackgroundSimulationManager` reports `SystemType::BackgroundSim`.
+- `AIScalingBenchmark` keeps every entity Active and times the full `execute*` path. It does not measure the coarse step.
+- Guards have no need entry. The current mix never runs forage cognition.
+
+Architecture notes:
+
+- Rework `BackgroundSimulationManagerBenchmark`. Do not add a second bench executable. Keep `run_background_simulation_manager_benchmark.sh` and the `background_simulation_benchmark_*` result names.
+- One fixture places three populations at each count: middle-band creatures, far tracked individuals, and far anonymous creatures. Counts stay in the existing 100 to 10,000 range, plus one mixed case whose total matches a production-scale world.
+- The timed call uses the production frame `dt`, and a separate case times one forced coarse step. Report both. Do not treat a 0.1 s step as a frame.
+- The mix includes a role that has a need entry and a role that does not, so the coarse selector and `tickNeed` are both in the load. Do not call `execute*`.
+- Assert the processed count: middle-band creatures step, far tracked individuals step on the far cadence, and anonymous far creatures do not move.
+- Threading and adaptive cases read `SystemType::BackgroundSim`.
+- Out of scope: changing the coarse-step contract, a new manager, Slice 15 spawn counts, and the Branch/PR gate.
+
+Checklist:
+
+- [ ] Design: populations, counts, frame `dt` versus forced step, and the processed-count asserts
+- [ ] Rework the existing bench fixture and cases; keep the runner and result file names
+- [ ] Middle band, far tracked, and far anonymous are each timed
+- [ ] Threading and adaptive cases read `SystemType::BackgroundSim`
+- [ ] Owning docs updated (`docs/managers/BackgroundSimulationManager.md`, and the benchmark notes the runner prints)
+- [ ] The bench executable builds and runs
+
+Acceptance checks:
+
+- [ ] A middle-band run at two counts reports time and a processed count equal to the middle-band population
+- [ ] A far run reports tracked individuals advancing and anonymous far creatures unchanged
+- [ ] The threading case reads the BackgroundSim budget
 - [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `npc_memory_tests`
+- [ ] `background_simulation_manager_benchmark` completes
 - [ ] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slice 7. Scheduled after Slice 13.
+Status: Not started. Depends on Slices 13 and 14. Scheduled after Slice 14 and before Slice 15.
 
 ## Slice 15: Wildlife population
 
@@ -1058,7 +1105,7 @@ Acceptance checks:
 - [ ] Targeted Boost.Test: `world_population_tests`, `ai_manager_edm_integration_tests`
 - [ ] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 2 and 11. Scheduled after Slice 14.
+Status: Not started. Depends on Slices 2 and 11. Scheduled after Slice 26.
 
 ## Slice 16: Persist player standing
 

@@ -33,6 +33,7 @@
 #include "world/WorldData.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -5750,6 +5751,272 @@ BOOST_AUTO_TEST_CASE(TestAoEAvoidFriendlyFireSkipsNonHostilePlayer) {
     BOOST_REQUIRE(damaged(targetHandle));
     BOOST_CHECK(!damaged(playerHandle));
     aiMgr.unassignBehavior(attackerHandle);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// SLICE 14: EMOTION POLICY
+// ============================================================================
+
+BOOST_FIXTURE_TEST_SUITE(EmotionPolicyTests, BehaviorTestFixture)
+
+namespace {
+
+void pinEmotionPersonality(EntityDataManager& edm, size_t index, float bravery) {
+    auto& memory = edm.getMemoryData(index);
+    memory.personality.bravery = bravery;
+    memory.personality.composure = 0.5f;
+    memory.personality.aggression = 0.5f;
+    memory.personality.loyalty = 0.5f;
+    edm.getCharacterDataByIndex(index).emotionalResilience = 0.5f;
+    memory.emotions.clear();
+}
+
+float expectedEmotionScale(const PersonalityTraits& personality, float classResilience) {
+    return 1.5f - personality.getEffectiveResilience(classResilience);
+}
+
+void pinNpcPose(EntityDataManager& edm, size_t index, const Vector2D& position) {
+    auto& transform = edm.getTransformByIndex(index);
+    transform.position = position;
+    transform.velocity = Vector2D(0.0f, 0.0f);
+    edm.getCharacterDataByIndex(index).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(index)) {
+        edm.getBehaviorData(index).moveSpeed = 0.0f;
+    }
+}
+
+void destroyNpc(EntityDataManager& edm, EntityHandle handle) {
+    edm.destroyEntity(handle);
+    edm.processDestructionQueue();
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(TestPersonalityScalesFearAfterSameSocialStimulus) {
+    auto& edm = EntityDataManager::Instance();
+    EntityHandle coward = edm.createNPCWithRaceClass(Vector2D(200.0f, 700.0f), "Human", "Guard");
+    EntityHandle brave = edm.createNPCWithRaceClass(Vector2D(300.0f, 700.0f), "Human", "Guard");
+    BOOST_REQUIRE(coward.isValid());
+    BOOST_REQUIRE(brave.isValid());
+
+    const size_t cowardIdx = edm.getIndex(coward);
+    const size_t braveIdx = edm.getIndex(brave);
+    BOOST_REQUIRE(cowardIdx != SIZE_MAX);
+    BOOST_REQUIRE(braveIdx != SIZE_MAX);
+
+    pinEmotionPersonality(edm, cowardIdx, 0.1f);
+    pinEmotionPersonality(edm, braveIdx, 0.9f);
+
+    AIManager::Instance().applySocialInteraction(
+        coward, EntityHandle{}, AIManager::SocialInteractionType::Theft, -1.0f);
+    AIManager::Instance().applySocialInteraction(
+        brave, EntityHandle{}, AIManager::SocialInteractionType::Theft, -1.0f);
+
+    const float cowardFear = edm.getMemoryData(cowardIdx).emotions.fear;
+    const float braveFear = edm.getMemoryData(braveIdx).emotions.fear;
+    const float cowardScale =
+        expectedEmotionScale(edm.getMemoryData(cowardIdx).personality, 0.5f);
+    const float braveScale =
+        expectedEmotionScale(edm.getMemoryData(braveIdx).personality, 0.5f);
+
+    BOOST_CHECK_GT(cowardFear, 0.0f);
+    BOOST_CHECK_GT(braveFear, 0.0f);
+    BOOST_CHECK_GT(cowardFear, braveFear);
+    BOOST_CHECK_SMALL(cowardFear - std::clamp(0.1f * cowardScale, 0.0f, 1.0f), 0.001f);
+    BOOST_CHECK_SMALL(braveFear - std::clamp(0.1f * braveScale, 0.0f, 1.0f), 0.001f);
+
+    destroyNpc(edm, coward);
+    destroyNpc(edm, brave);
+}
+
+BOOST_AUTO_TEST_CASE(TestFearContagionInsideRadiusRaisesFear) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D sourcePos(700.0f, 700.0f);
+    const Vector2D witnessPos(800.0f, 700.0f);
+    EntityHandle source = edm.createNPCWithRaceClass(sourcePos, "Human", "Guard");
+    EntityHandle witness = edm.createNPCWithRaceClass(witnessPos, "Human", "Guard");
+    BOOST_REQUIRE(source.isValid());
+    BOOST_REQUIRE(witness.isValid());
+
+    const size_t sourceIdx = edm.getIndex(source);
+    const size_t witnessIdx = edm.getIndex(witness);
+    pinEmotionPersonality(edm, sourceIdx, 0.5f);
+    pinEmotionPersonality(edm, witnessIdx, 0.5f);
+    pinNpcPose(edm, sourceIdx, sourcePos);
+    pinNpcPose(edm, witnessIdx, witnessPos);
+    edm.modifyEmotions(sourceIdx, 0.0f, 0.8f, 0.0f, 0.0f);
+
+    const float gap = Vector2D::distance(
+        edm.getTransformByIndex(sourceIdx).position,
+        edm.getTransformByIndex(witnessIdx).position);
+    BOOST_REQUIRE_LE(gap, Behaviors::HOSTILE_ENGAGE_RANGE);
+
+    for (int frame = 0; frame < 8; ++frame) {
+        pinNpcPose(edm, sourceIdx, sourcePos);
+        pinNpcPose(edm, witnessIdx, witnessPos);
+        edm.modifyEmotions(sourceIdx, 0.0f, 0.8f - edm.getMemoryData(sourceIdx).emotions.fear, 0.0f, 0.0f);
+        AIManager::Instance().update(0.016f);
+        if (edm.getMemoryData(witnessIdx).emotions.fear > 0.0f) {
+            break;
+        }
+    }
+
+    BOOST_CHECK_GT(edm.getMemoryData(witnessIdx).emotions.fear, 0.0f);
+
+    destroyNpc(edm, source);
+    destroyNpc(edm, witness);
+}
+
+BOOST_AUTO_TEST_CASE(TestFearContagionSurvivesLowerSlotFree) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D doomedPos(120.0f, 820.0f);
+    const Vector2D sourcePos(700.0f, 700.0f);
+    const Vector2D witnessPos(800.0f, 700.0f);
+
+    // Live count includes statics, so free enough lower slots that a surviving
+    // high index sits at or above getEntityCount() after the drain.
+    size_t lowerCount = 1;
+    if (edm.getEntityCount() + 1 > edm.getHotDataArray().size()) {
+        lowerCount = edm.getEntityCount() - edm.getHotDataArray().size() + 1;
+    }
+
+    std::vector<EntityHandle> lowerSlots;
+    lowerSlots.reserve(lowerCount);
+    for (size_t i = 0; i < lowerCount; ++i) {
+        EntityHandle doomed = edm.createNPCWithRaceClass(doomedPos, "Human", "Guard");
+        BOOST_REQUIRE(doomed.isValid());
+        lowerSlots.push_back(doomed);
+    }
+
+    EntityHandle source = edm.createNPCWithRaceClass(sourcePos, "Human", "Guard");
+    EntityHandle witness = edm.createNPCWithRaceClass(witnessPos, "Human", "Guard");
+    BOOST_REQUIRE(source.isValid());
+    BOOST_REQUIRE(witness.isValid());
+
+    const size_t sourceIdx = edm.getIndex(source);
+    const size_t witnessIdx = edm.getIndex(witness);
+    BOOST_REQUIRE(sourceIdx != SIZE_MAX);
+    BOOST_REQUIRE(witnessIdx != SIZE_MAX);
+    for (EntityHandle doomed : lowerSlots) {
+        const size_t doomedIdx = edm.getIndex(doomed);
+        BOOST_REQUIRE(doomedIdx != SIZE_MAX);
+        BOOST_REQUIRE_LT(doomedIdx, sourceIdx);
+        BOOST_REQUIRE_LT(doomedIdx, witnessIdx);
+        edm.destroyEntity(doomed);
+    }
+    edm.processDestructionQueue();
+
+    BOOST_REQUIRE_EQUAL(edm.getIndex(source), sourceIdx);
+    BOOST_REQUIRE_EQUAL(edm.getIndex(witness), witnessIdx);
+    BOOST_REQUIRE(edm.getHotDataByIndex(sourceIdx).isAlive());
+    BOOST_REQUIRE(edm.getHotDataByIndex(witnessIdx).isAlive());
+    BOOST_REQUIRE_GE(std::max(sourceIdx, witnessIdx), edm.getEntityCount());
+    BOOST_REQUIRE_LT(std::max(sourceIdx, witnessIdx), edm.getHotDataArray().size());
+
+    pinEmotionPersonality(edm, sourceIdx, 0.5f);
+    pinEmotionPersonality(edm, witnessIdx, 0.5f);
+    pinNpcPose(edm, sourceIdx, sourcePos);
+    pinNpcPose(edm, witnessIdx, witnessPos);
+    edm.modifyEmotions(sourceIdx, 0.0f, 0.8f, 0.0f, 0.0f);
+
+    const float gap = Vector2D::distance(
+        edm.getTransformByIndex(sourceIdx).position,
+        edm.getTransformByIndex(witnessIdx).position);
+    BOOST_REQUIRE_LE(gap, Behaviors::HOSTILE_ENGAGE_RANGE);
+
+    for (int frame = 0; frame < 8; ++frame) {
+        pinNpcPose(edm, sourceIdx, sourcePos);
+        pinNpcPose(edm, witnessIdx, witnessPos);
+        edm.modifyEmotions(sourceIdx, 0.0f, 0.8f - edm.getMemoryData(sourceIdx).emotions.fear, 0.0f, 0.0f);
+        AIManager::Instance().update(0.016f);
+        if (edm.getMemoryData(witnessIdx).emotions.fear > 0.0f) {
+            break;
+        }
+    }
+
+    BOOST_CHECK_GT(edm.getMemoryData(witnessIdx).emotions.fear, 0.0f);
+
+    destroyNpc(edm, source);
+    destroyNpc(edm, witness);
+}
+
+BOOST_AUTO_TEST_CASE(TestFearContagionOutsideRadiusDoesNotRaiseFear) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D sourcePos(200.0f, 700.0f);
+    const Vector2D witnessPos(500.0f, 700.0f);
+    EntityHandle source = edm.createNPCWithRaceClass(sourcePos, "Human", "Guard");
+    EntityHandle witness = edm.createNPCWithRaceClass(witnessPos, "Human", "Guard");
+    BOOST_REQUIRE(source.isValid());
+    BOOST_REQUIRE(witness.isValid());
+
+    const size_t sourceIdx = edm.getIndex(source);
+    const size_t witnessIdx = edm.getIndex(witness);
+    pinEmotionPersonality(edm, sourceIdx, 0.5f);
+    pinEmotionPersonality(edm, witnessIdx, 0.5f);
+    pinNpcPose(edm, sourceIdx, sourcePos);
+    pinNpcPose(edm, witnessIdx, witnessPos);
+    edm.modifyEmotions(sourceIdx, 0.0f, 0.8f, 0.0f, 0.0f);
+
+    const float gap = Vector2D::distance(
+        edm.getTransformByIndex(sourceIdx).position,
+        edm.getTransformByIndex(witnessIdx).position);
+    BOOST_REQUIRE_GT(gap, Behaviors::HOSTILE_ENGAGE_RANGE);
+
+    for (int frame = 0; frame < 8; ++frame) {
+        pinNpcPose(edm, sourceIdx, sourcePos);
+        pinNpcPose(edm, witnessIdx, witnessPos);
+        AIManager::Instance().update(0.016f);
+    }
+
+    BOOST_CHECK_SMALL(edm.getMemoryData(witnessIdx).emotions.fear, 0.001f);
+
+    destroyNpc(edm, source);
+    destroyNpc(edm, witness);
+}
+
+BOOST_AUTO_TEST_CASE(TestHibernatedNeighborReceivesFearAndStaysHibernated) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D sourcePos(700.0f, 600.0f);
+    const Vector2D receiverPos(800.0f, 600.0f);
+    EntityHandle source = edm.createNPCWithRaceClass(sourcePos, "Human", "Guard");
+    EntityHandle receiver = edm.createNPCWithRaceClass(receiverPos, "Human", "Guard");
+    BOOST_REQUIRE(source.isValid());
+    BOOST_REQUIRE(receiver.isValid());
+
+    const size_t sourceIdx = edm.getIndex(source);
+    const size_t receiverIdx = edm.getIndex(receiver);
+    pinEmotionPersonality(edm, sourceIdx, 0.5f);
+    pinEmotionPersonality(edm, receiverIdx, 0.5f);
+    pinNpcPose(edm, sourceIdx, sourcePos);
+    pinNpcPose(edm, receiverIdx, receiverPos);
+    edm.modifyEmotions(sourceIdx, 0.0f, 0.8f, 0.0f, 0.0f);
+
+    edm.setSimulationTier(source, SimulationTier::Active);
+    edm.setSimulationTier(receiver, SimulationTier::Hibernated);
+
+    for (int frame = 0; frame < 8; ++frame) {
+        pinNpcPose(edm, sourceIdx, sourcePos);
+        pinNpcPose(edm, receiverIdx, receiverPos);
+        edm.modifyEmotions(sourceIdx, 0.0f, 0.8f - edm.getMemoryData(sourceIdx).emotions.fear, 0.0f, 0.0f);
+        AIManager::Instance().update(0.016f);
+        if (edm.getMemoryData(receiverIdx).emotions.fear > 0.0f) {
+            break;
+        }
+    }
+
+    BOOST_CHECK_GT(edm.getMemoryData(receiverIdx).emotions.fear, 0.0f);
+    BOOST_CHECK_EQUAL(static_cast<int>(edm.getHotDataByIndex(receiverIdx).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    const auto active = edm.getActiveIndices();
+    const auto background = edm.getBackgroundIndices();
+    BOOST_CHECK(std::find(active.begin(), active.end(), receiverIdx) == active.end());
+    BOOST_CHECK(std::find(background.begin(), background.end(), receiverIdx) == background.end());
+
+    destroyNpc(edm, source);
+    destroyNpc(edm, receiver);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

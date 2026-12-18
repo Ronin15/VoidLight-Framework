@@ -243,7 +243,7 @@ Key changes:
 - `lastCombatTime` delta semantics with per-frame emotional decay
 - Guard behavior: multi-tier alert system with calm-rate polling
 - Flee behavior: crowd analysis with threat re-evaluation
-- Emotional decay in the AI fused loop (`edm.updateEmotionalDecay`; no contagion pre-pass)
+- Emotional decay in the AI fused loop (`edm.updateEmotionalDecay`), then staggered allied fear-contagion pull against a snapshot published before batches; 0 Hz receivers are written on the main thread after batches join
 - Behavior message queues (deferred + immediate thread paths)
 - Fully deterministic AI manager and attack system
 

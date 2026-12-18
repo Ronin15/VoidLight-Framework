@@ -311,6 +311,20 @@ public:
     void publishCoarseFrameCaches();
 
     /**
+     * @brief Publish allied fear for contagion pull. Main thread only.
+     *
+     * Copies current fear, then applies this step's decay to indices that
+     * will decay in the upcoming batches. Workers read the snapshot and
+     * write only their own live fear. Call before Active or coarse batches.
+     */
+    void publishFearContagionSnapshot(std::span<const size_t> decayingIndices, float decayDt);
+
+    /**
+     * @brief Fear published for contagion pull. Worker-safe after publish.
+     */
+    [[nodiscard]] float getFearContagionSnapshot(size_t edmIndex) const;
+
+    /**
      * @brief True when faction is Hostile toward the player from the last
      *        publishCoarseFrameCaches / update fill. Worker-safe after publish.
      */
@@ -381,6 +395,9 @@ private:
     ~AIManager();
     AIManager(const AIManager&) = delete;
     AIManager& operator=(const AIManager&) = delete;
+
+    friend void Behaviors::pushFearContagionToHibernated(std::span<const size_t> sources,
+        float effectiveDt, uint64_t frameCounter, bool staggerActive);
 
     // Cache-efficient storage using Structure of Arrays (SoA)
     // Position/size data lives in EntityDataManager (single source of truth)
@@ -462,6 +479,14 @@ private:
 
     // Reusable buffer for Active tier EDM indices (avoids per-frame allocation)
     std::vector<size_t> m_activeIndicesBuffer;
+
+    // Main-thread allied scan scratch for 0 Hz fear contagion. clear() keeps capacity.
+    std::vector<size_t> m_fearContagionScanBuffer;
+
+    // Pre-batch fear snapshot for worker pull. Index is EDM slot. Sized to the
+    // hot-data span so a surviving high index stays in range after a free.
+    // Main thread publishes; workers only read. resize keeps capacity after warmup.
+    std::vector<float> m_fearContagionSnapshot;
 
     // Cached player edmIndex (updated once per frame during update(), SIZE_MAX = no player)
     size_t m_cachedPlayerEdmIdx{SIZE_MAX};
