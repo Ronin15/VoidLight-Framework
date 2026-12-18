@@ -42,30 +42,14 @@ goto :parse_args
 
 echo !BLUE!Running ThreadSystem tests...!NC!
 
-:: Check if test executable exists
-set TEST_EXECUTABLE=..\..\bin\debug\thread_system_tests.exe
-if not exist "!TEST_EXECUTABLE!" (
-    set TEST_EXECUTABLE=..\..\bin\debug\thread_system_tests
-    if not exist "!TEST_EXECUTABLE!" (
-        echo !RED!Test executable not found at !TEST_EXECUTABLE!!NC!
-        echo !YELLOW!Searching for test executable...!NC!
-        set FOUND_EXECUTABLE=
-        for /r . %%f in (thread_system_tests.exe thread_system_tests) do (
-            if exist "%%f" (
-                set TEST_EXECUTABLE=%%f
-                set FOUND_EXECUTABLE=true
-                echo !GREEN!Found test executable at !TEST_EXECUTABLE!!NC!
-                goto :found_executable
-            )
-        )
-        if "!FOUND_EXECUTABLE!"=="" (
-            echo !RED!Could not find test executable!!NC!
-            exit /b 1
-        )
-    )
-)
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "thread_system_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
 
-:found_executable
+if not exist "!TEST_EXECUTABLE!" (
+    echo !RED!Test executable not found at !TEST_EXECUTABLE!!NC!
+    exit /b 1
+)
 
 :: Run the tests
 echo !GREEN!Running tests...!NC!

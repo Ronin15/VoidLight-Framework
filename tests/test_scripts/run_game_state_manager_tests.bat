@@ -18,8 +18,6 @@ set "NC=%ESC%[0m"
 cd /d "%~dp0" 2>nul
 
 :: Initialize variables
-set CLEAN=false
-set CLEAN_ALL=false
 set VERBOSE=false
 set TEST_FILTER=
 set SHOW_HELP=false
@@ -27,16 +25,6 @@ set SHOW_HELP=false
 :: Parse command line arguments
 :parse_args
 if "%~1"=="" goto :done_parsing
-if /i "%~1"=="--clean" (
-    set CLEAN=true
-    shift
-    goto :parse_args
-)
-if /i "%~1"=="--clean-all" (
-    set CLEAN_ALL=true
-    shift
-    goto :parse_args
-)
 if /i "%~1"=="--verbose" (
     set VERBOSE=true
     shift
@@ -78,8 +66,6 @@ if "%SHOW_HELP%"=="true" (
     echo Usage: %~nx0 [options]
     echo.
     echo !YELLOW!Options:!NC!
-    echo   --clean              Clean test artifacts before building
-    echo   --clean-all          Remove entire build directory and rebuild
     echo   --verbose            Run tests with verbose output
     echo   --basic-test         Run only basic state operations tests
     echo   --stack-test         Run only state stack behavior tests
@@ -98,30 +84,15 @@ echo !CYAN!======================================!NC!
 
 :: Locate test executable
 echo !BLUE!Locating test executable...!NC!
-set "TEST_EXECUTABLE=..\..\bin\debug\game_state_manager_tests.exe"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "game_state_manager_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
+
 if not exist "!TEST_EXECUTABLE!" (
-    set "TEST_EXECUTABLE=..\..\bin\debug\game_state_manager_tests"
-    if not exist "!TEST_EXECUTABLE!" (
-        echo !RED!✗ Test executable not found in expected locations!NC!
-        echo !YELLOW!Searching project for test executable...!NC!
-        set "FOUND_EXECUTABLE="
-        for /r ..\.. %%f in (game_state_manager_tests game_state_manager_tests.exe) do (
-            if exist "%%f" (
-                set "TEST_EXECUTABLE=%%f"
-                set "FOUND_EXECUTABLE=true"
-                echo !GREEN!✓ Found test executable at: %%f!NC!
-                goto :found_executable
-            )
-        )
-        if "!FOUND_EXECUTABLE!"=="" (
-            echo !RED!✗ Could not find test executable anywhere in project!NC!
-            echo !YELLOW!Please build the project first with: ninja game_state_manager_tests!NC!
-            exit /b 1
-        )
-    )
+    echo !RED!✗ Test executable not found at !TEST_EXECUTABLE!!NC!
+    exit /b 1
 )
 
-:found_executable
 echo !GREEN!✓ Using executable: !TEST_EXECUTABLE!!NC!
 
 :: Prepare test execution
@@ -152,7 +123,9 @@ pushd ..\..\
 echo !YELLOW!Changed to project root directory: %CD%!NC!
 
 :: Update executable path to be relative from project root
-set "ROOT_TEST_EXECUTABLE=bin\debug\game_state_manager_tests.exe"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "game_state_manager_tests"
+if errorlevel 1 exit /b 1
+set "ROOT_TEST_EXECUTABLE=%FOUND_BINARY%"
 
 if "%VERBOSE%"=="true" (
     echo !BLUE!Running tests in verbose mode...!NC!

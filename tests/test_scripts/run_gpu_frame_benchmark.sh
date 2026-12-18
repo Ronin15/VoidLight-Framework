@@ -14,8 +14,8 @@ NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
-BUILD_TYPE="debug"
 WARMUP_FRAMES=120
 MEASURE_FRAMES=300
 QUAD_COUNT=2000
@@ -23,10 +23,6 @@ MODE="particle"
 
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --release)
-            BUILD_TYPE="release"
-            shift
-            ;;
         --warmup)
             WARMUP_FRAMES="$2"
             shift 2
@@ -50,7 +46,6 @@ while [[ $# -gt 0 ]]; do
             echo ""
             echo "Options:"
             echo "  --mode NAME      Workload mode: particle, primitive, sprite, ui, mixed"
-            echo "  --release        Run the release benchmark binary"
             echo "  --warmup N       Warmup frames before sampling (default: 120)"
             echo "  --frames N       Measured frames (default: 300)"
             echo "  --quads N        Colored quads written per frame (default: 2000)"
@@ -72,24 +67,17 @@ done
 RESULTS_DIR="${PROJECT_ROOT}/test_results/gpu"
 mkdir -p "${RESULTS_DIR}"
 
-BENCHMARK_EXECUTABLE="${PROJECT_ROOT}/bin/${BUILD_TYPE}/gpu_frame_timing_benchmark"
-RESULTS_FILE="${RESULTS_DIR}/gpu_frame_timing_benchmark_${BUILD_TYPE}.txt"
+BENCHMARK_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "gpu_frame_timing_benchmark")" || exit 1
+
+RESULTS_FILE="${RESULTS_DIR}/gpu_frame_timing_benchmark_current.txt"
 
 echo -e "${BLUE}==================================${NC}"
 echo -e "${BLUE}  GPU Frame Timing Benchmark${NC}"
-echo -e "${BLUE}  Build: ${BUILD_TYPE}${NC}"
 echo -e "${BLUE}==================================${NC}"
 echo ""
 
-if [[ ! -f "${BENCHMARK_EXECUTABLE}" ]]; then
-    echo -e "${YELLOW}Skipping GPU frame benchmark:${NC} ${BENCHMARK_EXECUTABLE} not built"
-    echo -e "${YELLOW}Build it with a GPU-enabled configuration if you want this benchmark.${NC}"
-    exit 0
-fi
-
 echo -e "${CYAN}Writing results to:${NC} ${RESULTS_FILE}"
 echo "GPU Frame Timing Benchmark - $(date)" > "${RESULTS_FILE}"
-echo "Build: ${BUILD_TYPE}" >> "${RESULTS_FILE}"
 echo "Mode: ${MODE}" >> "${RESULTS_FILE}"
 echo "Warmup frames: ${WARMUP_FRAMES}" >> "${RESULTS_FILE}"
 echo "Measured frames: ${MEASURE_FRAMES}" >> "${RESULTS_FILE}"

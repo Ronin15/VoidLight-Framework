@@ -160,7 +160,7 @@ export TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan_suppressions.txt"
 
 ## Testing & Static Analysis
 
-- Run all tests: `./tests/test_scripts/run_all_tests.sh`
+- Run all tests: `ctest --test-dir build --output-on-failure -LE benchmark`
 - See [tests/TESTING.md](tests/TESTING.md) for comprehensive test documentation and options
 - Static analysis:
   - `cppcheck`: `./tests/test_scripts/run_cppcheck_focused.sh`

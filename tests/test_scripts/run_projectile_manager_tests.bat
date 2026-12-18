@@ -40,11 +40,12 @@ goto :parse_args
 
 :done_parsing
 
-set "TEST_EXECUTABLE=%PROJECT_DIR%\bin\debug\projectile_manager_tests.exe"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "projectile_manager_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
+
 if not exist "!TEST_EXECUTABLE!" (
     echo Error: Test executable not found: !TEST_EXECUTABLE!
-    echo Make sure you have built the project with tests enabled.
-    echo Run: cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug ^&^& ninja -C build
     exit /b 1
 )
 

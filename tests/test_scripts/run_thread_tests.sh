@@ -34,21 +34,9 @@ echo -e "${BLUE}Running ThreadSystem tests...${NC}"
 # Get the directory where this script is located and find project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
-# Check if test executable exists
-TEST_EXECUTABLE="$PROJECT_ROOT/bin/debug/thread_system_tests"
-if [ ! -f "$TEST_EXECUTABLE" ]; then
-  echo -e "${RED}Test executable not found at $TEST_EXECUTABLE${NC}"
-  echo -e "${YELLOW}Searching for test executable...${NC}"
-  FOUND_EXECUTABLE=$(find "$PROJECT_ROOT" -name "thread_system_tests" -type f -executable | head -n 1)
-  if [ -n "$FOUND_EXECUTABLE" ]; then
-    TEST_EXECUTABLE="$FOUND_EXECUTABLE"
-    echo -e "${GREEN}Found test executable at $TEST_EXECUTABLE${NC}"
-  else
-    echo -e "${RED}Could not find test executable!${NC}"
-    exit 1
-  fi
-fi
+TEST_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "thread_system_tests")" || exit 1
 
 # Run the tests
 echo -e "${GREEN}Running tests...${NC}"

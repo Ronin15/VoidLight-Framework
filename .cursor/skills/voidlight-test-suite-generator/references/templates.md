@@ -24,8 +24,7 @@ Reference files (read at least one before generating):
 ## 1. Standalone Runner (`tests/test_scripts/run_<system>_tests.sh`)
 
 Mirrors `run_projectile_manager_tests.sh`. `chmod +x` after writing. Supported flags:
-`--verbose`, `--run_test=<name>`, `--help` (add `--release` only if the user needs it — most
-current runners are debug-only). `run_all_tests.sh` passes `--verbose` through and judges
+`--verbose`, `--run_test=<name>`, `--help`. `run_all_tests.sh` passes `--verbose` through and judges
 pass/fail by the exit code, so the script must `exit $RESULT`.
 
 ```bash
@@ -42,6 +41,7 @@ NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$SCRIPT_DIR/../.."
+source "${SCRIPT_DIR}/find_built_binary.sh"
 VERBOSE=false
 TEST_FILTER=""
 
@@ -71,13 +71,7 @@ echo -e "${BLUE}======================================================${NC}"
 echo -e "${BLUE}         <SystemName> Tests${NC}"
 echo -e "${BLUE}======================================================${NC}"
 
-TEST_EXECUTABLE="$PROJECT_DIR/bin/debug/<system>_tests"
-if [ ! -f "$TEST_EXECUTABLE" ]; then
-    echo -e "${RED}Test executable not found: $TEST_EXECUTABLE${NC}"
-    echo -e "${YELLOW}Make sure you have built the project with tests enabled.${NC}"
-    echo -e "Run: ${CYAN}cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug && ninja -C build${NC}"
-    exit 1
-fi
+TEST_EXECUTABLE="$(find_built_binary "$PROJECT_DIR" "<system>_tests")" || exit 1
 
 echo -e "${CYAN}Running <SystemName> tests...${NC}"
 echo "<SystemName> Tests - $(date)" > "$RESULTS_FILE"
@@ -110,7 +104,7 @@ exit $RESULT
 ### Windows `.bat` pair
 
 Copy `run_projectile_manager_tests.bat` structure (`setlocal EnableDelayedExpansion`,
-`:parse_args` loop, `bin\debug\<system>_tests.exe`, results in `test_results\`), apply the same
+`:parse_args` loop, `find_built_binary.bat`, results in `test_results\`), apply the same
 substitutions, and save as `tests/test_scripts/run_<system>_tests.bat`. Header comment:
 `:: Copyright (c) 2025 Hammer Forged Games, MIT License`.
 
@@ -362,6 +356,11 @@ loop registers each test with the project root as working directory.
 ```cmake
     <system>_tests
     <system>_benchmark      # only if generated
+```
+
+**Edit 1b — `BENCHMARK_TESTS`** (required when a benchmark is generated, so CTest labels it `benchmark`):
+```cmake
+    <system>_benchmark
 ```
 
 **Edit 2 — source mapping** (before the closing `endif()` of the mapping chain):

@@ -9,16 +9,12 @@ NC='\033[0m' # No Color
 
 # Directory where this script is located
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
 # Path to the test executable
-TEST_EXECUTABLE="$SCRIPT_DIR/../../bin/debug/world_resource_manager_tests"
+TEST_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "world_resource_manager_tests")" || exit 1
 
 # Check if the test executable exists
-if [ ! -f "$TEST_EXECUTABLE" ]; then
-  echo -e "${RED}Test executable not found: $TEST_EXECUTABLE${NC}"
-  echo -e "${RED}Please build the tests first.${NC}"
-  exit 1
-fi
 
 # Run the test
 $TEST_EXECUTABLE

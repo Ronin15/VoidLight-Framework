@@ -18,6 +18,7 @@ NC='\033[0m' # No Color
 # Get the directory where this script is located
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$SCRIPT_DIR/../.."
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
 # Process command line arguments
 VERBOSE=false
@@ -61,14 +62,7 @@ echo -e "${BLUE}      Event Coordination Integration Tests           ${NC}"
 echo -e "${BLUE}======================================================${NC}"
 
 # Check if the test executable exists
-TEST_EXECUTABLE="$PROJECT_DIR/bin/debug/event_coordination_integration_tests"
-
-if [ ! -f "$TEST_EXECUTABLE" ]; then
-    echo -e "${RED}Test executable not found: $TEST_EXECUTABLE${NC}"
-    echo -e "${YELLOW}Make sure you have built the project with tests enabled.${NC}"
-    echo -e "Run: ${CYAN}cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug && ninja -C build${NC}"
-    exit 1
-fi
+TEST_EXECUTABLE="$(find_built_binary "$PROJECT_DIR" "event_coordination_integration_tests")" || exit 1
 
 # Make sure the executable has proper permissions
 chmod +x "$TEST_EXECUTABLE"

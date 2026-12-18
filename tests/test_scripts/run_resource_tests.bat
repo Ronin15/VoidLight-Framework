@@ -21,7 +21,6 @@ REM Navigate to script directory
 cd /d "%~dp0" 2>nul
 
 REM Set build type and verbose flag
-set "BUILD_TYPE=Debug"
 set "VERBOSE=false"
 
 REM Process command line arguments
@@ -32,18 +31,12 @@ if /i "%~1"=="--verbose" (
     shift
     goto :parse_args
 )
-if /i "%~1"=="--release" (
-    set "BUILD_TYPE=Release"
-    shift
-    goto :parse_args
-)
 if /i "%~1"=="--help" (
     echo Resource Manager Test Runner
     echo Usage: run_resource_tests.bat [options]
     echo.
     echo Options:
     echo   --verbose    Run tests with verbose output
-    echo   --release    Use release build instead of debug
     echo   --help       Show this help message
     echo.
     echo Test Suites:
@@ -64,13 +57,6 @@ goto :parse_args
 
 :done_parsing
 
-REM Determine executable directory based on build type
-if "%BUILD_TYPE%"=="Debug" (
-    set "EXEC_DIR=..\..\bin\debug"
-) else (
-    set "EXEC_DIR=..\..\bin\release"
-)
-
 REM Create test_results directory if it doesn't exist
 if not exist "..\..\test_results" mkdir "..\..\test_results"
 
@@ -81,10 +67,6 @@ REM Track overall success
 set "OVERALL_SUCCESS=true"
 set "PASSED_COUNT=0"
 set "FAILED_COUNT=0"
-
-echo !YELLOW!Build type: %BUILD_TYPE%!NC!
-echo !YELLOW!Test executable directory: !EXEC_DIR!!NC!
-echo.
 
 call :run_test_suite "world_resource_manager_tests" "WorldResourceManager"
 call :run_test_suite "resource_template_manager_tests" "ResourceTemplateManager"
@@ -101,32 +83,23 @@ goto :show_summary
 :run_test_suite
 set "test_name=%~1"
 set "display_name=%~2"
-set "TEST_EXECUTABLE=!EXEC_DIR!\!test_name!.exe"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "!test_name!"
+if errorlevel 1 (
+    set "OVERALL_SUCCESS=false"
+    set /a FAILED_COUNT+=1
+    exit /b 1
+)
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
 
 echo !GREEN!Running !display_name! Tests...!NC!
 
 REM Check if test executable exists
 if not exist "!TEST_EXECUTABLE!" (
     echo !RED!Test executable not found at !TEST_EXECUTABLE!!NC!
-    echo !YELLOW!Searching for test executable...!NC!
-    set "FOUND_EXECUTABLE="
-    for /r ..\.. %%f in (!test_name!.exe) do (
-        if exist "%%f" (
-            set "TEST_EXECUTABLE=%%f"
-            set "FOUND_EXECUTABLE=true"
-            echo !GREEN!Found test executable at %%f!NC!
-            goto :found_executable
-        )
-    )
-    if "!FOUND_EXECUTABLE!"=="" (
-        echo !RED!Could not find test executable!!NC!
-        echo !RED!Please build the project first!NC!
-        set "OVERALL_SUCCESS=false"
-        set /a FAILED_COUNT+=1
-        exit /b 1
-    ))
-
-:found_executable
+    set "OVERALL_SUCCESS=false"
+    set /a FAILED_COUNT+=1
+    exit /b 1
+)
 
 REM Set test options based on verbosity
 if "!VERBOSE!"=="true" (

@@ -47,7 +47,7 @@ ninja -C build
 ```
 
 Map changed paths to executables via `tests/CMakeLists.txt` (`ALL_TESTS` + source mapping).
-Run `./tests/test_scripts/run_all_tests.sh --core-only --errors-only` only if the user asks for
+Run `ctest --test-dir build --output-on-failure -LE benchmark` only if the user asks for
 the Branch/PR gate. Record exact commands and results.
 
 ## Step 4 — Architect review (only if requested)

@@ -9,7 +9,8 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-BENCHMARK_BINARY="$PROJECT_ROOT/bin/debug/simd_performance_benchmark"
+source "${SCRIPT_DIR}/find_built_binary.sh"
+BENCHMARK_BINARY="$(find_built_binary "$PROJECT_ROOT" "simd_performance_benchmark")" || exit 1
 
 # Colors for output
 RED='\033[0;31m'
@@ -65,8 +66,6 @@ done
 # Check if benchmark binary exists
 if [[ ! -f "$BENCHMARK_BINARY" ]]; then
     echo -e "${RED}Error: Benchmark binary not found: $BENCHMARK_BINARY${NC}"
-    echo "Please build the project first:"
-    echo "  cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug && ninja -C build"
     exit 1
 fi
 

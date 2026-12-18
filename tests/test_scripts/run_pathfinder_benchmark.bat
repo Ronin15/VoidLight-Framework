@@ -22,7 +22,9 @@ goto :parse_args
 
 cd /d "%SCRIPT_DIR%" 2>nul
 
-set "BENCHMARK_EXEC=%PROJECT_DIR%\bin\debug\pathfinder_benchmark.exe"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "pathfinder_benchmark"
+if errorlevel 1 exit /b 1
+set "BENCHMARK_EXEC=%FOUND_BINARY%"
 
 if not exist "!BENCHMARK_EXEC!" (
     echo Error: Benchmark executable not found: !BENCHMARK_EXEC!

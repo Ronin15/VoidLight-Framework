@@ -35,9 +35,9 @@ Canonical gate names used by agents and `AGENTS.md`:
 | Gate | When | What |
 | --- | --- | --- |
 | **Per-change** | Every edit while implementing | Targeted `ninja -C build` or `ninja -C build app` plus the named Boost.Test executable for the touched system. **Not** cppcheck, clang-tidy, ASan, TSan, or the core-only suite. |
-| **Slice complete** | Before marking the slice done | Every Checklist and Acceptance item `[x]`; owning docs and tests updated; `ninja -C build`; then the Boost.Test executables covering the slice's changed code (`--run_test` when a case is enough). A hot-path slice also runs the owning Debug bench and meets the time bar in `AGENTS.md` Performance and Threading. No `run_all_tests.sh --core-only`. No Release build. |
+| **Slice complete** | Before marking the slice done | Every Checklist and Acceptance item `[x]`; owning docs and tests updated; `ninja -C build`; then the Boost.Test executables covering the slice's changed code (`--run_test` when a case is enough). A hot-path slice also runs the owning Debug bench and meets the time bar in `AGENTS.md` Performance and Threading. No core suite. No Release build. |
 | **Landing review** | Before committing a landing | `game-systems-architect` on that landing. A second pass covers the fixed files only after a High or a contract-level Medium. Low findings do not start one. Fixes fold into the commit. Do not commit a landing unreviewed. |
-| **Branch / PR** | Before main, and once before the next feature/controller batch — not each commit or slice completion | `./tests/test_scripts/run_all_tests.sh --core-only --errors-only` (`.bat` on Windows); cppcheck, clang-tidy, ASan, TSan (sanitizers are mutually exclusive); Release benches. Slice 6S thread-sanitizer acceptance is part of that run. Optional Valgrind. |
+| **Branch / PR** | Before main, and once before the next feature/controller batch — not each commit or slice completion | `ctest --test-dir build --output-on-failure -LE benchmark`; cppcheck, clang-tidy, ASan, TSan (sanitizers are mutually exclusive); Release benches. Slice 6S thread-sanitizer acceptance is part of that run. Optional Valgrind. |
 
 Interactive `./bin/<cfg>/VoidLight_Template` is display-gated. Leave visual/GPU
 residuals `[ ]` until confirmed; they do not block slice-complete.

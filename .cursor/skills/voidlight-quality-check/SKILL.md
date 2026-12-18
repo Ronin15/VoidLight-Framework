@@ -21,7 +21,7 @@ Gates are defined in `docs/framework-implementation-slices.md` — do not mix th
 | Per-change | targeted `ninja -C build` + named Boost.Test executable | Not this skill (grep checks on the touched files are fine if asked) |
 | Slice complete | `ninja -C build` + Boost.Test executables for the slice | Not this skill |
 | Slice review | review specialist on the slice diff | grep/architecture checks may support the review |
-| **Branch / PR** | `run_all_tests.sh --core-only --errors-only`, cppcheck, clang-tidy, ASan, TSan | **cppcheck + clang-tidy live here** |
+| **Branch / PR** | `ctest --test-dir build --output-on-failure -LE benchmark`, cppcheck, clang-tidy, ASan, TSan | **cppcheck + clang-tidy live here** |
 
 Do not add builds, the core-only suite, sanitizers, or full (unfocused) analyzer passes unless the user asks. If the user names a file, stay there unless a finding requires tracing a dependency.
 

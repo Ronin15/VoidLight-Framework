@@ -8,8 +8,6 @@
 #   ./runtime_cache_analysis.sh [OPTIONS] [DURATION]
 #
 # Options:
-#   --profile    Test profile build (bin/profile) - Valgrind-compatible optimized build
-#   --debug      Test debug build (bin/debug) [default]
 #   --help       Show this help message
 #
 # Duration: Time in seconds (default: 180)
@@ -17,7 +15,6 @@
 # Examples:
 #   ./runtime_cache_analysis.sh                  # Debug build, 3 minutes
 #   ./runtime_cache_analysis.sh 300              # Debug build, 5 minutes
-#   ./runtime_cache_analysis.sh --profile 300   # Profile build, 5 minutes (recommended)
 
 set -e
 
@@ -33,9 +30,9 @@ NC='\033[0m' # No Color
 
 # Configuration
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "${PROJECT_ROOT}/tests/test_scripts/find_built_binary.sh"
 
 # Default values
-BUILD_TYPE="debug"
 DEFAULT_RUNTIME=180
 RUNTIME=""
 
@@ -47,14 +44,6 @@ show_help() {
 
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --profile)
-            BUILD_TYPE="profile"
-            shift
-            ;;
-        --debug)
-            BUILD_TYPE="debug"
-            shift
-            ;;
         --help|-h)
             show_help
             ;;
@@ -76,20 +65,19 @@ done
 RUNTIME=${RUNTIME:-$DEFAULT_RUNTIME}
 
 # Set paths based on build type
-BIN_DIR="${PROJECT_ROOT}/bin/${BUILD_TYPE}"
 RESULTS_DIR="${PROJECT_ROOT}/test_results/valgrind/runtime_cache"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
-EXECUTABLE="${BIN_DIR}/VoidLight_Template"
+EXECUTABLE="$(find_built_binary "${PROJECT_ROOT}" "VoidLight_Template")" || exit 1
 
 # Create results directory
 mkdir -p "${RESULTS_DIR}"
 
 # Result files (include build type in filename)
-LOG_FILE="${RESULTS_DIR}/cache_analysis_${BUILD_TYPE}_${TIMESTAMP}.log"
-CACHEGRIND_OUT="${RESULTS_DIR}/cachegrind_${BUILD_TYPE}.out.${TIMESTAMP}"
-SUMMARY_FILE="${RESULTS_DIR}/cache_summary_${BUILD_TYPE}_${TIMESTAMP}.txt"
-REPORT_FILE="${RESULTS_DIR}/cache_report_${BUILD_TYPE}_${TIMESTAMP}.md"
-ANNOTATE_FILE="${RESULTS_DIR}/cache_annotate_${BUILD_TYPE}_${TIMESTAMP}.txt"
+LOG_FILE="${RESULTS_DIR}/cache_analysis_current_${TIMESTAMP}.log"
+CACHEGRIND_OUT="${RESULTS_DIR}/cachegrind_current.out.${TIMESTAMP}"
+SUMMARY_FILE="${RESULTS_DIR}/cache_summary_current_${TIMESTAMP}.txt"
+REPORT_FILE="${RESULTS_DIR}/cache_report_current_${TIMESTAMP}.md"
+ANNOTATE_FILE="${RESULTS_DIR}/cache_annotate_current_${TIMESTAMP}.txt"
 
 # Industry benchmark thresholds (percentage miss rates)
 # Sources:
@@ -119,8 +107,8 @@ declare -A BENCHMARKS=(
 )
 
 # Format build type for display
-BUILD_TYPE_UPPER=$(echo "${BUILD_TYPE}" | tr '[:lower:]' '[:upper:]')
-case "${BUILD_TYPE}" in
+BUILD_TYPE_UPPER=$(echo "current" | tr '[:lower:]' '[:upper:]')
+case "current" in
     "profile") BUILD_COLOR="${CYAN}" ;;
     *) BUILD_COLOR="${YELLOW}" ;;  # debug
 esac
@@ -143,7 +131,6 @@ echo ""
 # Verify prerequisites
 if [[ ! -f "${EXECUTABLE}" ]]; then
     echo -e "${RED}ERROR: Main executable not found: ${EXECUTABLE}${NC}"
-    echo -e "${YELLOW}Please build the project first: ninja -C build${NC}"
     exit 1
 fi
 
@@ -325,7 +312,7 @@ LL_MISSES_FMT=$(format_number "${TOTAL_LL_MISSES}")
 BRANCH_MISSES_FMT=$(format_number "${BRANCH_MISSES}")
 
 # Generate summary file (different format for profile vs debug)
-if [[ "${BUILD_TYPE}" == "profile" ]]; then
+if [[ "current" == "profile" ]]; then
     cat > "${SUMMARY_FILE}" << EOF
 SDL3 VoidLight-Framework Runtime Cache Analysis Summary
 ================================================
@@ -384,7 +371,7 @@ EOF
 fi
 
 # Generate markdown report (different format for profile vs debug)
-if [[ "${BUILD_TYPE}" == "profile" ]]; then
+if [[ "current" == "profile" ]]; then
     cat > "${REPORT_FILE}" << EOF
 # SDL3 VoidLight-Framework Runtime Cache Analysis Report
 
@@ -655,7 +642,7 @@ color_level() {
     esac
 }
 
-if [[ "${BUILD_TYPE}" == "profile" ]]; then
+if [[ "current" == "profile" ]]; then
     # Profile build: Show MPKI analysis (more meaningful for optimized code)
     echo -e "${BOLD}Key Metrics (Instructions Executed: ${I_REFS_FMT}):${NC}"
     echo ""

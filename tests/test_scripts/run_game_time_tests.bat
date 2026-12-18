@@ -84,9 +84,15 @@ goto show_summary
 set test_name=%~1
 
 rem Check if test executable exists
-set "TEST_EXECUTABLE=..\..\bin\debug\%test_name%.exe"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "%test_name%"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
+
 if not exist "!TEST_EXECUTABLE!" (
-    set "TEST_EXECUTABLE=..\..\bin\debug\%test_name%"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "%test_name%"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
+
     if not exist "!TEST_EXECUTABLE!" (
         echo !RED!Error: Test executable not found: %test_name%!NC!
         set OVERALL_RESULT=1

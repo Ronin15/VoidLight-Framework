@@ -14,7 +14,6 @@ set "UNIT_ONLY=false"
 set "INTEGRATION_ONLY=false"
 set "SYSTEM_ONLY=false"
 set "SKIP_GPU=false"
-set "BUILD_TYPE=debug"
 set "ERRORS_ONLY=false"
 
 REM Parse command line arguments
@@ -26,7 +25,6 @@ if /i "%~1"=="--unit-only" set "UNIT_ONLY=true" & shift & goto :parse_args
 if /i "%~1"=="--integration-only" set "INTEGRATION_ONLY=true" & shift & goto :parse_args
 if /i "%~1"=="--system-only" set "SYSTEM_ONLY=true" & shift & goto :parse_args
 if /i "%~1"=="--skip-gpu" set "SKIP_GPU=true" & shift & goto :parse_args
-if /i "%~1"=="--release" set "BUILD_TYPE=release" & shift & goto :parse_args
 if /i "%~1"=="--errors-only" set "ERRORS_ONLY=true" & shift & goto :parse_args
 if /i "%~1"=="--help" goto :show_help
 if /i "%~1"=="-h" goto :show_help
@@ -38,13 +36,9 @@ REM Create results directory
 set "RESULTS_DIR=%PROJECT_ROOT%\test_results\gpu"
 if not exist "%RESULTS_DIR%" mkdir "%RESULTS_DIR%"
 
-REM Binary directory
-set "BIN_DIR=%PROJECT_ROOT%\bin\%BUILD_TYPE%"
-
 echo.
 echo ==================================
 echo   GPU Test Suite
-echo   Build: %BUILD_TYPE%
 echo ==================================
 echo.
 
@@ -91,12 +85,12 @@ exit /b %TOTAL_FAILED%
 
 :run_test
 set "TEST_NAME=%~1"
-set "TEST_PATH=%BIN_DIR%\%TEST_NAME%.exe"
-
-if not exist "%TEST_PATH%" (
+call "%~dp0find_built_binary.bat" "%PROJECT_ROOT%" "%TEST_NAME%"
+if errorlevel 1 (
     echo   [SKIP] %TEST_NAME% ^(not built^)
     exit /b 0
 )
+set "TEST_PATH=%FOUND_BINARY%"
 
 set "OUTPUT_FILE=%RESULTS_DIR%\%TEST_NAME%_output.txt"
 set "TEST_ARGS=--catch_system_errors=no --no_result_code"
@@ -126,7 +120,6 @@ echo   --unit-only        Run only unit tests (no GPU required)
 echo   --integration-only Run only GPU integration tests
 echo   --system-only      Run only full frame flow tests
 echo   --skip-gpu         Skip tests requiring GPU (for CI)
-echo   --release          Run tests in release mode
 echo   --errors-only      Show only test failures
 echo   --help, -h         Show this help message
 echo.

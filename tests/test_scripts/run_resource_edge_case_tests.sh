@@ -5,17 +5,13 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
-TEST_BINARY="$PROJECT_ROOT/bin/debug/resource_edge_case_tests"
+source "${SCRIPT_DIR}/find_built_binary.sh"
+TEST_BINARY="$(find_built_binary "$PROJECT_ROOT" "resource_edge_case_tests")" || exit 1
 
 echo "Running Resource System Edge Case Tests..."
 echo "=========================================="
 
 # Check if test binary exists
-if [ ! -f "$TEST_BINARY" ]; then
-    echo "ERROR: Test binary not found at $TEST_BINARY"
-    echo "Please build the tests first with: ninja -C build resource_edge_case_tests"
-    exit 1
-fi
 
 # Run tests with timeout to prevent hanging on concurrent tests
 echo "Executing edge case tests with 60 second timeout..."

@@ -19,7 +19,8 @@ generated cases.
 1. **Functional test source** — `tests/<subsystem>/<SystemName>Tests.cpp`
 2. **Benchmark source** (optional) — `tests/performance/<SystemName>Benchmark.cpp`
 3. **`tests/CMakeLists.txt`** — executable in `ALL_TESTS` + source mapping (+ extra target
-   wiring only when needed, e.g. `EVENT_ACCESS_TESTS`)
+   wiring only when needed, e.g. `EVENT_ACCESS_TESTS`). A generated benchmark also goes in
+   `BENCHMARK_TESTS` so CTest labels it `benchmark`.
 4. **Runner** — new `tests/test_scripts/run_<system>_tests.sh` + `.bat` pair, **or** an entry in
    an existing grouped runner (e.g. `run_controller_tests.sh`/`.bat` for controllers)
 5. **Master runners** — `CORE_TEST_SCRIPTS` / `BENCHMARK_TEST_SCRIPTS` arrays in
@@ -76,7 +77,7 @@ Read: tests/managers/ProjectileManagerTests.cpp         # manager fixture patter
 Read: tests/controllers/ProjectileRenderControllerTests.cpp   # controller pattern
 Read: tests/core/WorkerBudgetTests.cpp                  # global ThreadSystem fixture
 Read: tests/test_scripts/run_projectile_manager_tests.sh     # current standalone runner (+ .bat)
-Read: tests/CMakeLists.txt                              # ALL_TESTS + foreach mapping + CTest block
+Read: tests/CMakeLists.txt                              # ALL_TESTS + BENCHMARK_TESTS + foreach mapping + CTest block
 sed -n '/^CORE_TEST_SCRIPTS=(/,/^)/p' tests/test_scripts/run_all_tests.sh
 ```
 Controllers: also read `tests/controllers/common/ControllerTestFixture.hpp` and the shared
@@ -95,7 +96,8 @@ sections that do not apply rather than leaving empty cases.
 ### Step 4 — Register in `tests/CMakeLists.txt`
 
 Add to `ALL_TESTS` and add the `elseif` mapping. If the test uses `EventManagerTestAccess`, add
-it to `EVENT_ACCESS_TESTS`. Benchmarks that are slow under CTest get a `--run_test=` filter in
+it to `EVENT_ACCESS_TESTS`. A generated benchmark also goes in `BENCHMARK_TESTS` so the CTest
+loop sets `LABELS "benchmark"`. Benchmarks that are slow under CTest get a `--run_test=` filter in
 the CTest registration block. Snippets: `references/templates.md` § 4.
 
 ### Step 5 — Runner
@@ -123,7 +125,7 @@ ninja -C build <system>_tests
 ./bin/debug/<system>_tests
 ./tests/test_scripts/run_<system>_tests.sh           # confirm the runner finds the exe
 ```
-Do **not** run `run_all_tests.sh --core-only` here — that is the Branch/PR gate.
+Do **not** run `ctest --test-dir build --output-on-failure -LE benchmark` here — that is the Branch/PR gate.
 
 ## Report to the User
 

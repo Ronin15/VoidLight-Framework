@@ -11,6 +11,7 @@ NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$SCRIPT_DIR/../.."
+source "${SCRIPT_DIR}/find_built_binary.sh"
 VERBOSE=false
 TEST_FILTER=""
 
@@ -48,13 +49,8 @@ echo -e "${BLUE}======================================================${NC}"
 echo -e "${BLUE}         WorkerBudget Tests${NC}"
 echo -e "${BLUE}======================================================${NC}"
 
-TEST_EXECUTABLE="$PROJECT_DIR/bin/debug/worker_budget_tests"
-if [ ! -f "$TEST_EXECUTABLE" ]; then
-    echo -e "${RED}Test executable not found: $TEST_EXECUTABLE${NC}"
-    echo -e "${YELLOW}Make sure you have built the project with tests enabled.${NC}"
-    echo -e "Run: ${CYAN}cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug && ninja -C build${NC}"
-    exit 1
-fi
+TEST_EXECUTABLE="$(find_built_binary "$PROJECT_DIR" "worker_budget_tests")" || exit 1
+
 chmod +x "$TEST_EXECUTABLE"
 
 echo -e "${CYAN}Running WorkerBudget tests...${NC}"

@@ -36,7 +36,7 @@ Run runtime memory analysis against the real application lifecycle:
 
 ```bash
 ./tests/valgrind/runtime_memory_analysis.sh
-./tests/valgrind/runtime_memory_analysis.sh --profile 300
+./tests/valgrind/runtime_memory_analysis.sh 300
 ```
 
 Run Cachegrind performance analysis:
@@ -44,7 +44,7 @@ Run Cachegrind performance analysis:
 ```bash
 ./tests/valgrind/cache_performance_analysis.sh
 ./tests/valgrind/cache_performance_analysis.sh --benchmarks
-./tests/valgrind/runtime_cache_analysis.sh --profile 300
+./tests/valgrind/runtime_cache_analysis.sh 300
 ```
 
 Run Callgrind function profiling:

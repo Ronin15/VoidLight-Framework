@@ -13,10 +13,7 @@ CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 # Process command line arguments
-CLEAN=false
-CLEAN_ALL=false
 VERBOSE=false
-BUILD_TYPE="Debug"
 RUN_ALL=true
 RUN_CORE=false
 RUN_WEATHER=false
@@ -25,24 +22,8 @@ RUN_THREADING=false
 
 for arg in "$@"; do
   case $arg in
-    --clean)
-      CLEAN=true
-      shift
-      ;;
-    --clean-all)
-      CLEAN_ALL=true
-      shift
-      ;;
     --verbose)
       VERBOSE=true
-      shift
-      ;;
-    --debug)
-      BUILD_TYPE="Debug"
-      shift
-      ;;
-    --release)
-      BUILD_TYPE="Release"
       shift
       ;;
     --core)
@@ -69,11 +50,7 @@ for arg in "$@"; do
       echo -e "${BLUE}Particle Manager Test Runner${NC}"
       echo -e "Usage: ./run_particle_manager_tests.sh [options]"
       echo -e "\nOptions:"
-      echo -e "  --clean        Clean test artifacts before building"
-      echo -e "  --clean-all    Remove entire build directory and rebuild"
       echo -e "  --verbose      Run tests with verbose output"
-      echo -e "  --debug        Use debug build (default)"
-      echo -e "  --release      Use release build"
       echo -e "  --core         Run only core functionality tests"
       echo -e "  --weather      Run only weather integration tests"
       echo -e "  --performance  Run only performance tests"
@@ -129,6 +106,7 @@ fi
 # Get the directory where this script is located and find project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
 # Show execution plan
 if [ "$RUN_ALL" = true ]; then
@@ -151,7 +129,6 @@ elif [ "$RUN_THREADING" = true ]; then
 fi
 
 echo -e "${CYAN}Found ${#TEST_EXECUTABLES[@]} test suites to run${NC}"
-echo -e "${CYAN}Build type: ${BUILD_TYPE}${NC}"
 
 # Track overall success
 OVERALL_SUCCESS=true
@@ -190,29 +167,8 @@ run_particle_test() {
   echo -e "${YELLOW}Test Suite: ${exec_name}${NC}"
   echo -e "${MAGENTA}=====================================================${NC}"
   
-  # Determine the correct path to the test executable
-  if [ "$BUILD_TYPE" = "Debug" ]; then
-    TEST_EXECUTABLE="$PROJECT_ROOT/bin/debug/$exec_name"
-  else
-    TEST_EXECUTABLE="$PROJECT_ROOT/bin/release/$exec_name"
-  fi
+    TEST_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "$exec_name")" || exit 1
   
-  # Check if test executable exists
-  if [ ! -f "$TEST_EXECUTABLE" ]; then
-    echo -e "${RED}Test executable not found at $TEST_EXECUTABLE${NC}"
-    echo -e "${YELLOW}Searching for test executable...${NC}"
-    FOUND_EXECUTABLE=$(find "$PROJECT_ROOT" -name "$exec_name" -type f -executable | head -n 1)
-    if [ -n "$FOUND_EXECUTABLE" ]; then
-      TEST_EXECUTABLE="$FOUND_EXECUTABLE"
-      echo -e "${GREEN}Found test executable at $TEST_EXECUTABLE${NC}"
-    else
-      echo -e "${RED}Could not find test executable!${NC}"
-      echo "FAILED: $exec_name - executable not found" >> "$COMBINED_RESULTS"
-      OVERALL_SUCCESS=false
-      ((FAILED_COUNT++))
-      return 1
-    fi
-  fi
   
   # Set test command options
   TEST_OPTS="--log_level=test_suite --catch_system_errors=no"

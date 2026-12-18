@@ -8,8 +8,6 @@
 #   ./runtime_memory_analysis.sh [OPTIONS] [DURATION]
 #
 # Options:
-#   --profile    Test profile build (bin/profile) - Valgrind-compatible optimized build
-#   --debug      Test debug build (bin/debug) [default]
 #   --help       Show this help message
 #
 # Duration: Time in seconds (default: 300)
@@ -17,7 +15,6 @@
 # Examples:
 #   ./runtime_memory_analysis.sh                  # Debug build, 5 minutes
 #   ./runtime_memory_analysis.sh 600              # Debug build, 10 minutes
-#   ./runtime_memory_analysis.sh --profile 300   # Profile build, 5 minutes (recommended)
 
 set -e
 
@@ -32,9 +29,9 @@ NC='\033[0m' # No Color
 
 # Configuration
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "${PROJECT_ROOT}/tests/test_scripts/find_built_binary.sh"
 
 # Default values
-BUILD_TYPE="debug"
 DEFAULT_RUNTIME=300
 RUNTIME=""
 
@@ -46,14 +43,6 @@ show_help() {
 
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --profile)
-            BUILD_TYPE="profile"
-            shift
-            ;;
-        --debug)
-            BUILD_TYPE="debug"
-            shift
-            ;;
         --help|-h)
             show_help
             ;;
@@ -75,23 +64,22 @@ done
 RUNTIME=${RUNTIME:-$DEFAULT_RUNTIME}
 
 # Set paths based on build type
-BIN_DIR="${PROJECT_ROOT}/bin/${BUILD_TYPE}"
 RESULTS_DIR="${PROJECT_ROOT}/test_results/valgrind/runtime"
 SUPPRESSIONS_FILE="${PROJECT_ROOT}/tests/valgrind/valgrind_suppressions.supp"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
-EXECUTABLE="${BIN_DIR}/VoidLight_Template"
+EXECUTABLE="$(find_built_binary "${PROJECT_ROOT}" "VoidLight_Template")" || exit 1
 
 # Create results directory
 mkdir -p "${RESULTS_DIR}"
 
 # Result files (include build type in filename)
-LOG_FILE="${RESULTS_DIR}/runtime_analysis_${BUILD_TYPE}_${TIMESTAMP}.log"
-SUMMARY_FILE="${RESULTS_DIR}/runtime_summary_${BUILD_TYPE}_${TIMESTAMP}.txt"
-REPORT_FILE="${RESULTS_DIR}/runtime_report_${BUILD_TYPE}_${TIMESTAMP}.md"
+LOG_FILE="${RESULTS_DIR}/runtime_analysis_current_${TIMESTAMP}.log"
+SUMMARY_FILE="${RESULTS_DIR}/runtime_summary_current_${TIMESTAMP}.txt"
+REPORT_FILE="${RESULTS_DIR}/runtime_report_current_${TIMESTAMP}.md"
 
 # Format build type for display
-BUILD_TYPE_UPPER=$(echo "${BUILD_TYPE}" | tr '[:lower:]' '[:upper:]')
-case "${BUILD_TYPE}" in
+BUILD_TYPE_UPPER=$(echo "current" | tr '[:lower:]' '[:upper:]')
+case "current" in
     "profile") BUILD_COLOR="${CYAN}" ;;
     *) BUILD_COLOR="${YELLOW}" ;;  # debug
 esac
@@ -113,7 +101,6 @@ echo ""
 # Verify prerequisites
 if [[ ! -f "${EXECUTABLE}" ]]; then
     echo -e "${RED}ERROR: Main executable not found: ${EXECUTABLE}${NC}"
-    echo -e "${YELLOW}Please build the project first: ninja -C build${NC}"
     exit 1
 fi
 

@@ -11,9 +11,8 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-BUILD_DIR="$PROJECT_ROOT/build"
-BIN_DIR="$PROJECT_ROOT/bin/debug"
-BENCHMARK_EXECUTABLE="$BIN_DIR/integrated_system_benchmark"
+source "${SCRIPT_DIR}/find_built_binary.sh"
+BENCHMARK_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "integrated_system_benchmark")" || exit 1
 
 # Colors for output
 RED='\033[0;31m'
@@ -27,17 +26,6 @@ echo -e "${BLUE}============================================${NC}"
 echo -e "${BLUE}  Integrated System Load Benchmark${NC}"
 echo -e "${BLUE}============================================${NC}"
 echo ""
-
-# Check if executable exists
-if [ ! -f "$BENCHMARK_EXECUTABLE" ]; then
-    echo -e "${RED}Error: Benchmark executable not found at:${NC}"
-    echo "  $BENCHMARK_EXECUTABLE"
-    echo ""
-    echo -e "${YELLOW}Please build the tests first:${NC}"
-    echo "  cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug"
-    echo "  ninja -C build"
-    exit 1
-fi
 
 # Parse command line arguments
 VERBOSE=false

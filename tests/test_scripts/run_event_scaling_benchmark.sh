@@ -9,10 +9,9 @@ set -e  # Exit on any error
 # Script configuration
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-BUILD_DIR="$PROJECT_ROOT/build"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 RESULTS_DIR="$PROJECT_ROOT/test_results"
 OUTPUT_FILE="$RESULTS_DIR/event_scaling_benchmark_output.txt"
-BUILD_TYPE="debug"
 VERBOSE=false
 
 # Colors for output
@@ -46,16 +45,12 @@ show_help() {
     echo "Usage: $0 [options]"
     echo ""
     echo "Options:"
-    echo "  --release     Run benchmark in release mode (optimized)"
     echo "  --verbose     Show detailed benchmark output"
-    echo "  --clean       Clean build artifacts before building"
     echo "  --help        Show this help message"
     echo ""
     echo "Examples:"
     echo "  $0                    # Run benchmark with default settings"
-    echo "  $0 --release         # Run optimized benchmark"
     echo "  $0 --verbose         # Show detailed performance metrics"
-    echo "  $0 --clean --release # Clean build and run optimized benchmark"
     echo ""
     echo "Output:"
     echo "  Results are saved to: $OUTPUT_FILE"
@@ -72,20 +67,8 @@ show_help() {
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --release)
-            BUILD_TYPE="release"
-            shift
-            ;;
         --verbose)
             VERBOSE=true
-            shift
-            ;;
-        --clean)
-            print_status "Cleaning build artifacts..."
-            if [ -d "$BUILD_DIR" ]; then
-                rm -rf "$BUILD_DIR"
-                print_success "Build directory cleaned"
-            fi
             shift
             ;;
         --help)
@@ -104,33 +87,18 @@ done
 mkdir -p "$RESULTS_DIR"
 
 print_status "Starting EventManager Scaling Benchmark..."
-print_status "Build type: $BUILD_TYPE"
 print_status "Results will be saved to: $OUTPUT_FILE"
 
 # Get the directory where this script is located and find project root
 # Note: SCRIPT_DIR already calculated at line 10, no need to cd
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-# Check if benchmark executable exists
-BENCHMARK_EXEC="$PROJECT_ROOT/bin/$BUILD_TYPE/event_manager_scaling_benchmark"
-if [ ! -f "$BENCHMARK_EXEC" ]; then
-    print_error "Benchmark executable not found: $BENCHMARK_EXEC"
-    # Attempt to find the executable
-    FOUND_EXECUTABLE=$(find "$PROJECT_ROOT/bin" -name "event_manager_scaling_benchmark" -type f -executable | head -n 1)
-    if [ -n "$FOUND_EXECUTABLE" ]; then
-        print_status "Found executable at: $FOUND_EXECUTABLE"
-        BENCHMARK_EXEC="$FOUND_EXECUTABLE"
-    else
-        print_error "Could not find the benchmark executable!"
-        exit 1
-    fi
-fi
+BENCHMARK_EXEC="$(find_built_binary "$PROJECT_ROOT" "event_manager_scaling_benchmark")" || exit 1
 
 # Prepare output file
 echo "EventManager Scaling Benchmark Results" > "$OUTPUT_FILE"
 echo "=======================================" >> "$OUTPUT_FILE"
 echo "Date: $(date)" >> "$OUTPUT_FILE"
-echo "Build Type: $BUILD_TYPE" >> "$OUTPUT_FILE"
 echo "System: $(uname -a)" >> "$OUTPUT_FILE"
 echo "WorkerBudget System: EventManager receives 30% of available workers" >> "$OUTPUT_FILE"
 echo "" >> "$OUTPUT_FILE"

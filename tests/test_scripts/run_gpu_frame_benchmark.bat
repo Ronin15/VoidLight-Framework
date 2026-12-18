@@ -5,7 +5,6 @@ REM GPU Frame Timing Benchmark Runner
 
 set "SCRIPT_DIR=%~dp0"
 set "PROJECT_ROOT=%SCRIPT_DIR%..\.."
-set "BUILD_TYPE=debug"
 set "WARMUP_FRAMES=120"
 set "MEASURE_FRAMES=300"
 set "QUAD_COUNT=2000"
@@ -13,11 +12,6 @@ set "MODE=particle"
 
 :parse_args
 if "%~1"=="" goto args_done
-if /i "%~1"=="--release" (
-    set "BUILD_TYPE=release"
-    shift
-    goto parse_args
-)
 if /i "%~1"=="--warmup" (
     set "WARMUP_FRAMES=%~2"
     shift
@@ -55,7 +49,6 @@ echo Usage: %~nx0 [options]
 echo.
 echo Options:
 echo   --mode NAME      Workload mode: particle, primitive, sprite, ui, mixed
-echo   --release        Run the release benchmark binary
 echo   --warmup N       Warmup frames before sampling ^(default: 120^)
 echo   --frames N       Measured frames ^(default: 300^)
 echo   --quads N        Colored quads written per frame ^(default: 2000^)
@@ -66,12 +59,14 @@ exit /b 0
 set "RESULTS_DIR=%PROJECT_ROOT%\test_results\gpu"
 if not exist "%RESULTS_DIR%" mkdir "%RESULTS_DIR%"
 
-set "BENCHMARK_EXECUTABLE=%PROJECT_ROOT%\bin\%BUILD_TYPE%\gpu_frame_timing_benchmark.exe"
-set "RESULTS_FILE=%RESULTS_DIR%\gpu_frame_timing_benchmark_%BUILD_TYPE%.txt"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "gpu_frame_timing_benchmark"
+if errorlevel 1 exit /b 1
+set "BENCHMARK_EXECUTABLE=%FOUND_BINARY%"
+
+set "RESULTS_FILE=%RESULTS_DIR%\gpu_frame_timing_benchmark_current.txt"
 
 echo ==================================
 echo   GPU Frame Timing Benchmark
-echo   Build: %BUILD_TYPE%
 echo ==================================
 echo.
 
@@ -83,7 +78,6 @@ if not exist "%BENCHMARK_EXECUTABLE%" (
 
 (
     echo GPU Frame Timing Benchmark - %date% %time%
-    echo Build: %BUILD_TYPE%
     echo Mode: %MODE%
     echo Warmup frames: %WARMUP_FRAMES%
     echo Measured frames: %MEASURE_FRAMES%

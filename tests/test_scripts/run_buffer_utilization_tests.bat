@@ -49,25 +49,14 @@ REM Always execute from the script folder so relative paths are stable
 pushd "%SCRIPT_DIR%" >nul 2>&1
 
 REM Check if test executable exists
-set "TEST_EXECUTABLE=%PROJECT_ROOT%\bin\debug\buffer_utilization_tests.exe"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "buffer_utilization_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
+
 if not exist "%TEST_EXECUTABLE%" (
     echo %RED%Test executable not found at %TEST_EXECUTABLE%%NC%
-    echo %YELLOW%Searching for test executable...%NC%
-    
-    REM Search for the executable
-    for /r "%PROJECT_ROOT%" %%i in (buffer_utilization_tests.exe) do (
-        if exist "%%i" (
-            set "TEST_EXECUTABLE=%%i"
-            echo %GREEN%Found test executable at %%i%NC%
-            goto found_executable
-        )
-    )
-    
-    echo %RED%Could not find test executable!%NC%
-    echo %YELLOW%Make sure the project is built: ninja -C build%NC%
     exit /b 1
 )
-:found_executable
 
 REM Run the tests
 echo %GREEN%Running WorkerBudget buffer utilization tests...%NC%

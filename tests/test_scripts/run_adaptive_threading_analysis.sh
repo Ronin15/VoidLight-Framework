@@ -15,6 +15,7 @@ NC='\033[0m' # No Color
 # Get the directory where this script is located
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$SCRIPT_DIR/../.."
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
 # Process command line arguments
 VERBOSE=false
@@ -54,14 +55,7 @@ echo -e "${MAGENTA}======================================================${NC}"
 echo -e "${YELLOW}Finding optimal threading thresholds per system${NC}"
 
 # Check if the test executable exists
-TEST_EXECUTABLE="$PROJECT_DIR/bin/debug/adaptive_threading_analysis"
-
-if [ ! -f "$TEST_EXECUTABLE" ]; then
-    echo -e "${RED}Analysis executable not found: $TEST_EXECUTABLE${NC}"
-    echo -e "${YELLOW}Make sure you have built the project with tests enabled.${NC}"
-    echo -e "Run: ${CYAN}cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug && ninja -C build${NC}"
-    exit 1
-fi
+TEST_EXECUTABLE="$(find_built_binary "$PROJECT_DIR" "adaptive_threading_analysis")" || exit 1
 
 # Make sure the executable has proper permissions
 chmod +x "$TEST_EXECUTABLE"

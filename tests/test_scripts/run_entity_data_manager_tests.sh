@@ -49,6 +49,7 @@ echo -e "${BLUE}Running EntityDataManager System Tests${NC}"
 # Get the directory where this script is located and find project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
 # Track overall result
 OVERALL_RESULT=0
@@ -57,13 +58,7 @@ OVERALL_RESULT=0
 run_single_test() {
     local test_name=$1
 
-    # Check if test executable exists
-    local TEST_EXECUTABLE="$PROJECT_ROOT/bin/debug/$test_name"
-    if [ ! -f "$TEST_EXECUTABLE" ]; then
-        echo -e "${RED}Error: Test executable not found: $test_name${NC}"
-        OVERALL_RESULT=1
-        return
-    fi
+    TEST_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "$test_name")" || exit 1
 
     # Set test options
     local TEST_OPTS="--log_level=test_suite --catch_system_errors=no"

@@ -13,23 +13,12 @@ REM Create directory for test results
 if not exist "..\..\test_results" mkdir "..\..\test_results"
 
 REM Set default build type
-set BUILD_TYPE=Debug
 set VERBOSE=false
 set SPECIFIC_SUITE=
 
 REM Process command-line options
 :parse_args
 if "%1"=="" goto args_done
-if "%1"=="--debug" (
-    set BUILD_TYPE=Debug
-    shift
-    goto parse_args
-)
-if "%1"=="--release" (
-    set BUILD_TYPE=Release
-    shift
-    goto parse_args
-)
 if "%1"=="--verbose" (
     set VERBOSE=true
     shift
@@ -42,9 +31,6 @@ if "%1"=="--suite" (
     goto parse_args
 )
 if "%1"=="--help" (
-    echo Usage: %0 [--debug] [--release] [--verbose] [--suite SUITE_NAME] [--help]
-    echo   --debug     Run in Debug mode ^(default^)
-    echo   --release   Run in Release mode
     echo   --verbose   Show verbose output
     echo   --suite     Run specific test suite only
     echo               Available suites: BehaviorRegistrationTests, IdleBehaviorTests,
@@ -56,7 +42,6 @@ if "%1"=="--help" (
     exit /b 0
 )
 echo Unknown option: %1
-echo Usage: %0 [--debug] [--release] [--verbose] [--suite SUITE_NAME] [--help]
 exit /b 1
 
 :args_done
@@ -68,31 +53,15 @@ set SCRIPT_DIR=%~dp0
 set PROJECT_ROOT=%SCRIPT_DIR%..\..
 
 REM Determine the correct path to the test executable
-if "%BUILD_TYPE%"=="Debug" (
-    set TEST_EXECUTABLE=%PROJECT_ROOT%\bin\debug\behavior_functionality_tests.exe
-) else (
-    set TEST_EXECUTABLE=%PROJECT_ROOT%\bin\release\behavior_functionality_tests.exe
-)
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "behavior_functionality_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
 
 REM Verify executable exists
 if not exist "%TEST_EXECUTABLE%" (
     echo Error: Test executable not found at '%TEST_EXECUTABLE%'
-    echo Searching for test executable...
-
-    REM Search for the executable
-    for /r "%PROJECT_ROOT%\bin" %%f in (behavior_functionality_tests.exe) do (
-        if exist "%%f" (
-            echo Found executable at: %%f
-            set TEST_EXECUTABLE=%%f
-            goto found_executable
-        )
-    )
-
-    echo Could not find the test executable. Build may have failed or placed the executable in an unexpected location.
     exit /b 1
 )
-
-:found_executable
 
 echo Running Behavior Functionality tests...
 
@@ -135,7 +104,6 @@ echo Generating test summary...
 (
     echo === Behavior Functionality Test Summary ===
     echo Generated on: %DATE% %TIME%
-    echo Build Type: %BUILD_TYPE%
     echo Test Command: %TEST_EXECUTABLE% %TEST_OPTS%
     echo.
 

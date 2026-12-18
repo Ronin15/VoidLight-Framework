@@ -52,30 +52,14 @@ echo !BLUE!Running Resource System Edge Case Tests...!NC!
 echo !BLUE!==========================================!NC!
 
 :: Locate test executable
-set "TEST_EXECUTABLE=..\..\bin\debug\resource_edge_case_tests.exe"
-if not exist "!TEST_EXECUTABLE!" (
-    set "TEST_EXECUTABLE=..\..\bin\debug\resource_edge_case_tests"
-    if not exist "!TEST_EXECUTABLE!" (
-        echo !RED!ERROR: Test binary not found at !TEST_EXECUTABLE!!NC!
-        echo !YELLOW!Searching for test executable...!NC!
-        set "FOUND_EXECUTABLE="
-        for /r ..\.. %%f in (resource_edge_case_tests.exe resource_edge_case_tests) do (
-            if exist "%%f" (
-                set "TEST_EXECUTABLE=%%f"
-                set "FOUND_EXECUTABLE=true"
-                echo !GREEN!Found test executable at %%f!NC!
-                goto :found_executable
-            )
-        )
-        if "!FOUND_EXECUTABLE!"=="" (
-            echo !RED!Could not find test executable!!NC!
-            echo !YELLOW!Please build the tests first with: ninja -C build resource_edge_case_tests!NC!
-            exit /b 1
-        )
-    )
-)
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "resource_edge_case_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
 
-:found_executable
+if not exist "!TEST_EXECUTABLE!" (
+    echo !RED!ERROR: Test binary not found at !TEST_EXECUTABLE!!NC!
+    exit /b 1
+)
 
 :: Create test_results directory if it doesn't exist
 if not exist "..\..\test_results" mkdir "..\..\test_results"

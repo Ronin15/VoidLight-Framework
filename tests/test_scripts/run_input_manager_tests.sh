@@ -9,16 +9,13 @@ NC='\033[0m'
 
 echo -e "${YELLOW}Running Input Manager Tests...${NC}"
 
-BUILD_TYPE="Debug"
 VERBOSE=false
 
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --debug) BUILD_TYPE="Debug"; shift ;;
-    --release) BUILD_TYPE="Release"; shift ;;
     --verbose) VERBOSE=true; shift ;;
     --help)
-      echo "Usage: $0 [--debug] [--release] [--verbose] [--help]"
+      echo "Usage: $0 [--verbose] [--help]"
       exit 0
       ;;
     *) echo "Unknown option: $1"; exit 1 ;;
@@ -27,18 +24,13 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
 mkdir -p "$PROJECT_ROOT/test_results"
 
 TEST_OPTS="--log_level=all --catch_system_errors=no"
 if [ "$VERBOSE" = true ]; then
   TEST_OPTS="$TEST_OPTS --report_level=detailed"
-fi
-
-if [ "$BUILD_TYPE" = "Debug" ]; then
-  BIN_DIR="$PROJECT_ROOT/bin/debug"
-else
-  BIN_DIR="$PROJECT_ROOT/bin/release"
 fi
 
 TEST_EXECUTABLES=(
@@ -48,13 +40,8 @@ TEST_EXECUTABLES=(
 
 FINAL_RESULT=0
 for EXEC in "${TEST_EXECUTABLES[@]}"; do
-  TEST_EXECUTABLE="$BIN_DIR/$EXEC"
+  TEST_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "$EXEC")" || exit 1
   OUTPUT_FILE="$PROJECT_ROOT/test_results/${EXEC}_output.txt"
-
-  if [ ! -f "$TEST_EXECUTABLE" ]; then
-    echo -e "${RED}Error: Test executable not found at '$TEST_EXECUTABLE'${NC}"
-    exit 1
-  fi
 
   "$TEST_EXECUTABLE" $TEST_OPTS 2>&1 | tee "$OUTPUT_FILE"
   TEST_RESULT=${PIPESTATUS[0]}

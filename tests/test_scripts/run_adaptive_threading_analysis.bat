@@ -36,12 +36,12 @@ goto :parse_args
 
 cd /d "%SCRIPT_DIR%" 2>nul
 
-set "BENCHMARK_EXEC=%PROJECT_DIR%\bin\debug\adaptive_threading_analysis.exe"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "adaptive_threading_analysis"
+if errorlevel 1 exit /b 1
+set "BENCHMARK_EXEC=%FOUND_BINARY%"
 
 if not exist "!BENCHMARK_EXEC!" (
     echo Error: Analysis executable not found: !BENCHMARK_EXEC!
-    echo Make sure you have built the project with tests enabled.
-    echo Run: cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug ^&^& ninja -C build
     exit /b 1
 )
 

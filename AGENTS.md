@@ -29,7 +29,7 @@ Performance-oriented and data-oriented: memory safety, cache efficiency, low lat
 
 Core loop for one unit: design → implement → review → commit. The main session coordinates. It does not design the change or walk the module. It rejects a hot-path plan that does not name the remaining cost with `file:line`. The spawn prompt is the handoff: the slice item, the source paths, and any finding. Agents live in `.cursor/agents/`. Skills live in `.cursor/skills/`.
 
-The slice holds intent only: goal, foundation, constraints, checklist, acceptance. Design and review return their text. The main session saves it under `.grok/reports/` (gitignored). Implement writes `<topic>-landing.md` there. Write `.grok/reports/handoffs.md` only to resume a paused unit in a later session. After the commit, the slice Status is one line: Complete, the landed decision, and the commit. A residual that can fail a test becomes a checklist item on the next slice that touches that contract. An adjudicated won't-fix goes in `docs/review-non-issues.md`.
+The slice holds intent only: goal, foundation, constraints, checklist, acceptance. Design and review return their text. The main session saves it under `.grok/reports/` (gitignored). Implement writes `<topic>-landing.md` there. Write `.grok/reports/handoffs.md` only to resume a paused unit in a later session. Scratch logs, sanitizer captures, and gate stdout go in `.grok/tmp/` (gitignored). Do not write those files to OS `/tmp`. After the commit, the slice Status is one line: Complete, the landed decision, and the commit. A residual that can fail a test becomes a checklist item on the next slice that touches that contract. An adjudicated won't-fix goes in `docs/review-non-issues.md`.
 
 Spawn **cpp-design-specialist** once per commit-sized unit whose ownership, lifecycle, or structure is open. Pass the files and the open questions. Save the plan, then spawn **game-engine-specialist** with that path, the overrides, and the test commands. A one- or two-file fix with no open design skips design. One implement agent, and it is the only production writer. Spawn **game-systems-architect** on that landing before commit, and pass the files. Save the report. A High or a contract-level Medium goes back to implement, then one review of the fixed files. Low findings ship with the docs pass and do not start a second review. An open choice goes back to design. A finding that is not fixed becomes a checklist item.
 
@@ -51,7 +51,10 @@ cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build
 ninja -C build app
 ./bin/debug/VoidLight_Template
 ./bin/debug/<test_executable> [--list_content] [--run_test="TestCase*"]
+./bin/release/<test_executable> [--list_content] [--run_test="TestCase*"]
 ```
+
+CMake chooses Debug or Release. Configure and build first, then run the matching binary. Scripts do not take `--release` or `--debug`. Scripts do not invoke cmake or ninja, and they do not read `build/CMakeCache.txt`.
 
 ### Sanitizers
 
@@ -68,7 +71,7 @@ Gates (`docs/framework-implementation-slices.md`):
 - **Per-change:** `ninja -C build` or `ninja -C build app`, plus the named Boost.Test executable.
 - **Slice complete:** `ninja -C build`, then the Boost.Test executables covering the slice. A hot-path slice also runs the owning Debug bench and meets the time bar in Performance and Threading.
 - **Landing review:** **game-systems-architect** on that landing before its commit. A second pass covers the fixed files only after a High or a contract-level Medium. Fixes fold into the commit.
-- **Branch/PR:** `./tests/test_scripts/run_all_tests.sh --core-only --errors-only`; cppcheck, clang-tidy, ASan, TSan; Release benches. Run this once before main, and once before the next feature/controller batch, not on each slice. Slice 6S thread-sanitizer acceptance is part of that run.
+- **Branch/PR:** `ctest --test-dir build --output-on-failure -LE benchmark`; cppcheck, clang-tidy, ASan, TSan; Release benches. Run this once before main, and once before the next feature/controller batch, not on each slice. Slice 6S thread-sanitizer acceptance is part of that run.
 
 Boost.Test names are the `BOOST_AUTO_TEST_CASE` name. Confirm with `--list_content`. Docs: `tests/TESTING.md`.
 

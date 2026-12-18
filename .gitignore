@@ -24,3 +24,5 @@ res/*.json
 
 # Working design, landing, and review reports
 .grok/reports/
+# Agent and gate scratch logs
+.grok/tmp/

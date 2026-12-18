@@ -7,16 +7,12 @@ setlocal enabledelayedexpansion
 set "SCRIPT_DIR=%~dp0"
 set "PROJECT_ROOT=%SCRIPT_DIR%..\.."
 set "VERBOSE=false"
-set "BUILD_TYPE=debug"
 
 :parse_args
 if "%~1"=="" goto :done_parsing
 if /i "%~1"=="--verbose" set "VERBOSE=true"& shift& goto :parse_args
-if /i "%~1"=="--debug" set "BUILD_TYPE=debug"& shift& goto :parse_args
-if /i "%~1"=="--release" set "BUILD_TYPE=release"& shift& goto :parse_args
 if /i "%~1"=="--help" (
     echo Particle Manager Performance Benchmark
-    echo Usage: run_particle_manager_benchmark.bat [--verbose] [--debug] [--release] [--help]
     exit /b 0
 )
 shift
@@ -26,7 +22,9 @@ goto :parse_args
 
 cd /d "%SCRIPT_DIR%" 2>nul
 
-set "BENCHMARK_EXEC=%PROJECT_ROOT%\bin\%BUILD_TYPE%\particle_manager_performance_tests.exe"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "particle_manager_performance_tests"
+if errorlevel 1 exit /b 1
+set "BENCHMARK_EXEC=%FOUND_BINARY%"
 
 if not exist "!BENCHMARK_EXEC!" (
     echo Error: Benchmark executable not found: !BENCHMARK_EXEC!

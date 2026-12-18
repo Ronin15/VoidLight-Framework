@@ -44,12 +44,12 @@ echo            Pathfinding System Tests
 echo ======================================================
 
 REM Check if the test executable exists
-set TEST_EXECUTABLE=%PROJECT_DIR%\bin\debug\pathfinding_system_tests.exe
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "pathfinding_system_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
 
 if not exist "%TEST_EXECUTABLE%" (
     echo Test executable not found: %TEST_EXECUTABLE%
-    echo Make sure you have built the project with tests enabled.
-    echo Run: cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug ^&^& ninja -C build
     exit /b 1
 )
 

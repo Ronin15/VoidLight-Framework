@@ -14,7 +14,7 @@ Numbers are machine-local: compare against
 Repo rules live in `AGENTS.md` plus `.cursor/rules/`.
 
 Read references only at the step that needs them:
-- **`references/benchmarks.md`** — before step 5 (or earlier if a script's build flag or
+- **`references/benchmarks.md`** — before step 5 (or earlier if a script name or
   output file is unclear): script → executable → output file table, baseline layout,
   grep commands per bench, per-bench detection notes.
 - **`references/report-template.md`** — when writing the report.
@@ -25,34 +25,37 @@ Read references only at the step that needs them:
 
 1. `git status --short`. Do not treat an unacknowledged dirty tree as a clean baseline.
 2. Slice and dev-cycle runs use Debug. Branch/PR before main uses Release.
-   Several scripts are Debug-only
-   (see the build-mode column in `references/benchmarks.md`); record the build mode per
-   script and never compare a Release result against a Debug baseline.
+   Configure with CMake, build with ninja, then run `./bin/debug/<exe>` or
+   `./bin/release/<exe>`. Scripts do not take `--release` or `--debug`.
+   Record the CMake build mode and never compare a Release result against a Debug baseline.
 3. Use `test_results/baseline/` (read `baseline_metadata.txt` for build mode, platform,
    and dates). No matching baseline → **baseline-creation mode**, not pass/fail. Refresh
    baselines only when asked or after a validated intentional perf change.
-4. Run the scripts **sequentially** from the repo root, in the foreground, one at a time.
-   Parallel runs distort timings. A timeout or crash makes the whole pass incomplete.
+4. Configure and build first, then run the binaries **sequentially** from the repo root,
+   in the foreground, one at a time. Parallel runs distort timings. A timeout or crash
+   makes the whole pass incomplete.
 
 ```bash
-./tests/test_scripts/run_ai_benchmark.sh
-./tests/test_scripts/run_collision_scaling_benchmark.sh
-./tests/test_scripts/run_pathfinder_benchmark.sh
-./tests/test_scripts/run_event_scaling_benchmark.sh
-./tests/test_scripts/run_particle_manager_benchmark.sh
-./tests/test_scripts/run_gpu_frame_benchmark.sh
-./tests/test_scripts/run_simd_benchmark.sh --verbose 2>&1 | tee test_results/simd_benchmark_current.txt
-./tests/test_scripts/run_integrated_benchmark.sh 2>&1 | tee test_results/integrated_benchmark_current.txt
-./tests/test_scripts/run_background_simulation_manager_benchmark.sh
-./tests/test_scripts/run_adaptive_threading_analysis.sh
-./tests/test_scripts/run_projectile_benchmark.sh
+cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug && ninja -C build
+# Branch/PR Release benches:
+# cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build
+
+./bin/debug/ai_scaling_benchmark --log_level=test_suite
+./bin/debug/collision_scaling_benchmark --log_level=test_suite
+./bin/debug/pathfinder_benchmark --log_level=test_suite
+./bin/debug/event_manager_scaling_benchmark --log_level=test_suite
+./bin/debug/particle_manager_performance_tests --log_level=test_suite
+./bin/debug/gpu_frame_timing_benchmark --log_level=test_suite
+./bin/debug/simd_performance_benchmark --log_level=test_suite --verbose 2>&1 | tee test_results/simd_benchmark_current.txt
+./bin/debug/integrated_system_benchmark --log_level=test_suite 2>&1 | tee test_results/integrated_benchmark_current.txt
+./bin/debug/background_simulation_manager_benchmark --log_level=test_suite
+./bin/debug/adaptive_threading_analysis --log_level=test_suite
+./bin/debug/projectile_scaling_benchmark --log_level=test_suite
 ```
 
-Add `--release` to scripts that accept it (AI, event, particle, GPU, projectile) when
-running Release. The SIMD and integrated scripts only print to stdout, so capture them
-with `tee` as shown. `run_collision_benchmark.sh` is just a wrapper for the collision
-scaling script; do not run both. `./tests/test_scripts/run_all_tests.sh --benchmarks-only`
-runs the same 11 scripts but gives less control over capture and ordering.
+Use `./bin/release/<exe>` after a Release CMake build. Capture stdout when the
+executable does not write the catalogued result file. Do not pass `--release` to a
+script.
 
 AI, pathfinding, adaptive threading, integrated, and projectile results are required
 for a complete report. Mark GPU frame timing environment-sensitive if not run on a

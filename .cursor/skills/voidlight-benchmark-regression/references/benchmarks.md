@@ -18,23 +18,22 @@ strip() { sed 's/\x1b\[[0-9;]*m//g' "$1"; }
 
 ## Script Catalog (11 scripts, all required for a complete pass)
 
-| # | Script | Executable | Build flag | Output file(s) |
-|---|--------|------------|-----------|----------------|
-| 1 | `run_ai_benchmark.sh` | `ai_scaling_benchmark` | `--release` (default Debug) | `test_results/ai_scaling_benchmark_<ts>.txt`, copied to `ai_scaling_current.txt` |
-| 2 | `run_collision_scaling_benchmark.sh` | `collision_scaling_benchmark` | Debug only | `collision_scaling_benchmark_<ts>.txt`, `collision_scaling_current.txt` |
-| 3 | `run_pathfinder_benchmark.sh` | `pathfinder_benchmark` | Debug only | `pathfinder_benchmark_results.txt` (overwritten each run) |
-| 4 | `run_event_scaling_benchmark.sh` | `event_manager_scaling_benchmark` | `--release` | `event_scaling_benchmark_output.txt` (overwritten) |
-| 5 | `run_particle_manager_benchmark.sh` | `particle_manager_performance_tests` | `--release` | `particle_benchmark_performance_metrics.txt`, `particle_benchmark.csv`, `particle_benchmark_<ts>.txt`, `particle_manager/particle_manager_performance_tests_output.txt` |
-| 6 | `run_gpu_frame_benchmark.sh` | `gpu_frame_timing_benchmark` | `--release` | `test_results/gpu/gpu_frame_timing_benchmark_{debug,release}.txt` |
-| 7 | `run_simd_benchmark.sh` | `simd_performance_benchmark` | Debug only | stdout only — capture with `--verbose ... \| tee test_results/simd_benchmark_current.txt` |
-| 8 | `run_integrated_benchmark.sh` | `integrated_system_benchmark` | Debug only | stdout only — capture with `\| tee test_results/integrated_benchmark_current.txt` |
-| 9 | `run_background_simulation_manager_benchmark.sh` | `background_simulation_manager_benchmark` | Debug only | `background_simulation_benchmark_<ts>.txt`, `background_simulation_benchmark_current.txt` |
-| 10 | `run_adaptive_threading_analysis.sh` | `adaptive_threading_analysis` | Debug only | `adaptive_threading_analysis_<ts>.txt`, `adaptive_threading_analysis_current.txt` |
-| 11 | `run_projectile_benchmark.sh` | `projectile_scaling_benchmark` | `--release` | `projectile_scaling_benchmark_<ts>.txt`, `projectile_scaling_current.txt` |
+| # | Executable | Output file(s) |
+|---|------------|----------------|
+| 1 | `ai_scaling_benchmark` | `test_results/ai_scaling_benchmark_<ts>.txt`, copied to `ai_scaling_current.txt` |
+| 2 | `collision_scaling_benchmark` | `collision_scaling_benchmark_<ts>.txt`, `collision_scaling_current.txt` |
+| 3 | `pathfinder_benchmark` | `pathfinder_benchmark_results.txt` (overwritten each run) |
+| 4 | `event_manager_scaling_benchmark` | `event_scaling_benchmark_output.txt` (overwritten) |
+| 5 | `particle_manager_performance_tests` | `particle_benchmark_performance_metrics.txt`, `particle_benchmark.csv`, `particle_benchmark_<ts>.txt`, `particle_manager/particle_manager_performance_tests_output.txt` |
+| 6 | `gpu_frame_timing_benchmark` | `test_results/gpu/gpu_frame_timing_benchmark_{debug,release}.txt` |
+| 7 | `simd_performance_benchmark` | stdout only — capture with `--verbose ... \| tee test_results/simd_benchmark_current.txt` |
+| 8 | `integrated_system_benchmark` | stdout only — capture with `\| tee test_results/integrated_benchmark_current.txt` |
+| 9 | `background_simulation_manager_benchmark` | `background_simulation_benchmark_<ts>.txt`, `background_simulation_benchmark_current.txt` |
+| 10 | `adaptive_threading_analysis` | `adaptive_threading_analysis_<ts>.txt`, `adaptive_threading_analysis_current.txt` |
+| 11 | `projectile_scaling_benchmark` | `projectile_scaling_benchmark_<ts>.txt`, `projectile_scaling_current.txt` |
 
-"Debug only" scripts hard-code `bin/debug/<exe>`. For a Release number from those,
-run the executable directly (`./bin/release/<exe> --log_level=test_suite 2>&1 | tee ...`)
-and say so in the report. `run_collision_benchmark.sh` is a thin wrapper around #2.
+CMake chooses Debug or Release. Run `./bin/debug/<exe>` or `./bin/release/<exe>`.
+Scripts do not take `--release` or `--debug`.
 
 Verify the set still matches before a pass (the suite grows):
 ```bash

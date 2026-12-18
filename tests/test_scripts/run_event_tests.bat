@@ -1,5 +1,5 @@
 @echo off
-:: Helper script to build and run Event system tests with only reliable tests
+:: Helper script to run Event system tests with only reliable tests
 :: Copyright (c) 2025 Hammer Forged Games, MIT License
 
 :: Enable color output on Windows 10+ terminals
@@ -15,8 +15,6 @@ set "BLUE=%ESC%[94m"
 set "NC=%ESC%[0m"
 
 :: Process command line arguments
-set CLEAN=false
-set CLEAN_ALL=false
 set VERBOSE=false
 set RUN_ALL=true
 set RUN_MANAGER=false
@@ -26,16 +24,6 @@ set RUN_COOLDOWN=false
 
 :parse_args
 if "%~1"=="" goto :done_parsing
-if /i "%~1"=="--clean" (
-    set CLEAN=true
-    shift
-    goto :parse_args
-)
-if /i "%~1"=="--clean-all" (
-    set CLEAN_ALL=true
-    shift
-    goto :parse_args
-)
 if /i "%~1"=="--verbose" (
     set VERBOSE=true
     shift
@@ -46,8 +34,6 @@ if /i "%~1"=="--help" (
     echo Usage: run_event_tests.bat [options]
     echo.
     echo Options:
-    echo   --clean        Clean test artifacts before building
-    echo   --clean-all    Remove entire build directory and rebuild
     echo   --verbose      Run tests with verbose output
     echo   --manager      Run only EventManager tests
     echo   --types        Run only EventTypes tests
@@ -98,32 +84,16 @@ goto :show_summary
 
 :run_single_test
 set test_name=%~1
-:: Check if test executable exists
-set "TEST_EXECUTABLE=..\..\bin\debug\%test_name%.exe"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "%test_name%"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
+
 if not exist "!TEST_EXECUTABLE!" (
-    set "TEST_EXECUTABLE=..\..\bin\debug\%test_name%"
-    if not exist "!TEST_EXECUTABLE!" (
-        echo !RED!Test executable not found at !TEST_EXECUTABLE!!NC!
-        echo !YELLOW!Searching for test executable...!NC!
-        set "FOUND_EXECUTABLE="
-        for /r "bin" %%f in (%test_name%.exe %test_name%) do (
-            if exist "%%f" (
-                set "TEST_EXECUTABLE=%%f"
-                set "FOUND_EXECUTABLE=true"
-                echo !GREEN!Found test executable at !TEST_EXECUTABLE!!NC!
-                goto :found_executable
-            )
-        )
-        if "!FOUND_EXECUTABLE!"=="" (
-            echo !RED!Could not find test executable!!NC!
-            set FINAL_RESULT=1
-            goto :eof
-        )
-    )
+    echo !RED!Test executable not found at !TEST_EXECUTABLE!!NC!
+    set FINAL_RESULT=1
+    goto :eof
 )
 
-:found_executable
-    
 :: Run the tests with only the reliable tests
 echo !GREEN!Running %test_name%...!NC!
 echo !BLUE!====================================!NC!
@@ -256,8 +226,6 @@ if "%VERBOSE%"=="false" (
 goto :eof
 
 :show_summary
-
-
 
 if !FINAL_RESULT! neq 0 (
     echo.

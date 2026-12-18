@@ -10,8 +10,9 @@ setlocal enabledelayedexpansion
 
 set "SCRIPT_DIR=%~dp0"
 set "PROJECT_ROOT=%SCRIPT_DIR%..\.."
-set "BIN_DIR=%PROJECT_ROOT%\bin\debug"
-set "BENCHMARK_EXECUTABLE=%BIN_DIR%\integrated_system_benchmark.exe"
+call "%~dp0find_built_binary.bat" "%PROJECT_ROOT%" "integrated_system_benchmark"
+if errorlevel 1 exit /b 1
+set "BENCHMARK_EXECUTABLE=%FOUND_BINARY%"
 
 echo ============================================
 echo   Integrated System Load Benchmark
@@ -22,10 +23,6 @@ REM Check if executable exists
 if not exist "%BENCHMARK_EXECUTABLE%" (
     echo Error: Benchmark executable not found at:
     echo   %BENCHMARK_EXECUTABLE%
-    echo.
-    echo Please build the tests first:
-    echo   cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug
-    echo   ninja -C build
     exit /b 1
 )
 
