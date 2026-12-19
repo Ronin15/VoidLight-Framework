@@ -35,6 +35,7 @@
 #include "world/HarvestCommit.hpp" // For HARVEST_RANGE (shared forage reach)
 #include "world/WorldData.hpp" // For VILLAGE_RADIUS, TILE_SIZE (merchant forage leash)
 #include <array>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -139,7 +140,7 @@ struct BehaviorContext {
     // Pre-fetched knockback sidecar — worker threads call knockback.get(edmIndex) for O(1)
     // presence check without touching EntityDataManager::Instance().
     // Reference (not pointer) because a BehaviorContext is always constructed with the
-    // process-wide sidecar — null has no meaning here and CLAUDE.md forbids nullable accessors.
+    // process-wide sidecar — null has no meaning here and AGENTS.md forbids nullable accessors.
     SparseSidecar<KnockbackData>& knockback;
 
     // Pre-fetched survival need sidecar. Workers access only their own entry via
@@ -250,6 +251,54 @@ inline constexpr float NEED_ENTRY_STAGGER_SECONDS = 30.0f;
 inline constexpr float MERCHANT_FORAGE_LEASH_RADIUS =
     static_cast<float>(VoidLight::VILLAGE_RADIUS) * VoidLight::TILE_SIZE;
 
+// Slice 7 autonomous selector (cross-behavior preemption in the fused loop).
+inline constexpr float SELECTOR_HYSTERESIS = 0.15f;
+inline constexpr float SELECTOR_COOLDOWN_SECONDS = 2.0f;
+inline constexpr float RETALIATION_KEEP_SECONDS = COMBAT_TIMEOUT_SECONDS;
+inline constexpr uint64_t SELECTOR_STAGGER_MOD = 8;
+
+// Slice 14 fear contagion. Witnessed allied fear closes this fraction of the
+// gap per second. Radius is HOSTILE_ENGAGE_RANGE (not detection-scaled).
+inline constexpr float FEAR_CONTAGION_RATE = 0.5f;
+
+/**
+ * @brief Scale an AI-owned emotion delta by personality and class resilience.
+ *
+ * resilience = personality.getEffectiveResilience(classResilience)
+ * scale      = 1.5f - resilience
+ * Loyalty does not enter the scale. Negative deltas use the same scale.
+ * EDM modifyEmotions, recordCombatEvent, decay, and CALM_DOWN stay unscaled.
+ */
+[[nodiscard]] float scaleEmotionDelta(const PersonalityTraits& personality,
+    float classResilience, float rawDelta);
+
+/**
+ * @brief Pull allied fear onto this creature (worker-safe, own memory only).
+ *
+ * Walks allied neighbors within HOSTILE_ENGAGE_RANGE. Skips self, dead,
+ * unregistered, missing memory, faction >= MAX_FACTIONS, or AIManager down.
+ * Neighbor fear comes from the snapshot published on the main thread before
+ * the producing batches. When neighbor max fear exceeds self fear, writes
+ * scaleEmotionDelta(..., FEAR_CONTAGION_RATE * gap * effectiveDt) to self.
+ * Does not change tier, behavior, or need.
+ */
+void applyFearContagion(size_t edmIndex, float effectiveDt);
+
+/**
+ * @brief Main-thread 0 Hz receive after producing batches join.
+ *
+ * Walks sources. When staggerActive, only sources matching the selector
+ * 8-way stagger for frameCounter produce. Writes only anonymous Hibernated
+ * allied receivers in HOSTILE_ENGAGE_RANGE whose fear is below the source,
+ * using the receiver's personality and class resilience. Tracked Hibernated
+ * creatures pull on their far visit and are not written here. A creature
+ * that took this coarse step is not written. Does not wake, retier, or
+ * change need, selector, or behavior. Gather may thread; it does not learn,
+ * reset, or hill-climb SystemType::BackgroundSim.
+ */
+void pushFearContagionToHibernated(std::span<const size_t> sources, float effectiveDt,
+    uint64_t frameCounter, bool staggerActive);
+
 /**
  * @brief Initialize a newly created need entry (main thread)
  *
@@ -266,12 +315,79 @@ void seedNeed(NpcNeedData& need, EntityHandle::IDType entityId, const Vector2D& 
 /**
  * @brief Abandon a Forage episode whose yield cannot fit the inventory (main thread)
  *
- * Called by AIManager::commitQueuedHarvests() when the pre-commit capacity
- * check fails, before any depletion. Sets the retry cooldown to the backoff cap
+ * Called by AIManager::commitQueuedHarvests() when consumeForHarvest cannot
+ * free the yield, before any depletion. A capacity miss that sheds successfully
+ * commits instead. Sets the retry cooldown to the backoff cap
  * (FORAGE_RETRY_COOLDOWN << FORAGE_MAX_BACKOFF_SHIFT), counts a failure, and
- * switches the forager back to need.returnBehavior. Pressure is not reset.
+ * restores the assign-time home role via restoreHomeRole. Pressure is not reset.
  */
 void abandonForageInventoryFull(size_t edmIndex, NpcNeedData& need);
+
+/**
+ * @brief Shed Material so a pending harvest yield can fit (main thread)
+ *
+ * Called by AIManager::commitQueuedHarvests() when canAddToInventory rejects
+ * `required` (max of the node's yield). Sheddable slots are
+ * ResourceCategory::Material; unknown handles are Item and stay. Removes
+ * min(held, required) of a Material yield first, then whole other Material
+ * slots (smallest quantity, lowest index on a tie) until the yield fits or
+ * no such slot remains. Does not emit events, switch behavior, or commit.
+ *
+ * When the yield fits and at least one unit was removed, returns true with
+ * one InventoryResourceChange per removal and leaves need unchanged. When
+ * the yield already fits and nothing was removed, returns true with an empty
+ * list. When the yield still does not fit, restores every removal in reverse
+ * via restoreHarvestShed and returns false with an empty list. A failed
+ * restore is logged; outChanges then holds only the units that stayed
+ * removed, and the return is true only if the yield then fits.
+ */
+[[nodiscard]] bool consumeForHarvest(size_t edmIndex, uint32_t inventoryIndex,
+    VoidLight::ResourceHandle yieldResource, int required,
+    std::vector<InventoryResourceChange>& outChanges);
+
+/**
+ * @brief Restore a forage shed into the same inventory (main thread)
+ *
+ * Reverse-adds each oldQuantity - newQuantity. On full success clears
+ * changes and returns true. On failure logs, rewrites changes to one entry
+ * per handle for units that stayed removed (now + stuck, now), and returns
+ * false. Does not emit events, write need, or call HarvestCommit.
+ */
+[[nodiscard]] bool restoreHarvestShed(size_t edmIndex, uint32_t inventoryIndex,
+    std::vector<InventoryResourceChange>& changes);
+
+/**
+ * @brief Count down NPCMemoryData::selectorCooldown (every entity, every frame).
+ */
+void tickSelectorCooldown(NPCMemoryData& memory, float dt);
+
+/**
+ * @brief True when the Slice 6 forage candidate filter finds a node in range.
+ *
+ * Same filter as shouldStartForage / Forage Searching (SCARCITY_RADIUS, reserve,
+ * leash). Requires a need entry on ctx.
+ */
+[[nodiscard]] bool hasForageCandidate(const BehaviorContext& ctx);
+
+/**
+ * @brief Restore the assign-time home role/config (Slice 7 Forage exit owner).
+ *
+ * Enqueues switchBehavior with AIManager::getHomeConfig. Falls back to
+ * need.returnBehavior when homeRole is None / no storage, else Idle default.
+ */
+void restoreHomeRole(size_t edmIndex);
+
+/**
+ * @brief Staggered cross-behavior preemption (flee / attack / forage / home).
+ *
+ * Called from AIManager::processBatch after tickNeed and context build, before
+ * execute*, on the Active 8-way stagger (edmIndex % 8 == frameCounter % 8).
+ * Also called from the BackgroundSimulationManager coarse step on every
+ * visited creature. May enqueue a transition;
+ * in-behavior switches remain same-frame competitors (latest sequence wins).
+ * @return true if a transition was enqueued
+ */
+[[nodiscard]] bool selectBehaviorIfNeeded(BehaviorContext& ctx);
 
 /**
  * @brief Advance an NPC's survival need by one tick (worker-safe, own entry only)
@@ -298,6 +414,32 @@ void tickNeed(NpcNeedData& need, float deltaTime);
  * @return true if a switch to Forage was enqueued (caller should return)
  */
 bool shouldStartForage(BehaviorContext& ctx, BehaviorType currentType);
+
+/**
+ * @brief Nearest snapshot harvestable that passes the forage filter.
+ * @return Snapshot index, or SIZE_MAX when none qualifies.
+ */
+[[nodiscard]] size_t findForageTarget(const HarvestableSnapshotView& view,
+    const Vector2D& position, float radius, EntityHandle exclude,
+    const NpcNeedData& need);
+
+/**
+ * @brief True when the snapshot still holds the forage target.
+ */
+[[nodiscard]] bool isTargetAvailable(const HarvestableSnapshotView& view,
+    const Vector2D& targetPos, uint32_t staticIndex, EntityHandle handle);
+
+/**
+ * @brief Coarse forage advance without executeForage or a path request.
+ *
+ * Searching honors searchCooldown then findForageTarget. Moving retargets an
+ * unavailable node, enters Harvesting inside HARVEST_RANGE, otherwise sets
+ * straight-line velocity toward targetPos. Harvesting accumulates harvestTimer
+ * and enqueues harvest at harvestDuration. AwaitingCommit fails the attempt.
+ * Workers only enqueue. Does not integrate position.
+ */
+void advanceCoarseForage(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfig& config,
+    VoidLight::ForageStateData& state);
 
 // ============================================================================
 // EXECUTION FUNCTIONS (one per behavior type)
@@ -553,16 +695,18 @@ EntityHandle getLastAttacker(const BehaviorContext& ctx);
 [[nodiscard]] bool isHostileTowardTarget(const BehaviorContext& ctx, size_t targetIdx,
     EntityHandle target);
 /**
- * @brief Keep a remembered combat target only while it is this entity's last
- *        attacker (retaliation is exempt) or still hostile per isHostileTowardTarget.
+ * @brief Keep a remembered combat target while it is this entity's last attacker
+ *        and still inside RETALIATION_KEEP_SECONDS, or still hostile per
+ *        isHostileTowardTarget.
  */
 [[nodiscard]] bool shouldKeepCombatTarget(const BehaviorContext& ctx, size_t targetIdx,
     EntityHandle target);
 /**
- * @brief Switch to Attack if the live player (when ctx.hostileTowardPlayer) or a
- *        Hostile faction member is within
- *        HOSTILE_ENGAGE_RANGE * ctx.envSnapshot.detectionScale.
- *        Returns false immediately when neither can be hostile.
+ * @brief Switch to Attack if a Hostile faction member is within
+ *        HOSTILE_ENGAGE_RANGE * ctx.envSnapshot.detectionScale, or (for
+ *        non-NPC categories only) the live player when ctx.hostileTowardPlayer.
+ *        Civilian NPCs leave player engage to the selector. Returns false
+ *        immediately when neither path can engage.
  * @return true if a transition was queued
  */
 bool tryEngageHostileInRange(BehaviorContext& ctx);

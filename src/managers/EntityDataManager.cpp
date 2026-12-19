@@ -303,6 +303,29 @@ bool EntityDataManager::init() {
         m_sidecarResetHooks.emplace_back(
             [this]() { m_memoryOverflow = SparseSidecar<MemoryOverflow>{}; });
 
+        m_sidecarGrowHooks.emplace_back(
+            [this](size_t n) { m_actorIdentity.resizeSparse(n); });
+        m_sidecarPerEntityHooks.emplace_back(
+            [this](uint32_t i) {
+                if (m_actorIdentity.has(i)) {
+                    m_actorIdentity.removeAllFor(i);
+                    ++m_actorIdentityEpoch;
+                }
+            });
+        m_sidecarResetHooks.emplace_back(
+            [this]() {
+                m_actorIdentity = SparseSidecar<ActorIdentity>{};
+                m_nextActorId = 1;
+                ++m_actorIdentityEpoch;
+            });
+
+        m_sidecarGrowHooks.emplace_back(
+            [this](size_t n) { m_playerCreatureRelation.resizeSparse(n); });
+        m_sidecarPerEntityHooks.emplace_back(
+            [this](uint32_t i) { m_playerCreatureRelation.removeAllFor(i); });
+        m_sidecarResetHooks.emplace_back(
+            [this]() { m_playerCreatureRelation = SparseSidecar<PlayerCreatureRelation>{}; });
+
         m_initialized.store(true, std::memory_order_release);
         ENTITY_INFO("EntityDataManager initialized successfully");
         return true;
@@ -372,6 +395,7 @@ void EntityDataManager::clearAllEntityStorage() {
 
     // Transient state sidecars — must be reset alongside m_hotData.
     for (const auto& hook : m_sidecarResetHooks) hook();
+    m_nextActorId = 1;
 
     // Type-specific free-lists
     m_freeCharacterSlots.clear();
@@ -382,10 +406,13 @@ void EntityDataManager::clearAllEntityStorage() {
     m_freeAreaEffectSlots.clear();
 
     // Inventory storage
-    m_inventoryData.clear();
-    m_inventoryOverflow.clear();
-    m_freeInventorySlots.clear();
-    m_nextOverflowId = 1;
+    {
+        std::lock_guard<std::mutex> lock(m_inventoryMutex);
+        m_inventoryData.clear();
+        m_inventoryOverflow.clear();
+        m_freeInventorySlots.clear();
+        m_nextOverflowId = 1;
+    }
 
     // Tier and kind indices
     m_activeIndices.clear();
@@ -693,7 +720,8 @@ EntityHandle EntityDataManager::createNPCWithRaceClass(const Vector2D& position,
     const std::string& race,
     const std::string& charClass,
     Sex sex,
-    uint8_t factionOverride) {
+    uint8_t factionOverride,
+    const std::optional<ActorIdentitySpec>& identity) {
     // Look up race and class in registries
     auto raceIt = m_raceRegistry.find(race);
     if (raceIt == m_raceRegistry.end()) {
@@ -826,6 +854,10 @@ EntityHandle EntityDataManager::createNPCWithRaceClass(const Vector2D& position,
     AIManager::Instance().registerEntity(handle,
         classInfo.suggestedBehavior.empty() ? "Wander" : classInfo.suggestedBehavior);
 
+    if (identity.has_value()) {
+        storeActorIdentity(index, *identity);
+    }
+
     return handle;
 }
 
@@ -833,7 +865,8 @@ EntityHandle EntityDataManager::createMonster(const Vector2D& position,
     const std::string& monsterType,
     const std::string& variant,
     Sex sex,
-    uint8_t factionOverride) {
+    uint8_t factionOverride,
+    const std::optional<ActorIdentitySpec>& identity) {
     // Look up type and variant in registries
     auto typeIt = m_monsterTypeRegistry.find(monsterType);
     if (typeIt == m_monsterTypeRegistry.end()) {
@@ -931,6 +964,10 @@ EntityHandle EntityDataManager::createMonster(const Vector2D& position,
     AIManager::Instance().registerEntity(handle,
         variantInfo.suggestedBehavior.empty() ? "Chase" : variantInfo.suggestedBehavior);
 
+    if (identity.has_value()) {
+        storeActorIdentity(index, *identity);
+    }
+
     return handle;
 }
 
@@ -938,7 +975,8 @@ EntityHandle EntityDataManager::createAnimal(const Vector2D& position,
     const std::string& species,
     const std::string& role,
     Sex sex,
-    uint8_t factionOverride) {
+    uint8_t factionOverride,
+    const std::optional<ActorIdentitySpec>& identity) {
     // Look up species and role in registries
     auto speciesIt = m_speciesRegistry.find(species);
     if (speciesIt == m_speciesRegistry.end()) {
@@ -1036,6 +1074,10 @@ EntityHandle EntityDataManager::createAnimal(const Vector2D& position,
     AIManager::Instance().registerEntity(handle,
         roleInfo.suggestedBehavior.empty() ? "Wander" : roleInfo.suggestedBehavior);
 
+    if (identity.has_value()) {
+        storeActorIdentity(index, *identity);
+    }
+
     return handle;
 }
 
@@ -1105,9 +1147,24 @@ std::vector<std::string> EntityDataManager::getClassIds() const {
     return ids;
 }
 
+const std::vector<std::string>& EntityDataManager::getMonsterTypeIds() const {
+    return m_monsterTypeIdToName;
+}
+
+const std::vector<std::string>& EntityDataManager::getSpeciesIds() const {
+    return m_speciesIdToName;
+}
+
 const MonsterTypeInfo* EntityDataManager::getMonsterTypeInfo(const std::string& monsterType) const {
     auto it = m_monsterTypeRegistry.find(monsterType);
     return (it != m_monsterTypeRegistry.end()) ? &it->second : nullptr;
+}
+
+const MonsterTypeInfo* EntityDataManager::getMonsterTypeInfoById(uint32_t id) const {
+    if (id >= m_monsterTypeIdToName.size() || m_monsterTypeIdToName[id].empty()) {
+        return nullptr;
+    }
+    return getMonsterTypeInfo(m_monsterTypeIdToName[id]);
 }
 
 const MonsterVariantInfo* EntityDataManager::getMonsterVariantInfo(const std::string& variant) const {
@@ -1118,6 +1175,13 @@ const MonsterVariantInfo* EntityDataManager::getMonsterVariantInfo(const std::st
 const SpeciesInfo* EntityDataManager::getSpeciesInfo(const std::string& species) const {
     auto it = m_speciesRegistry.find(species);
     return (it != m_speciesRegistry.end()) ? &it->second : nullptr;
+}
+
+const SpeciesInfo* EntityDataManager::getSpeciesInfoById(uint32_t id) const {
+    if (id >= m_speciesIdToName.size() || m_speciesIdToName[id].empty()) {
+        return nullptr;
+    }
+    return getSpeciesInfo(m_speciesIdToName[id]);
 }
 
 const AnimalRoleInfo* EntityDataManager::getAnimalRoleInfo(const std::string& role) const {
@@ -2178,36 +2242,43 @@ uint32_t EntityDataManager::createInventory(uint16_t maxSlots, bool worldTracked
         maxSlots = MAX_REASONABLE_SLOTS;
     }
 
-    // Allocate slot from free-list or grow vector
     uint32_t inventoryIndex;
-    if (!m_freeInventorySlots.empty()) {
-        inventoryIndex = m_freeInventorySlots.back();
-        m_freeInventorySlots.pop_back();
-    } else {
-        inventoryIndex = static_cast<uint32_t>(m_inventoryData.size());
-        m_inventoryData.emplace_back();
-    }
+    uint32_t overflowId = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_inventoryMutex);
 
-    auto& inv = m_inventoryData[inventoryIndex];
-    inv.clear();
-    inv.maxSlots = maxSlots;
-    inv.setValid(true);
-    inv.setWorldTracked(worldTracked);
+        // Allocate slot from free-list or grow vector
+        if (!m_freeInventorySlots.empty()) {
+            inventoryIndex = m_freeInventorySlots.back();
+            m_freeInventorySlots.pop_back();
+        } else {
+            inventoryIndex = static_cast<uint32_t>(m_inventoryData.size());
+            m_inventoryData.emplace_back();
+        }
 
-    // Allocate overflow if needed
-    if (inv.needsOverflow()) {
-        inv.overflowId = m_nextOverflowId++;
-        auto& overflow = m_inventoryOverflow[inv.overflowId];
-        overflow.extraSlots.resize(maxSlots - InventoryData::INLINE_SLOT_COUNT);
+        auto& inv = m_inventoryData[inventoryIndex];
+        inv.clear();
+        inv.maxSlots = maxSlots;
+        inv.setValid(true);
+        inv.setWorldTracked(worldTracked);
+
+        // Allocate overflow if needed
+        if (inv.needsOverflow()) {
+            inv.overflowId = m_nextOverflowId++;
+            auto& overflow = m_inventoryOverflow[inv.overflowId];
+            overflow.extraSlots.resize(maxSlots - InventoryData::INLINE_SLOT_COUNT);
+        }
+        overflowId = inv.overflowId;
     }
 
     ENTITY_DEBUG(std::format("Created inventory {} with {} slots (overflow: {})",
-        inventoryIndex, maxSlots, inv.overflowId > 0));
+        inventoryIndex, maxSlots, overflowId > 0));
     return inventoryIndex;
 }
 
 void EntityDataManager::destroyInventory(uint32_t inventoryIndex) {
-    if (!isValidInventoryIndex(inventoryIndex)) {
+    std::lock_guard<std::mutex> lock(m_inventoryMutex);
+    if (!isValidInventoryIndexLocked(inventoryIndex)) {
         return;
     }
 
@@ -2225,6 +2296,17 @@ void EntityDataManager::destroyInventory(uint32_t inventoryIndex) {
     m_freeInventorySlots.push_back(inventoryIndex);
 
     ENTITY_DEBUG(std::format("Destroyed inventory {}", inventoryIndex));
+}
+
+bool EntityDataManager::isValidInventoryIndex(uint32_t inventoryIndex) const {
+    std::lock_guard<std::mutex> lock(m_inventoryMutex);
+    return isValidInventoryIndexLocked(inventoryIndex);
+}
+
+bool EntityDataManager::isValidInventoryIndexLocked(uint32_t inventoryIndex) const {
+    return inventoryIndex != INVALID_INVENTORY_INDEX &&
+        inventoryIndex < m_inventoryData.size() &&
+        m_inventoryData[inventoryIndex].isValid();
 }
 
 bool EntityDataManager::initNPCAsMerchant(EntityHandle handle, uint16_t maxSlots) {
@@ -2737,23 +2819,20 @@ int EntityDataManager::inventoryAddCapacityLocked(uint32_t inventoryIndex,
 bool EntityDataManager::canAddToInventory(uint32_t inventoryIndex,
     VoidLight::ResourceHandle handle,
     int quantity) const {
-    if (!isValidInventoryIndex(inventoryIndex) || !handle.isValid() || quantity <= 0) {
+    if (!handle.isValid() || quantity <= 0) {
         return false;
     }
     const int maxStack = inventoryMaxStackFor(handle);
     std::lock_guard<std::mutex> lock(m_inventoryMutex);
+    if (!isValidInventoryIndexLocked(inventoryIndex)) {
+        return false;
+    }
     return inventoryAddCapacityLocked(inventoryIndex, handle, maxStack) >= quantity;
 }
 
 bool EntityDataManager::addToInventory(uint32_t inventoryIndex,
     VoidLight::ResourceHandle handle,
     int quantity) {
-    // Validation: valid inventory index (outside lock for quick fail)
-    if (!isValidInventoryIndex(inventoryIndex)) {
-        ENTITY_ERROR(std::format("addToInventory: Invalid inventory index {}", inventoryIndex));
-        return false;
-    }
-
     // Validation: valid resource handle
     if (!handle.isValid()) {
         ENTITY_ERROR("addToInventory: Invalid resource handle");
@@ -2770,6 +2849,11 @@ bool EntityDataManager::addToInventory(uint32_t inventoryIndex,
 
     // Lock for thread-safe inventory modification
     std::lock_guard<std::mutex> lock(m_inventoryMutex);
+
+    if (!isValidInventoryIndexLocked(inventoryIndex)) {
+        ENTITY_ERROR(std::format("addToInventory: Invalid inventory index {}", inventoryIndex));
+        return false;
+    }
 
     auto& inv = m_inventoryData[inventoryIndex];
     std::optional<std::reference_wrapper<InventoryOverflow>> overflow;
@@ -2856,16 +2940,16 @@ bool EntityDataManager::addToInventory(uint32_t inventoryIndex,
 bool EntityDataManager::removeFromInventory(uint32_t inventoryIndex,
     VoidLight::ResourceHandle handle,
     int quantity) {
-    if (!isValidInventoryIndex(inventoryIndex)) {
-        return false;
-    }
-
     if (!handle.isValid() || quantity <= 0) {
         return false;
     }
 
     // Lock for thread-safe inventory modification
     std::lock_guard<std::mutex> lock(m_inventoryMutex);
+
+    if (!isValidInventoryIndexLocked(inventoryIndex)) {
+        return false;
+    }
 
     // Check if we have enough (under lock to avoid TOCTOU race)
     int available = getInventoryQuantityLocked(inventoryIndex, handle);
@@ -3103,23 +3187,22 @@ std::optional<InventoryTransferResult> EntityDataManager::transferInventoryItem(
 
 int EntityDataManager::getInventoryQuantity(uint32_t inventoryIndex,
     VoidLight::ResourceHandle handle) const {
-    if (!isValidInventoryIndex(inventoryIndex)) {
-        return 0;
-    }
-
     if (!handle.isValid()) {
         return 0;
     }
 
     // Lock for thread-safe read
     std::lock_guard<std::mutex> lock(m_inventoryMutex);
+    if (!isValidInventoryIndexLocked(inventoryIndex)) {
+        return 0;
+    }
     return getInventoryQuantityLocked(inventoryIndex, handle);
 }
 
 int EntityDataManager::getInventoryQuantityLocked(uint32_t inventoryIndex,
     VoidLight::ResourceHandle handle) const {
     // Note: Caller MUST hold m_inventoryMutex
-    // No validation here - caller already validated before acquiring lock
+    // Caller already validated the index under that lock
 
     const auto& inv = m_inventoryData[inventoryIndex];
     int total = 0;
@@ -3162,12 +3245,11 @@ std::unordered_map<VoidLight::ResourceHandle, int>
 EntityDataManager::getInventoryResources(uint32_t inventoryIndex) const {
     std::unordered_map<VoidLight::ResourceHandle, int> result;
 
-    if (!isValidInventoryIndex(inventoryIndex)) {
-        return result;
-    }
-
     // Lock for thread-safe read
     std::lock_guard<std::mutex> lock(m_inventoryMutex);
+    if (!isValidInventoryIndexLocked(inventoryIndex)) {
+        return result;
+    }
 
     const auto& inv = m_inventoryData[inventoryIndex];
 
@@ -3544,6 +3626,17 @@ void EntityDataManager::addPlayerFactionStanding(size_t edmIndex, uint8_t factio
     standing.scores[faction] = static_cast<int8_t>(next);
 }
 
+void EntityDataManager::replacePlayerFactionStanding(size_t edmIndex,
+    const std::array<int8_t, PlayerFactionStanding::FACTION_COUNT>& scores) {
+    if (edmIndex >= m_hotData.size()) {
+        return;
+    }
+
+    PlayerFactionStanding& standing =
+        m_playerFactionStanding.apply(static_cast<uint32_t>(edmIndex));
+    standing.scores = scores;
+}
+
 // ============================================================================
 // NPC NEED SIDECAR ACCESS
 // ============================================================================
@@ -3577,10 +3670,116 @@ const SparseSidecar<NpcNeedData>& EntityDataManager::npcNeedSidecar() const noex
     return m_npcNeed;
 }
 
+// ============================================================================
+// ACTOR IDENTITY SIDECAR ACCESS
+// ============================================================================
+
+void EntityDataManager::storeActorIdentity(size_t edmIndex, const ActorIdentitySpec& spec) {
+    if (edmIndex >= m_hotData.size()) {
+        return;
+    }
+    if (spec.significance != ActorIdentity::SIGNIFICANCE_TRACKED) {
+        ENTITY_WARN(std::format(
+            "storeActorIdentity: rejected significance {} for edm {}",
+            spec.significance, edmIndex));
+        return;
+    }
+
+    uint32_t assignedId = spec.id;
+    if (assignedId == 0) {
+        assignedId = m_nextActorId++;
+    } else {
+        const auto identities = m_actorIdentity.dense();
+        const auto owners = m_actorIdentity.owners();
+        for (size_t i = 0; i < identities.size(); ++i) {
+            if (identities[i].id == assignedId &&
+                owners[i] != static_cast<uint32_t>(edmIndex)) {
+                ENTITY_WARN(std::format(
+                    "storeActorIdentity: rejected live duplicate id {} for edm {}",
+                    assignedId, edmIndex));
+                return;
+            }
+        }
+        m_nextActorId = std::max(m_nextActorId, assignedId + 1);
+    }
+
+    ActorIdentity& record = m_actorIdentity.apply(static_cast<uint32_t>(edmIndex));
+    record.id = assignedId;
+    record.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+    const uint8_t usedLength = std::min(spec.nameLength, static_cast<uint8_t>(ActorIdentity::NAME_CAPACITY));
+    record.nameLength = usedLength;
+    record._pad[0] = 0;
+    record._pad[1] = 0;
+    record.name = {};
+    for (uint8_t i = 0; i < usedLength; ++i) {
+        record.name[i] = spec.name[i];
+    }
+    ++m_actorIdentityEpoch;
+}
+
+void EntityDataManager::removeActorIdentity(size_t edmIndex) {
+    if (!m_actorIdentity.has(static_cast<uint32_t>(edmIndex))) {
+        return;
+    }
+    m_actorIdentity.remove(static_cast<uint32_t>(edmIndex));
+    ++m_actorIdentityEpoch;
+}
+
+bool EntityDataManager::hasActorIdentity(size_t edmIndex) const noexcept {
+    return m_actorIdentity.has(static_cast<uint32_t>(edmIndex));
+}
+
+const ActorIdentity* EntityDataManager::getActorIdentity(size_t edmIndex) const noexcept {
+    return m_actorIdentity.get(static_cast<uint32_t>(edmIndex));
+}
+
+SparseSidecar<ActorIdentity>& EntityDataManager::actorIdentitySidecar() noexcept {
+    return m_actorIdentity;
+}
+
+const SparseSidecar<ActorIdentity>& EntityDataManager::actorIdentitySidecar() const noexcept {
+    return m_actorIdentity;
+}
+
+bool EntityDataManager::isTrackedActor(size_t edmIndex) const noexcept {
+    const ActorIdentity* identity = m_actorIdentity.get(static_cast<uint32_t>(edmIndex));
+    return identity != nullptr && identity->significance == ActorIdentity::SIGNIFICANCE_TRACKED;
+}
+
+// ============================================================================
+// PLAYER CREATURE RELATION SIDECAR ACCESS
+// ============================================================================
+
+bool EntityDataManager::hasPlayerCreatureRelation(size_t edmIndex) const noexcept {
+    return m_playerCreatureRelation.has(static_cast<uint32_t>(edmIndex));
+}
+
+const PlayerCreatureRelation* EntityDataManager::getPlayerCreatureRelation(size_t edmIndex) const noexcept {
+    return m_playerCreatureRelation.get(static_cast<uint32_t>(edmIndex));
+}
+
+PlayerCreatureRelation& EntityDataManager::applyPlayerCreatureRelation(size_t edmIndex) {
+    return m_playerCreatureRelation.apply(static_cast<uint32_t>(edmIndex));
+}
+
+SparseSidecar<PlayerCreatureRelation>& EntityDataManager::playerCreatureRelationSidecar() noexcept {
+    return m_playerCreatureRelation;
+}
+
+const SparseSidecar<PlayerCreatureRelation>& EntityDataManager::playerCreatureRelationSidecar() const noexcept {
+    return m_playerCreatureRelation;
+}
+
 void EntityDataManager::markHarvestableDepleted(uint32_t typeLocalIndex) {
     HarvestableData& harvestable = getHarvestableData(typeLocalIndex);
     harvestable.isDepleted = true;
     harvestable.currentRespawn = harvestable.respawnTime;
+}
+
+void EntityDataManager::markHarvestableRestored(uint32_t typeLocalIndex) {
+    HarvestableData& harvestable = getHarvestableData(typeLocalIndex);
+    harvestable.isDepleted = false;
+    harvestable.currentRespawn = 0.0f;
 }
 
 size_t EntityDataManager::getStaticIndex(EntityHandle handle) const {
@@ -4448,6 +4647,14 @@ std::span<const size_t> EntityDataManager::getBackgroundIndices() const {
     return std::span<const size_t>(m_backgroundIndices);
 }
 
+std::span<const size_t> EntityDataManager::getHibernatedIndices() const {
+    if (m_tierIndicesDirty) {
+        auto& self = const_cast<EntityDataManager&>(*this);
+        self.rebuildTierIndicesFromHotData();
+    }
+    return std::span<const size_t>(m_hibernatedIndices);
+}
+
 std::span<const size_t> EntityDataManager::getIndicesByKind(EntityKind kind) const {
     const size_t kindIdx = static_cast<size_t>(kind);
 
@@ -4819,7 +5026,8 @@ void EntityDataManager::initializeMonsterTypeRegistry() {
                 info.idleAnim = {0, 1, 150};
                 info.moveAnim = {0, 2, 100};
                 info.sizeMultiplier = t.hasKey("sizeMultiplier") ? static_cast<float>(t["sizeMultiplier"].asNumber()) : 1.0f;
-                info.defaultFaction = t.hasKey("defaultFaction") ? static_cast<uint8_t>(t["defaultFaction"].asInt()) : 1;
+                info.defaultFaction = t.hasKey("defaultFaction") ? static_cast<uint8_t>(t["defaultFaction"].asInt()) : kMonsterFactionId;
+                info.hostileToPlayer = t.hasKey("hostileToPlayer") ? t["hostileToPlayer"].asBool() : true;
 
                 uint8_t typeId = static_cast<uint8_t>(m_monsterTypeIdToName.size());
                 m_monsterTypeRegistry[id] = info;
@@ -4837,19 +5045,19 @@ void EntityDataManager::initializeMonsterTypeRegistry() {
     AnimationConfig idle{0, 1, 150};
     AnimationConfig move{0, 2, 100};
 
-    m_monsterTypeRegistry["Goblin"] = {"Goblin", 40, 80, 90, 8, 40, 0, 0, 64, 32, idle, move, 0.8f, 1};
+    m_monsterTypeRegistry["Goblin"] = {"Goblin", 40, 80, 80, 8, 40, 0, 0, 64, 32, idle, move, 0.8f, kMonsterFactionId, true};
     m_monsterTypeNameToId["Goblin"] = 0;
     m_monsterTypeIdToName.push_back("Goblin");
 
-    m_monsterTypeRegistry["Skeleton"] = {"Skeleton", 60, 60, 70, 12, 50, 0, 32, 64, 32, idle, move, 1.0f, 1};
+    m_monsterTypeRegistry["Skeleton"] = {"Skeleton", 60, 60, 65, 12, 50, 0, 32, 64, 32, idle, move, 1.0f, kMonsterFactionId, true};
     m_monsterTypeNameToId["Skeleton"] = 1;
     m_monsterTypeIdToName.push_back("Skeleton");
 
-    m_monsterTypeRegistry["Slime"] = {"Slime", 30, 100, 50, 5, 30, 0, 64, 64, 32, idle, move, 0.6f, 1};
+    m_monsterTypeRegistry["Slime"] = {"Slime", 30, 100, 45, 5, 30, 0, 64, 64, 32, idle, move, 0.6f, kMonsterFactionId, true};
     m_monsterTypeNameToId["Slime"] = 2;
     m_monsterTypeIdToName.push_back("Slime");
 
-    m_monsterTypeRegistry["Dragon"] = {"Dragon", 500, 200, 60, 50, 100, 0, 96, 128, 64, idle, move, 2.0f, 1};
+    m_monsterTypeRegistry["Dragon"] = {"Dragon", 500, 200, 100, 50, 100, 0, 96, 128, 64, idle, move, 2.0f, kMonsterFactionId, true};
     m_monsterTypeNameToId["Dragon"] = 3;
     m_monsterTypeIdToName.push_back("Dragon");
 
@@ -4989,19 +5197,19 @@ void EntityDataManager::initializeSpeciesRegistry() {
     AnimationConfig idle{0, 1, 150};
     AnimationConfig move{0, 2, 100};
 
-    m_speciesRegistry["Wolf"] = {"Wolf", 60, 100, 120, 10, 40, 0, 128, 64, 32, idle, move, 1.0f, true};
+    m_speciesRegistry["Wolf"] = {"Wolf", 60, 100, 105, 10, 40, 0, 128, 64, 32, idle, move, 1.0f, true};
     m_speciesNameToId["Wolf"] = 0;
     m_speciesIdToName.push_back("Wolf");
 
-    m_speciesRegistry["Bear"] = {"Bear", 150, 80, 70, 25, 50, 0, 160, 96, 48, idle, move, 1.5f, true};
+    m_speciesRegistry["Bear"] = {"Bear", 150, 80, 75, 25, 50, 0, 160, 96, 48, idle, move, 1.5f, true};
     m_speciesNameToId["Bear"] = 1;
     m_speciesIdToName.push_back("Bear");
 
-    m_speciesRegistry["Deer"] = {"Deer", 40, 120, 130, 5, 30, 0, 208, 64, 32, idle, move, 1.1f, false};
+    m_speciesRegistry["Deer"] = {"Deer", 40, 120, 115, 5, 30, 0, 208, 64, 32, idle, move, 1.1f, false};
     m_speciesNameToId["Deer"] = 2;
     m_speciesIdToName.push_back("Deer");
 
-    m_speciesRegistry["Rabbit"] = {"Rabbit", 15, 150, 150, 2, 20, 0, 240, 32, 16, idle, move, 0.4f, false};
+    m_speciesRegistry["Rabbit"] = {"Rabbit", 15, 150, 125, 2, 20, 0, 240, 32, 16, idle, move, 0.4f, false};
     m_speciesNameToId["Rabbit"] = 3;
     m_speciesIdToName.push_back("Rabbit");
 
@@ -5032,7 +5240,7 @@ void EntityDataManager::initializeAnimalRoleRegistry() {
                 info.attackDamageMult = r.hasKey("attackDamageMult") ? static_cast<float>(r["attackDamageMult"].asNumber()) : 1.0f;
                 info.suggestedBehavior = r.hasKey("suggestedBehavior") ? r["suggestedBehavior"].asString() : "Wander";
                 info.basePriority = r.hasKey("basePriority") ? static_cast<uint8_t>(r["basePriority"].asInt()) : 5;
-                info.defaultFaction = r.hasKey("defaultFaction") ? static_cast<uint8_t>(r["defaultFaction"].asInt()) : 2;
+                info.defaultFaction = r.hasKey("defaultFaction") ? static_cast<uint8_t>(r["defaultFaction"].asInt()) : kAnimalFactionId;
 
                 uint8_t roleId = static_cast<uint8_t>(m_animalRoleIdToName.size());
                 m_animalRoleRegistry[id] = info;
@@ -5048,15 +5256,15 @@ void EntityDataManager::initializeAnimalRoleRegistry() {
     // Fallback defaults
     ENTITY_WARN(std::format("Failed to load animal roles from {}, using defaults", jsonPath));
 
-    m_animalRoleRegistry["Pup"] = {"Pup", 0.5f, 0.8f, 1.1f, 0.4f, "Wander", 3, 2};
+    m_animalRoleRegistry["Pup"] = {"Pup", 0.5f, 0.8f, 1.1f, 0.4f, "Wander", 3, kAnimalFactionId};
     m_animalRoleNameToId["Pup"] = 0;
     m_animalRoleIdToName.push_back("Pup");
 
-    m_animalRoleRegistry["Adult"] = {"Adult", 1.0f, 1.0f, 1.0f, 1.0f, "Wander", 5, 2};
+    m_animalRoleRegistry["Adult"] = {"Adult", 1.0f, 1.0f, 1.0f, 1.0f, "Wander", 5, kAnimalFactionId};
     m_animalRoleNameToId["Adult"] = 1;
     m_animalRoleIdToName.push_back("Adult");
 
-    m_animalRoleRegistry["Alpha"] = {"Alpha", 1.5f, 1.2f, 1.1f, 1.5f, "Guard", 7, 2};
+    m_animalRoleRegistry["Alpha"] = {"Alpha", 1.5f, 1.2f, 1.1f, 1.5f, "Guard", 7, kAnimalFactionId};
     m_animalRoleNameToId["Alpha"] = 2;
     m_animalRoleIdToName.push_back("Alpha");
 

@@ -129,6 +129,51 @@ struct NpcNeedData {
 static_assert(sizeof(NpcNeedData) == 24);
 
 /**
+ * @brief Caller-supplied identity for a factory or spawn write.
+ *
+ * id 0 asks EDM to assign. significance other than 1 is rejected.
+ * nameLength is clamped to 32; the name is not required to be NUL-terminated.
+ */
+struct ActorIdentitySpec {
+    uint32_t id{0};
+    uint8_t significance{1};
+    uint8_t nameLength{0};
+    std::array<char, 32> name{};
+};
+
+/**
+ * @brief Individual identity. Stored in SparseSidecar<ActorIdentity>.
+ *
+ * Present sidecar entry = individual. Absent = anonymous. Absent has no
+ * default record and no significance. The record stays off EntityHotData and
+ * CharacterData. Name is never read on the coarse inner loop.
+ */
+struct ActorIdentity {
+    static constexpr size_t NAME_CAPACITY = 32;
+    static constexpr uint8_t SIGNIFICANCE_TRACKED = 1;
+    uint32_t id{0};
+    uint8_t significance{0};
+    uint8_t nameLength{0};
+    uint8_t _pad[2]{};
+    std::array<char, NAME_CAPACITY> name{};
+};
+static_assert(sizeof(ActorIdentity) == 40, "ActorIdentity should be 40 bytes");
+
+/**
+ * @brief Per-creature player score. Stored in SparseSidecar<PlayerCreatureRelation>
+ *        keyed by the creature EDM index.
+ *
+ * Present means this Monster or Animal has a live player score. Humanoids have
+ * no entry. Named and anonymous wildlife use the same sidecar. Seed, clamp,
+ * thresholds, and incident deltas are AIManager policy. ActorIdentity does not
+ * grow a relation field.
+ */
+struct PlayerCreatureRelation {
+    int8_t score{0};
+};
+static_assert(sizeof(PlayerCreatureRelation) == 1);
+
+/**
  * @brief Hot data accessed every frame (64 bytes, one cache line)
  *
  * Packed for sequential access during batch processing.
@@ -238,6 +283,11 @@ enum class CreatureCategory : uint8_t {
     Monster = 1, // Hostile creatures (type + variant)
     Animal = 2 // Wildlife (species + role)
 };
+
+// Reserved stance-table ids. Humanoid classes stay on classes.json.
+// AIManager::resetFactionStances owns the rows; factories do not force these.
+static constexpr uint8_t kMonsterFactionId = 14;
+static constexpr uint8_t kAnimalFactionId = 15;
 
 /**
  * @brief Character data for Player, NPC, Monster, and Animal entities
@@ -688,8 +738,14 @@ struct MonsterTypeInfo {
     // Size
     float sizeMultiplier{1.0f};
 
-    // Default faction id. Collision grouping is stance-vs-player, not this id.
-    uint8_t defaultFaction{1};
+    // Default faction id (kMonsterFactionId). Monster Layer_Enemy follows
+    // that creature's PlayerCreatureRelation score, not faction standing
+    // or stance-vs-player.
+    uint8_t defaultFaction{kMonsterFactionId};
+
+    // Kind-data seed for the per-creature player score. Missing JSON key
+    // defaults Hostile. AIManager seeds -50 when true, else 0.
+    bool hostileToPlayer{true};
 };
 
 /**
@@ -765,8 +821,8 @@ struct AnimalRoleInfo {
     std::string suggestedBehavior;
     uint8_t basePriority{5};
 
-    // Animals are neutral by default
-    uint8_t defaultFaction{2};
+    // Default faction id (kAnimalFactionId).
+    uint8_t defaultFaction{kAnimalFactionId};
 };
 
 // ============================================================================
@@ -1093,7 +1149,8 @@ struct alignas(64) NPCMemoryData {
     float lastCombatTime{NO_COMBAT_HISTORY}; // 4 B   (updated per frame in decay)
     float lastDecayTime{0.0f}; // 4 B   (updated per frame)
     uint8_t flags{0}; // 1 B   (FLAG_VALID, FLAG_HAS_OVERFLOW)
-    uint8_t _pad1[7]{}; // 7 B   → first 64 B exact
+    uint8_t _pad1[3]{}; // 3 B   → align selectorCooldown to 60
+    float selectorCooldown{0.0f}; // 4 B   → first 64 B exact (Slice 7 selector)
 
     // Next 64 B — read every frame by combat-tracking behaviors (Chase/Attack/Follow/Guard).
     // Kept adjacent so combat behaviors fault one extra cache line, not multiple.
@@ -1126,6 +1183,7 @@ struct alignas(64) NPCMemoryData {
         lastCombatTime = NO_COMBAT_HISTORY;
         lastDecayTime = 0.0f;
         flags = 0;
+        selectorCooldown = 0.0f;
         for (auto& m : memories) m.clear();
         std::fill(std::begin(locationHistory), std::end(locationHistory), Vector2D{});
         lastTarget = EntityHandle{};

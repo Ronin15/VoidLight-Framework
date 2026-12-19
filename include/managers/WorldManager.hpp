@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <string>
 #include <atomic>
@@ -257,6 +258,13 @@ public:
         float viewWidth, float viewHeight, float zoom);
 
     bool handleHarvestResource(int entityId, int targetX, int targetY);
+
+    /**
+     * @brief Write a snapshotted harvest obstacle back onto a tile.
+     * @return false when uninitialized, the position is invalid, or obstacle is NONE
+     */
+    bool restoreHarvestObstacle(int x, int y, VoidLight::ObstacleType obstacle,
+        VoidLight::ResourceHandle resource);
     bool modifyTile(int x, int y, const std::function<void(VoidLight::Tile&)>& mutator);
     bool updateTile(int x, int y, const VoidLight::Tile& newTile);
 
@@ -328,6 +336,12 @@ public:
     [[nodiscard]] bool isWorldPopulated(const std::string& worldId) const;
     [[nodiscard]] size_t getPopulatedNpcCount(const std::string& worldId) const;
     [[nodiscard]] std::vector<VoidLight::SettlementRecord> getSettlements() const;
+    // Discovery lives on WorldData. These lock and forward; the 3×3 mark does not.
+    [[nodiscard]] bool markPlayerDiscovery(int tileX, int tileY);
+    [[nodiscard]] bool copyDiscovery(std::string& worldId, int& chunksX, int& chunksY,
+        std::vector<uint8_t>& bytes) const;
+    [[nodiscard]] bool restoreDiscovery(const std::string& worldId, int chunksX, int chunksY,
+        std::span<const uint8_t> bytes);
     [[nodiscard]] std::optional<VoidLight::SettlementRecord> findSettlementAtTile(
         int tileX, int tileY) const;
     [[nodiscard]] std::optional<VoidLight::SettlementRecord> findSettlementAtPixel(

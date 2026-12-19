@@ -10,36 +10,24 @@ BLUE='\033[0;34m'
 PURPLE='\033[0;35m'
 NC='\033[0m' # No Color
 
-# Set default build type
-BUILD_TYPE="Debug"
 VERBOSE=false
 
 # Process command-line options
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --debug)
-      BUILD_TYPE="Debug"
-      shift
-      ;;
     --verbose)
       VERBOSE=true
       shift
       ;;
-    --release)
-      BUILD_TYPE="Release"
-      shift
-      ;;
     --help)
-      echo "Usage: $0 [--debug] [--release] [--verbose] [--help]"
-      echo "  --debug       Run debug build (default)"
-      echo "  --release     Run release build"
+      echo "Usage: $0 [--verbose] [--help]"
       echo "  --verbose     Show detailed output"
       echo "  --help        Show this help message"
       exit 0
       ;;
     *)
       echo "Unknown option: $1"
-      echo "Usage: $0 [--debug] [--release] [--verbose] [--help]"
+      echo "Usage: $0 [--verbose] [--help]"
       exit 1
       ;;
   esac
@@ -53,26 +41,9 @@ echo -e "${YELLOW}Testing projectile entity throughput and SIMD 4-wide batching$
 # Get the directory where this script is located and find project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
-# Determine the correct path to the benchmark executable
-if [ "$BUILD_TYPE" = "Debug" ]; then
-  BENCHMARK_EXECUTABLE="$PROJECT_ROOT/bin/debug/projectile_scaling_benchmark"
-else
-  BENCHMARK_EXECUTABLE="$PROJECT_ROOT/bin/release/projectile_scaling_benchmark"
-fi
-
-# Verify executable exists
-if [ ! -f "$BENCHMARK_EXECUTABLE" ]; then
-  echo -e "${RED}Error: Benchmark executable not found at '$BENCHMARK_EXECUTABLE'${NC}"
-  FOUND_EXECUTABLE=$(find "$PROJECT_ROOT/bin" -name "projectile_scaling_benchmark*" -type f -executable | head -n 1)
-  if [ -n "$FOUND_EXECUTABLE" ]; then
-    echo -e "${GREEN}Found executable at: $FOUND_EXECUTABLE${NC}"
-    BENCHMARK_EXECUTABLE="$FOUND_EXECUTABLE"
-  else
-    echo -e "${RED}Could not find the benchmark executable. Build may have failed.${NC}"
-    exit 1
-  fi
-fi
+  BENCHMARK_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "projectile_scaling_benchmark")" || exit 1
 
 # Create output directory and file
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
@@ -98,12 +69,10 @@ else
 fi
 
 echo -e "${BLUE}Starting benchmark run at $(date)${NC}"
-echo -e "${YELLOW}Build type: $BUILD_TYPE${NC}"
 
 # Write header to results file
 {
   echo "Projectile Scaling Benchmark - $(date)"
-  echo "Build: $BUILD_TYPE"
   echo ""
 } > "$RESULTS_FILE"
 

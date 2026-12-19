@@ -13,42 +13,19 @@ CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 # Process command line arguments
-CLEAN=false
-CLEAN_ALL=false
 VERBOSE=false
-BUILD_TYPE="Debug"
 
 for arg in "$@"; do
   case $arg in
-    --clean)
-      CLEAN=true
-      shift
-      ;;
-    --clean-all)
-      CLEAN_ALL=true
-      shift
-      ;;
     --verbose)
       VERBOSE=true
-      shift
-      ;;
-    --debug)
-      BUILD_TYPE="Debug"
-      shift
-      ;;
-    --release)
-      BUILD_TYPE="Release"
       shift
       ;;
     --help)
       echo -e "${BLUE}Particle Manager Performance Benchmark${NC}"
       echo -e "Usage: ./run_particle_manager_benchmark.sh [options]"
       echo -e "\nOptions:"
-      echo -e "  --clean        Clean test artifacts before building"
-      echo -e "  --clean-all    Remove entire build directory and rebuild"
       echo -e "  --verbose      Run tests with verbose output"
-      echo -e "  --debug        Use debug build (default)"
-      echo -e "  --release      Use release build"
       echo -e "  --help         Show this help message"
       echo -e "\nBenchmark Tests:"
       echo -e "  Performance Tests: Performance benchmarks and scaling (8 tests)"
@@ -72,10 +49,10 @@ TEST_EXECUTABLE="particle_manager_performance_tests"
 # Get the directory where this script is located and find project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
 echo -e "${YELLOW}Execution Plan: Particle Manager performance benchmarks${NC}"
 echo -e "${YELLOW}Note: This will take 2-3 minutes to complete${NC}"
-echo -e "${CYAN}Build type: ${BUILD_TYPE}${NC}"
 
 # Track success
 OVERALL_SUCCESS=true
@@ -85,31 +62,17 @@ mkdir -p "$PROJECT_ROOT/test_results/particle_manager"
 RESULTS_FILE="$PROJECT_ROOT/test_results/particle_manager/performance_benchmark_results.txt"
 echo "Particle Manager Performance Benchmark $(date)" > "$RESULTS_FILE"
 
-# Determine the correct path to the test executable
-if [ "$BUILD_TYPE" = "Debug" ]; then
-  TEST_PATH="$PROJECT_ROOT/bin/debug/$TEST_EXECUTABLE"
-else
-  TEST_PATH="$PROJECT_ROOT/bin/release/$TEST_EXECUTABLE"
-fi
+  TEST_PATH="$(find_built_binary "$PROJECT_ROOT" "$TEST_EXECUTABLE")" || exit 1
 
 echo -e "\n${MAGENTA}=====================================================${NC}"
 echo -e "${CYAN}Running Particle Manager Performance Benchmarks${NC}"
 echo -e "${YELLOW}Test Suite: ${TEST_EXECUTABLE}${NC}"
 echo -e "${MAGENTA}=====================================================${NC}"
 
-# Check if test executable exists
 if [ ! -f "$TEST_PATH" ]; then
   echo -e "${RED}Test executable not found at $TEST_PATH${NC}"
-  echo -e "${YELLOW}Searching for test executable...${NC}"
-  FOUND_EXECUTABLE=$(find "$PROJECT_ROOT" -name "$TEST_EXECUTABLE" -type f -executable | head -n 1)
-  if [ -n "$FOUND_EXECUTABLE" ]; then
-    TEST_PATH="$FOUND_EXECUTABLE"
-    echo -e "${GREEN}Found test executable at $TEST_PATH${NC}"
-  else
-    echo -e "${RED}Could not find test executable!${NC}"
-    echo "FAILED: $TEST_EXECUTABLE - executable not found" >> "$RESULTS_FILE"
-    exit 1
-  fi
+  echo "FAILED: $TEST_EXECUTABLE - executable not found" >> "$RESULTS_FILE"
+  exit 1
 fi
 
 # Set test command options
@@ -142,7 +105,6 @@ timeout_duration="300s"  # 5 minutes for performance tests
 # Run the tests with timeout protection
 echo "============ PARTICLE MANAGER BENCHMARK START ============" > "$OUTPUT_FILE"
 echo "Date: $(date)" >> "$OUTPUT_FILE"
-echo "Build type: $BUILD_TYPE" >> "$OUTPUT_FILE"
 echo "Command: $TEST_PATH $TEST_OPTS" >> "$OUTPUT_FILE"
 echo "==========================================================" >> "$OUTPUT_FILE"
 echo >> "$OUTPUT_FILE"
@@ -192,7 +154,6 @@ fi
 echo -e "${YELLOW}Extracting performance metrics...${NC}"
 echo "============ PARTICLE MANAGER PERFORMANCE METRICS ============" > "$METRICS_FILE"
 echo "Date: $(date)" >> "$METRICS_FILE"
-echo "Build type: $BUILD_TYPE" >> "$METRICS_FILE"
 echo "==============================================================" >> "$METRICS_FILE"
 echo >> "$METRICS_FILE"
 
@@ -256,7 +217,6 @@ fi
 # Create summary file
 echo "============ PARTICLE MANAGER BENCHMARK SUMMARY ============" > "$SUMMARY_FILE"
 echo "Date: $(date)" >> "$SUMMARY_FILE"
-echo "Build type: $BUILD_TYPE" >> "$SUMMARY_FILE"
 echo "Exit code: $test_result" >> "$SUMMARY_FILE"
 echo "============================================================" >> "$SUMMARY_FILE"
 echo >> "$SUMMARY_FILE"

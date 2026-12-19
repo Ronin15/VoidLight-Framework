@@ -203,6 +203,7 @@ bool GamePlayState::enter() {
         auto& hudCtrl = *m_controllers.get<HudController>();
         hudCtrl.initializeActionHUD();
         hudCtrl.initializeHotbarUI();
+        hudCtrl.initializeMinimap();
 
         // Subscribe all controllers at once
         m_controllers.subscribeAll();

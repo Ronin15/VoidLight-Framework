@@ -20,7 +20,9 @@
  * Payload: area center (the depleted node's position), area radius, the
  * number of live non-depleted harvestables of any kind still in the area,
  * the depleted node's resource, and the harvester (player or NPC).
- * Emitted once per qualifying depletion; not pooled.
+ * Emitted once per 512 px cell while that cell stays scarce; not pooled.
+ * HarvestRespawn drops the cell after a respawn when the available count
+ * is at least 2.
  */
 class ScarcityEvent : public Event {
 public:

@@ -26,7 +26,7 @@ The template ships with the systems a game needs already working together (GPU r
 
 - **Living World Simulation**
 
-    Procedurally generated worlds populated with settlements and NPCs. Factions keep relationships with each other and with the player, NPCs pursue their own needs, and AI responds to the time of day and the weather.
+    Procedurally generated worlds populated with settlements, wilderness Warriors, and capped wildlife. Factions keep relationships with each other and with the player, wildlife keep a per-creature player score, NPCs pursue their own needs, and AI responds to the time of day and the weather.
 
 - **Event & State Management**
 
@@ -160,7 +160,7 @@ export TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan_suppressions.txt"
 
 ## Testing & Static Analysis
 
-- Run all tests: `./tests/test_scripts/run_all_tests.sh`
+- Run all tests: `ctest --test-dir build --output-on-failure -LE benchmark`
 - See [tests/TESTING.md](tests/TESTING.md) for comprehensive test documentation and options
 - Static analysis:
   - `cppcheck`: `./tests/test_scripts/run_cppcheck_focused.sh`
@@ -178,8 +178,8 @@ export TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan_suppressions.txt"
 - **Runtime diagnostics with Profile build** (Valgrind-compatible optimized):
   ```bash
   cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Profile && ninja -C build
-  ./tests/valgrind/runtime_cache_analysis.sh --profile 300   # MPKI analysis
-  ./tests/valgrind/runtime_memory_analysis.sh --profile 300  # Memory analysis
+  ./tests/valgrind/runtime_cache_analysis.sh 300   # MPKI analysis
+  ./tests/valgrind/runtime_memory_analysis.sh 300  # Memory analysis
   ```
 - ASAN/TSAN remain the primary fast memory and race gates; Valgrind is for targeted deeper diagnostics
 - See [tests/valgrind/README.md](tests/valgrind/README.md) for target policy and usage
@@ -235,7 +235,7 @@ For the full workflow, command reference, file locations, and seasonal texture g
 - **Utilities:** [FrameProfiler](docs/utils/FrameProfiler.md), [Camera](docs/utils/Camera.md), [JsonReader](docs/utils/JsonReader.md), [JSON Resource Loading](docs/utils/JSON_Resource_Loading_Guide.md), [MenuNavigation](docs/utils/MenuNavigation.md), [Serialization](docs/utils/SERIALIZATION.md), [ResourceHandle System](docs/utils/ResourceHandle_System.md)
 - **Architecture:** [Interpolation System](docs/architecture/InterpolationSystem.md)
 - **Performance:** [Power Efficiency](docs/performance/PowerEfficiency.md), [EntityDataManager Power Analysis](docs/performance_reports/power_profile_edm_comparison_2026-01-29.md)
-- **Development:** Repo-wide agent guidance lives in [CLAUDE.md](CLAUDE.md).
+- **Development:** Repo-wide agent guidance lives in [AGENTS.md](AGENTS.md). Subsystem rules are in `.cursor/rules/`.
 - **Engine Issues:** [SDL3 macOS Cleanup Issue](docs/issues/SDL3_MACOS_CLEANUP_ISSUE.md)
 
 For the full, up-to-date documentation map, see [docs/README.md](docs/README.md).
@@ -272,11 +272,17 @@ Contributions welcome!
 ---
 
 ## Art
-All art follows the original artists' licensing terms. See their pages below for details.
-- World Tiles/Assets : [Pipoya](https://pipoya.itch.io/pipoya-rpg-tileset-32x32)
-- Slimes [patvanmackelberg](https://opengameart.org/users/patvanmackelberg)
-- Player Abigail [adythewolf](https://opengameart.org/users/adythewolf)
-- World/Various Ore deposits/ore/bars/gems [Senmou](https://opengameart.org/users/senmou)
+Bundled art stays under each artist's original license. Credit and source pages:
+
+- FREE RPG Tileset 32x32 by [Pipoya](https://pipoya.itch.io/pipoya-rpg-tileset-32x32). Commercial and personal use, editing allowed. Redistribution or resale of the tileset assets is not permitted.
+- [Slime - 2 Frame Animation 32x32](https://opengameart.org/content/slime-2-frame-animation-32x32) by patvanmackelberg, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- [Abigail Platformer Character incomplete](https://opengameart.org/content/abigail-platformer-character-incomplete) by adythewolf, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- [Various stones and ore/gem veins 16x16](https://opengameart.org/content/various-stones-and-oregem-veins-16x16) by Senmou, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- [Animated Wild Animals](https://opengameart.org/content/animated-wild-animals) by ScratchIO, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- Goblin Monster by Imogia, remixed after MoikMellah's Goblin Corps Platformer Set. [Goblin monster](https://opengameart.org/content/goblin-monster), [Goblin Corps](https://opengameart.org/content/goblin-corps-mv-platformer-set), [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- [pixel art skeleton](https://opengameart.org/content/pixel-art-skeleton) by tbbk, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- [2D Slime Animated](https://opengameart.org/content/2d-slime-animated) by SpinachChicken, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- [Pixel Dragon](https://opengameart.org/content/pixel-dragon) by AnvilHouse, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
 
 ## License
 

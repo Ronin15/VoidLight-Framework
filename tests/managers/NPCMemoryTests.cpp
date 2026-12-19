@@ -703,6 +703,9 @@ BOOST_AUTO_TEST_CASE(TestResilienceDoesNotAffectRecordedCombatTotals) {
     EntityHandle attacker{999, EntityKind::NPC, 1};
     float damage = 50.0f;
 
+    const EmotionalState guardEmotionsBefore = edm->getMemoryData(guardIdx).emotions;
+    const EmotionalState merchantEmotionsBefore = edm->getMemoryData(merchantIdx).emotions;
+
     edm->recordCombatEvent(guardIdx, attacker, EntityHandle{}, damage, true, 0.0f);
     edm->recordCombatEvent(merchantIdx, attacker, EntityHandle{}, damage, true, 0.0f);
 
@@ -713,6 +716,14 @@ BOOST_AUTO_TEST_CASE(TestResilienceDoesNotAffectRecordedCombatTotals) {
     BOOST_CHECK(approxEqual(merchantMem.totalDamageReceived, damage));
     BOOST_CHECK_EQUAL(guardMem.combatEncounters, 1);
     BOOST_CHECK_EQUAL(merchantMem.combatEncounters, 1);
+    BOOST_CHECK(approxEqual(guardMem.emotions.aggression, guardEmotionsBefore.aggression));
+    BOOST_CHECK(approxEqual(guardMem.emotions.fear, guardEmotionsBefore.fear));
+    BOOST_CHECK(approxEqual(guardMem.emotions.curiosity, guardEmotionsBefore.curiosity));
+    BOOST_CHECK(approxEqual(guardMem.emotions.suspicion, guardEmotionsBefore.suspicion));
+    BOOST_CHECK(approxEqual(merchantMem.emotions.aggression, merchantEmotionsBefore.aggression));
+    BOOST_CHECK(approxEqual(merchantMem.emotions.fear, merchantEmotionsBefore.fear));
+    BOOST_CHECK(approxEqual(merchantMem.emotions.curiosity, merchantEmotionsBefore.curiosity));
+    BOOST_CHECK(approxEqual(merchantMem.emotions.suspicion, merchantEmotionsBefore.suspicion));
 }
 
 BOOST_AUTO_TEST_CASE(TestBraveryDoesNotAffectRecordedCombatTotals) {
@@ -722,6 +733,10 @@ BOOST_AUTO_TEST_CASE(TestBraveryDoesNotAffectRecordedCombatTotals) {
     auto& memData = edm->getMemoryData(index);
 
     memData.personality.bravery = 0.1f;
+    memData.personality.composure = 0.5f;
+    edm->getCharacterDataByIndex(index).emotionalResilience = 0.5f;
+
+    const EmotionalState emotionsBefore = memData.emotions;
 
     EntityHandle attacker{999, EntityKind::NPC, 1};
     edm->recordCombatEvent(index, attacker, EntityHandle{}, 30.0f, true, 0.0f);
@@ -736,6 +751,54 @@ BOOST_AUTO_TEST_CASE(TestBraveryDoesNotAffectRecordedCombatTotals) {
     BOOST_CHECK_EQUAL(cowardEncounters, 1);
     BOOST_CHECK(approxEqual(memData.totalDamageReceived, 60.0f));
     BOOST_CHECK_EQUAL(memData.combatEncounters, 2);
+    BOOST_CHECK(approxEqual(memData.emotions.aggression, emotionsBefore.aggression));
+    BOOST_CHECK(approxEqual(memData.emotions.fear, emotionsBefore.fear));
+    BOOST_CHECK(approxEqual(memData.emotions.curiosity, emotionsBefore.curiosity));
+    BOOST_CHECK(approxEqual(memData.emotions.suspicion, emotionsBefore.suspicion));
+}
+
+BOOST_AUTO_TEST_CASE(TestRecordCombatEventLeavesEmotionsUnchanged) {
+    auto [handle, index] = createTestNPC();
+    edm->initMemoryData(index);
+    auto& memData = edm->getMemoryData(index);
+    memData.personality.bravery = 0.1f;
+    memData.personality.composure = 0.5f;
+    edm->getCharacterDataByIndex(index).emotionalResilience = 0.5f;
+    edm->modifyEmotions(index, 0.2f, 0.3f, 0.1f, 0.4f);
+
+    const EmotionalState before = memData.emotions;
+    EntityHandle attacker{999, EntityKind::NPC, 1};
+    edm->recordCombatEvent(index, attacker, handle, 25.0f, true, 0.0f);
+
+    BOOST_CHECK(approxEqual(memData.emotions.aggression, before.aggression));
+    BOOST_CHECK(approxEqual(memData.emotions.fear, before.fear));
+    BOOST_CHECK(approxEqual(memData.emotions.curiosity, before.curiosity));
+    BOOST_CHECK(approxEqual(memData.emotions.suspicion, before.suspicion));
+}
+
+BOOST_AUTO_TEST_CASE(TestModifyEmotionsRemainsUnscaledStorage) {
+    auto [cowardHandle, cowardIdx] = createTestNPC(100.0f, 100.0f);
+    auto [braveHandle, braveIdx] = createTestNPC(200.0f, 200.0f);
+    BOOST_REQUIRE(cowardHandle.isValid());
+    BOOST_REQUIRE(braveHandle.isValid());
+
+    edm->initMemoryData(cowardIdx);
+    edm->initMemoryData(braveIdx);
+
+    auto& cowardMem = edm->getMemoryData(cowardIdx);
+    auto& braveMem = edm->getMemoryData(braveIdx);
+    cowardMem.personality.bravery = 0.1f;
+    cowardMem.personality.composure = 0.5f;
+    braveMem.personality.bravery = 0.9f;
+    braveMem.personality.composure = 0.5f;
+    edm->getCharacterDataByIndex(cowardIdx).emotionalResilience = 0.5f;
+    edm->getCharacterDataByIndex(braveIdx).emotionalResilience = 0.5f;
+
+    edm->modifyEmotions(cowardIdx, 0.0f, 0.2f, 0.0f, 0.0f);
+    edm->modifyEmotions(braveIdx, 0.0f, 0.2f, 0.0f, 0.0f);
+
+    BOOST_CHECK(approxEqual(cowardMem.emotions.fear, 0.2f));
+    BOOST_CHECK(approxEqual(braveMem.emotions.fear, 0.2f));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

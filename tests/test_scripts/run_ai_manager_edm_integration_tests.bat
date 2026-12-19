@@ -43,12 +43,17 @@ rem Track overall result
 set OVERALL_RESULT=0
 
 rem Check if test executable exists
-set "TEST_EXECUTABLE=%~dp0..\..\bin\debug\ai_manager_edm_integration_tests.exe"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "ai_manager_edm_integration_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
+
 if not exist "!TEST_EXECUTABLE!" (
-    set "TEST_EXECUTABLE=%~dp0..\..\bin\debug\ai_manager_edm_integration_tests"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "ai_manager_edm_integration_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
+
     if not exist "!TEST_EXECUTABLE!" (
         echo !RED!Error: Test executable not found: ai_manager_edm_integration_tests!NC!
-        echo !YELLOW!Please build the project first with: cmake -B build -G Ninja ^&^& ninja -C build!NC!
         exit /b 1
     )
 )

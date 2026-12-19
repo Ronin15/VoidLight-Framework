@@ -16,6 +16,7 @@
 #include <format>
 #include <iterator>
 #include <limits>
+#include <utility>
 #include "gpu/GPURenderer.hpp"
 #include "gpu/GPUVertexPool.hpp"
 #include "gpu/GPUTypes.hpp"
@@ -602,6 +603,11 @@ bool UIManager::hasComponent(const std::string& id) const {
     return m_components.find(id) != m_components.end();
 }
 
+bool UIManager::isComponentVisible(const std::string& id) const {
+    auto component = getComponent(id);
+    return component && component->m_visible;
+}
+
 void UIManager::setComponentVisible(const std::string& id, bool visible) {
     auto component = getComponent(id);
     if (!component) {
@@ -804,6 +810,11 @@ void UIManager::setTextBackgroundPadding(const std::string& id, int padding) {
 std::string UIManager::getText(const std::string& id) const {
     auto component = getComponent(id);
     return component ? component->m_text : "";
+}
+
+UIStyle UIManager::getComponentStyle(const std::string& id) const {
+    auto component = getComponent(id);
+    return component ? component->m_style : UIStyle{};
 }
 
 std::string UIManager::getTexture(const std::string& id) const {
@@ -1474,7 +1485,7 @@ void UIManager::setLightTheme() {
     dialogStyle.fontID = UIConstants::FONT_UI;
     lightTheme.m_componentStyles[UIComponentType::DIALOG] = dialogStyle;
 
-    m_currentTheme = lightTheme;
+    m_currentTheme = std::move(lightTheme);
     applyCurrentThemeToComponents();
 }
 
@@ -1641,7 +1652,7 @@ void UIManager::setDarkTheme() {
     dialogStyle.fontID = UIConstants::FONT_UI;
     darkTheme.m_componentStyles[UIComponentType::DIALOG] = dialogStyle;
 
-    m_currentTheme = darkTheme;
+    m_currentTheme = std::move(darkTheme);
     applyCurrentThemeToComponents();
 }
 

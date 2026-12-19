@@ -1,5 +1,5 @@
 @echo off
-rem Helper script to build and run JsonReader tests
+rem Helper script to run JsonReader tests
 
 setlocal EnableDelayedExpansion
 
@@ -14,23 +14,11 @@ set "MAGENTA=%ESC%[95m"
 set "CYAN=%ESC%[96m"
 set "NC=%ESC%[0m"
 rem Process command line arguments
-set CLEAN=false
-set CLEAN_ALL=false
 set VERBOSE=false
 set TEST_FILTER=
 
 :parse_args
 if "%~1"=="" goto end_parse
-if "%~1"=="--clean" (
-    set CLEAN=true
-    shift /1
-    goto parse_args
-)
-if "%~1"=="--clean-all" (
-    set CLEAN_ALL=true
-    shift /1
-    goto parse_args
-)
 if "%~1"=="--verbose" (
     set VERBOSE=true
     shift /1
@@ -41,8 +29,6 @@ if "%~1"=="--help" (
     echo Usage: run_json_reader_tests.bat [options]
     echo.
     echo Options:
-    echo   --clean      Clean test artifacts before building
-    echo   --clean-all  Remove entire build directory and rebuild
     echo   --verbose    Run tests with verbose output
     echo   --parse-test Run only JSON parsing tests
     echo   --error-test Run only error handling tests
@@ -76,20 +62,6 @@ goto parse_args
 
 :end_parse
 
-rem Handle clean-all case
-if "%CLEAN_ALL%"=="true" (
-    echo Removing entire build directory...
-    if exist build (
-        rmdir /s /q build
-        if exist build (
-            echo WARNING: Failed to remove build directory - some files may be in use
-        ) else (
-            echo Build directory removed successfully
-        )
-    ) else (
-        echo Build directory does not exist - nothing to clean
-    )
-)
 echo !BLUE!Running JsonReader tests...!NC!
 
 rem Navigate to script directory to ensure consistent behavior
@@ -112,19 +84,14 @@ if not exist "%PROJECT_ROOT%\tests\test_data" (
     echo !GREEN!test_data directory already exists!NC!
 )
 rem Check if test executable exists
-set TEST_EXECUTABLE=%PROJECT_ROOT%\bin\debug\json_reader_tests.exe
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "json_reader_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
+
 if not exist "%TEST_EXECUTABLE%" (
     echo !RED!Test executable not found at %TEST_EXECUTABLE%!NC!
-    echo !YELLOW!Searching for test executable...!NC!
-    for /r "%PROJECT_ROOT%" %%f in (json_reader_tests.exe) do (
-        set TEST_EXECUTABLE=%%f
-        echo !GREEN!Found test executable at %%f!NC!
-        goto found_executable
-    )
-    echo !RED!Could not find test executable!!NC!
     exit /b 1
 )
-:found_executable
 
 rem Run the tests
 echo Running tests...

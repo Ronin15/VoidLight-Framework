@@ -169,13 +169,11 @@ Each test suite has dedicated scripts in the `tests/test_scripts/` directory:
 ./tests/test_scripts/run_projectile_benchmark.sh        # Projectile scaling and SIMD throughput benchmarks
 
 # Run all tests
-./tests/test_scripts/run_all_tests.sh                   # Run all test scripts sequentially
+ctest --test-dir build --output-on-failure -LE benchmark             # Core suite
 
 # AI benchmark test examples with automatic threading
 ./tests/test_scripts/run_ai_benchmark.sh                                   # Full realistic benchmark suite
-./tests/test_scripts/run_ai_benchmark.sh --realistic-only                  # Clean realistic performance tests
-./tests/test_scripts/run_ai_benchmark.sh --stress-test                     # 100K entity stress test only
-./tests/test_scripts/run_ai_benchmark.sh --threshold-test                  # Threading threshold validation (200 entities)
+./tests/test_scripts/run_ai_benchmark.sh --verbose                         # Detailed test output
 
 # Save manager test examples with BinarySerializer
 ./tests/test_scripts/run_save_tests.sh --save-test                         # Basic save/load operations
@@ -229,7 +227,7 @@ tests/test_scripts/run_pathfinder_benchmark.bat         # Pathfinder system perf
 tests/test_scripts/run_projectile_benchmark.bat         # Projectile scaling and SIMD throughput benchmarks
 
 # Run all tests
-tests/test_scripts/run_all_tests.bat                    # Run all test scripts sequentially
+ctest --test-dir build --output-on-failure -LE benchmark
 
 # Save manager test examples with BinarySerializer
 tests/test_scripts/run_save_tests.bat --save-test                          # Basic save/load operations
@@ -242,29 +240,18 @@ tests/test_scripts/run_save_tests.bat --verbose                            # Det
 
 ### Test Execution Control
 
-The `tests/test_scripts/run_all_tests.sh` script provides flexible execution control:
-
-#### Test Category Options
-| Option | Description | Duration |
-|--------|-------------|----------|
-| `--core-only` | Run only core functionality tests | ~2-5 minutes |
-| `--benchmarks-only` | Run only performance benchmarks (AI, Event, Collision, Pathfinder, GPU, SIMD, integrated) | ~8-20 minutes |
-| `--no-benchmarks` | Run core tests but skip benchmarks | ~2-5 minutes |
-| *(default)* | Run all tests sequentially | ~10-25 minutes |
+Configure and build first, then run CTest. Benchmark executables are labeled `benchmark` and stay out of the core suite.
 
 #### Examples
 ```bash
-# Quick validation during development
-./tests/test_scripts/run_all_tests.sh --core-only
+# Core suite
+ctest --test-dir build --output-on-failure -LE benchmark
 
-# Skip slow benchmarks in CI
-./tests/test_scripts/run_all_tests.sh --no-benchmarks
+# One registered test
+ctest --test-dir build --output-on-failure -R json_reader_tests
 
-# Performance testing only
-./tests/test_scripts/run_all_tests.sh --benchmarks-only --verbose
-
-# Complete test suite
-./tests/test_scripts/run_all_tests.sh
+# Complete registered suite, including filtered benchmark cases
+ctest --test-dir build --output-on-failure
 ```
 
 ### Common Command-Line Options
@@ -274,12 +261,11 @@ Many individual test scripts support these options, but support is script-specif
 | Option | Description |
 |--------|-------------|
 | `--verbose` | Show detailed test output |
-| `--release` | Run tests in release mode when supported by that script |
-| `--clean` | Clean test artifacts before building when supported by that script |
 | `--help` | Show help message for the script |
 
+CMake chooses Debug or Release. Configure and build first, then run `./bin/debug/<exe>` or `./bin/release/<exe>`. Scripts do not take `--release` or `--debug`. Scripts do not invoke cmake or ninja, and they do not read `build/CMakeCache.txt`.
+
 Special options in current source-controlled scripts:
-- `--extreme` for AI benchmark (runs extended benchmarks)
 - `--verbose` for scaling benchmarks (shows detailed performance metrics)
 
 **Test Execution Strategy:**
@@ -690,11 +676,8 @@ Test results are automatically saved to:
 
 The particle manager tests are integrated into the main test runner:
 ```bash
-# All tests (includes particle manager tests)
-./tests/test_scripts/run_all_tests.sh
-
-# Core functionality only (includes particle manager core tests)
-./tests/test_scripts/run_all_tests.sh --core-only
+# Core suite (includes particle manager core tests)
+ctest --test-dir build --output-on-failure -LE benchmark
 ```
 
 ### Collision System Tests
@@ -1551,7 +1534,7 @@ BOOST_CHECK(!edm->isValidHandle(handle));  // Now stale
 1. Choose the appropriate test file for your component
 2. Add test cases using the `BOOST_AUTO_TEST_CASE` macro
 3. Follow the existing pattern for setup, execution, and verification
-4. Run tests with `--clean` to ensure your changes are compiled
+4. Rebuild with CMake and ninja so your changes are compiled, then run the tests
 5. For directory or file operation tests, always clean up created resources when tests complete
 6. For tests requiring game engine dependencies, consider creating mock implementations
 
@@ -1732,30 +1715,19 @@ For thread-safety tests, follow these guidelines:
 **Problem**: Tests won't build or can't find dependencies.
 
 **Solution**:
-- Run with `--clean` to ensure clean rebuilding
+- Reconfigure with CMake and rebuild with ninja
 - Check that all required libraries are installed and linked in CMakeLists.txt
 - Check proper include paths are set in CMakeLists.txt
 
 ## Running All Tests
 
-The `tests/test_scripts/run_all_tests` scripts provide a convenient way to run all test suites sequentially:
+Configure and build first, then run CTest:
 
-### Linux/macOS
 ```bash
-./tests/test_scripts/run_all_tests.sh [options]
+ctest --test-dir build --output-on-failure -LE benchmark
 ```
 
-### Windows
-```
-tests/test_scripts/run_all_tests.bat [options]
-```
-
-These scripts:
-1. Run each test script one by one, giving them time to complete
-2. Pass along the `--verbose` option to individual test scripts if specified
-3. Generate a summary showing which tests passed or failed
-4. Save combined results to `test_results/combined/all_tests_results.txt`
-5. Return a non-zero exit code if any tests fail
+CTest runs the registered executables from the current CMake build and returns a non-zero exit code if any test fails.
 
 ## CMake Configuration
 

@@ -11,28 +11,17 @@ set "YELLOW=%ESC%[93m"
 set "RED=%ESC%[91m"
 set "NC=%ESC%[0m"
 
-set "BUILD_TYPE=Debug"
 set "VERBOSE=false"
 
 :parse_args
 if "%~1"=="" goto :done_parsing
-if /i "%~1"=="--debug" (
-    set "BUILD_TYPE=Debug"
-    shift
-    goto :parse_args
-)
-if /i "%~1"=="--release" (
-    set "BUILD_TYPE=Release"
-    shift
-    goto :parse_args
-)
 if /i "%~1"=="--verbose" (
     set "VERBOSE=true"
     shift
     goto :parse_args
 )
 if /i "%~1"=="--help" (
-    echo Usage: %~nx0 [--debug] [--release] [--verbose] [--help]
+    echo Usage: %~nx0 [--verbose] [--help]
     exit /b 0
 )
 echo Unknown option: %~1
@@ -46,12 +35,6 @@ set "SCRIPT_DIR=%cd%"
 cd /d "%SCRIPT_DIR%\..\.."
 set "PROJECT_ROOT=%cd%"
 
-if "%BUILD_TYPE%"=="Debug" (
-    set "BIN_DIR=%PROJECT_ROOT%\bin\debug"
-) else (
-    set "BIN_DIR=%PROJECT_ROOT%\bin\release"
-)
-
 if not exist "%PROJECT_ROOT%\test_results" mkdir "%PROJECT_ROOT%\test_results"
 
 if "%VERBOSE%"=="true" (
@@ -64,7 +47,9 @@ set "FINAL_RESULT=0"
 echo !YELLOW!Running sidecar tests...!NC!
 
 for %%E in (sparse_sidecar_tests knockback_sidecar_tests) do (
-    set "TEST_EXECUTABLE=%BIN_DIR%\%%E.exe"
+    call "%~dp0find_built_binary.bat" "%PROJECT_ROOT%" "%%E"
+    if errorlevel 1 exit /b 1
+    set "TEST_EXECUTABLE=%FOUND_BINARY%"
     set "OUTPUT_FILE=%PROJECT_ROOT%\test_results\%%E_output.txt"
 
     if not exist "!TEST_EXECUTABLE!" (

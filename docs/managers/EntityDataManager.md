@@ -26,7 +26,7 @@ EntityDataManager is a **DATA STORE**, not a processor. It owns:
 Processing systems read from and write to EntityDataManager:
 - AIManager processes Active tier behaviors
 - CollisionManager processes collision detection
-- BackgroundSimulationManager processes Background tier entities
+- BackgroundSimulationManager runs the coarse step for Background-tier creatures and far tracked individuals
 
 ## Threading Contract
 
@@ -67,7 +67,7 @@ struct EntityHotData {
 static_assert(sizeof(EntityHotData) == 64, "One cache line");
 ```
 
-Handle generation is tracked in `m_generations`, not in the hot cache line. Transient knockback is stored in `SparseSidecar<KnockbackData>` so only entities currently under knockback occupy dense state. Player-only faction standing is `SparseSidecar<PlayerFactionStanding>` (16 B, 16 int8 scores). `NPCMemoryData` stays 448 B. Standing dies with the player slot and is not cleared by `AIManager::resetFactionStances()`.
+Handle generation is tracked in `m_generations`, not in the hot cache line. Transient knockback is stored in `SparseSidecar<KnockbackData>` so only entities currently under knockback occupy dense state. Player-only faction standing is `SparseSidecar<PlayerFactionStanding>` (16 B, 16 int8 scores). Per-creature wildlife player score is `SparseSidecar<PlayerCreatureRelation>` (1 B, one `int8_t`). `NPCMemoryData` stays 448 B. Standing dies with the player slot and is not cleared by `AIManager::resetFactionStances()`. Creature scores die with the creature slot.
 
 ### TransformData (32 bytes)
 
@@ -157,8 +157,10 @@ if (ref.type == BehaviorType::Wander) {
 | Tier | Processing | Distance | Use Case |
 |------|------------|----------|----------|
 | **Active** | Full AI, collision, render | Near camera | Visible entities |
-| **Background** | Position only @ 10Hz | Off-screen | Maintain world consistency |
-| **Hibernated** | No updates, data stored | Far away | Memory-only storage |
+| **Background** | Coarse step @ 10 Hz: need, decay, selector, straight-line move | Off-screen | Maintain world consistency |
+| **Hibernated** | Tracked individuals: same coarse step ~1 Hz, staggered. Anonymous: 0 Hz, data stored | Far away | Individuals keep living; anonymous stay stored |
+
+Tiers stay distance-only. The player stays Active. A tier cross does not re-init behavior.
 
 ```cpp
 // Update tiers based on distance from player
@@ -186,9 +188,9 @@ void prepareForStateTransition();
 ```cpp
 // Create new entities (returns handle)
 // NPC factories (createNPC() is private; these auto-register JSON suggestedBehavior)
-EntityHandle createNPCWithRaceClass(const Vector2D& position, const std::string& race, const std::string& charClass, Sex sex = Sex::Unknown, uint8_t factionOverride = 0xFF);
-EntityHandle createMonster(const Vector2D& position, const std::string& monsterType, const std::string& variant, Sex sex = Sex::Unknown, uint8_t factionOverride = 0xFF);
-EntityHandle createAnimal(const Vector2D& position, const std::string& species, const std::string& role, Sex sex = Sex::Unknown, uint8_t factionOverride = 0xFF);
+EntityHandle createNPCWithRaceClass(const Vector2D& position, const std::string& race, const std::string& charClass, Sex sex = Sex::Unknown, uint8_t factionOverride = 0xFF, const std::optional<ActorIdentitySpec>& identity = std::nullopt);
+EntityHandle createMonster(const Vector2D& position, const std::string& monsterType, const std::string& variant, Sex sex = Sex::Unknown, uint8_t factionOverride = 0xFF, const std::optional<ActorIdentitySpec>& identity = std::nullopt);
+EntityHandle createAnimal(const Vector2D& position, const std::string& species, const std::string& role, Sex sex = Sex::Unknown, uint8_t factionOverride = 0xFF, const std::optional<ActorIdentitySpec>& identity = std::nullopt);
 EntityHandle createDroppedItem(const Vector2D& position, ResourceHandle handle, int quantity = 1, const std::string& worldId = "");
 EntityHandle createContainer(const Vector2D& position, ContainerType type, uint16_t maxSlots = 20, uint8_t lockLevel = 0, const std::string& worldId = "");
 EntityHandle createHarvestable(const Vector2D& position, ResourceHandle yieldResource, int yieldMin = 1, int yieldMax = 3, float respawnTime = 60.0f, const std::string& worldId = "", HarvestType harvestType = HarvestType::Gathering);
@@ -196,7 +198,11 @@ EntityHandle createProjectile(const Vector2D& position, const Vector2D& velocity
 EntityHandle createAreaEffect(const Vector2D& position, float radius, EntityHandle owner, float damage, float duration);
 EntityHandle createStaticBody(const Vector2D& position, float halfWidth, float halfHeight);
 EntityHandle createTrigger(const Vector2D& position, float halfWidth, float halfHeight, TriggerTag tag, TriggerType type);
+```
 
+`createMonster` stores `monster_types.json` `defaultFaction` (`kMonsterFactionId`, 14) unless `factionOverride != 0xFF` (`src/managers/EntityDataManager.cpp:921`). `createAnimal` stores `animal_roles.json` `defaultFaction` (`kAnimalFactionId`, 15) the same way (`:1031`). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:744`, `:825`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:4997`, `:5211`). If `monster_types.json` fails to load, the hardcoded Goblin, Skeleton, Slime, and Dragon rows use `kMonsterFactionId` (`:5016-5029`). If `animal_roles.json` fails to load, Pup, Adult, and Alpha use `kAnimalFactionId` (`:5227-5236`). The factories do not force the id. Kind stays `EntityKind::NPC` (`createNPC`, `:652`); `CreatureCategory` is `Monster` or `Animal`. `MonsterTypeInfo::hostileToPlayer` defaults true; a missing JSON key loads as true (`:4998`). Fallback monster rows pass `true` (`:5016-5029`). `SpeciesInfo::predator` defaults false; a missing JSON key loads as false (`:5150`). The factories auto-register JSON `suggestedBehavior` and store identity only when the caller passes one (`:961-966`, `:1071-1076`). They do not seed the player score or decide significance.
+
+```cpp
 // Entity destruction
 void destroyEntity(EntityHandle handle);
 void processDestructionQueue();  // GameEngine frame-end, public unloadWorld, prepareForStateTransition
@@ -263,11 +269,16 @@ CharacterData& getCharacterDataByIndex(size_t index);
 // Storage write: isDepleted = true, currentRespawn = respawnTime.
 // Main thread only; HarvestCommit owns validation, WRM version bump, and events.
 void markHarvestableDepleted(uint32_t typeLocalIndex);
+
+// Storage write: isDepleted = false, currentRespawn = 0.
+// Main thread only; HarvestRespawn owns the timer, tile restore, and version bump.
+void markHarvestableRestored(uint32_t typeLocalIndex);
 ```
 
 Harvestable depletion goes through `HarvestCommit::commit` (world layer) for
 both the player and AI foragers; do not write `isDepleted` from controllers or
-behaviors. Respawn ticking is not implemented yet (Slice 6.1).
+behaviors. `HarvestRespawn` owns the respawn timer and calls
+`markHarvestableRestored` when it elapses. That call is a storage write only.
 
 ### Path Data Access
 
@@ -322,6 +333,34 @@ void setNpcNeedPressure(size_t edmIndex, float pressure);  // clamps to [0, 1]
 SparseSidecar<NpcNeedData>& npcNeedSidecar() noexcept;
 ```
 
+### Actor Identity Sidecar
+
+```cpp
+void storeActorIdentity(size_t edmIndex, const ActorIdentitySpec& spec);
+void removeActorIdentity(size_t edmIndex);
+bool hasActorIdentity(size_t edmIndex) const noexcept;
+const ActorIdentity* getActorIdentity(size_t edmIndex) const noexcept;
+SparseSidecar<ActorIdentity>& actorIdentitySidecar() noexcept;
+bool isTrackedActor(size_t edmIndex) const noexcept;
+std::span<const size_t> getHibernatedIndices() const;
+```
+
+`ActorIdentity` is an EDM sparse sidecar (`SparseSidecar<ActorIdentity>`), 40
+bytes: `id`, `significance`, `nameLength`, pad, and a 32-byte name. Present
+sidecar entry means the creature is an individual. Absent means anonymous.
+`id` is independent of the slot index and of `EntityHandle.id`. `id` 0 on
+store assigns `m_nextActorId` (starts at 1). A nonzero id is stored for
+restore paths. Significance `1` is tracked (`isTrackedActor`). Significance
+other than 1 and a live duplicate id are rejected. Identity is not saved this
+slice. `createNPCWithRaceClass`, `createMonster`, and `createAnimal` store a
+record only when the caller passes `std::optional<ActorIdentitySpec>`.
+`spawnNpc` writes tracked identity after create. `spawnMonster` writes
+tracked identity for every monster. `spawnAnimal` writes tracked identity
+only for predators. The sidecar drops on
+`freeSlot`, `prepareForStateTransition()`, and `clean()`. Slot reuse does not
+inherit the previous actor id. `getHibernatedIndices()` mirrors
+`getBackgroundIndices()`.
+
 `NpcNeedData` (24 bytes: `pressure`, `retryCooldown`, `home`, `leashRadius`,
 `failCount`, `returnBehavior`) is survival-need storage for civilian NPCs.
 Storage only: growth rate, forage threshold, backoff, and the merchant leash
@@ -340,15 +379,28 @@ slot reuse, destroy, `prepareForStateTransition()`, and `clean()`.
 ```cpp
 int8_t getPlayerFactionStanding(size_t edmIndex, uint8_t faction) const; // 0 if missing/oob
 void addPlayerFactionStanding(size_t edmIndex, uint8_t faction, int8_t delta); // clamp; lazy apply()
+void replacePlayerFactionStanding(size_t edmIndex,
+    const std::array<int8_t, PlayerFactionStanding::FACTION_COUNT>& scores);
 ```
 
-Storage only; the single source of truth for NPC-faction relations toward the player. Incident deltas, clamp, and the derived Hostile/Neutral/Allied relation live on `AIManager` (main thread). Types header does not include AIManager. Cleared on slot destroy, reuse, `prepareForStateTransition()`, and `clean()`.
+Storage only; the source of truth for humanoid NPC-faction relations toward the player. `replacePlayerFactionStanding` bounds-checks the index, `apply()`s the sidecar, and copies 16 scores. It does not clamp and does not apply relation policy (`src/managers/EntityDataManager.cpp:3608-3616`). Incident deltas, clamp, worldId match, and the derived Hostile/Neutral/Allied relation live on `AIManager` (main thread), including `restorePlayerFactionStanding`. Types header does not include AIManager. Cleared on slot destroy, reuse, `prepareForStateTransition()`, and `clean()`.
 
 The player has no faction: `registerPlayer` sets `CharacterData::faction = CharacterData::NO_FACTION` (0xFF), and `setFaction` rejects `EntityKind::Player` with a warning. (The factory `factionOverride = 0xFF` "no override" parameter is unrelated.)
 
-### Behavior Role Fields (Slice 7 scaffolding)
+### Player Creature Relation Sidecar
 
-`CharacterData::behaviorType` and `CharacterData::homeRole` are written by `AIManager` only: both on behavior assignment, and `behaviorType` again on each transition commit. No production code reads either field yet; production AI reads `BehaviorConfig.type`. They are scaffolding for the Slice 7 selector (`homeRole` is the role to restore to, not the current type) and are checked only by tests today.
+```cpp
+bool hasPlayerCreatureRelation(size_t edmIndex) const noexcept;
+const PlayerCreatureRelation* getPlayerCreatureRelation(size_t edmIndex) const noexcept;
+PlayerCreatureRelation& applyPlayerCreatureRelation(size_t edmIndex);
+SparseSidecar<PlayerCreatureRelation>& playerCreatureRelationSidecar() noexcept;
+```
+
+Storage only. `PlayerCreatureRelation` is one `int8_t score` (`include/managers/EntityDataTypes.hpp:171-174`). Present means this Monster or Animal has a live player score. Humanoids have no entry. Named and anonymous wildlife use the same sidecar, keyed by the creature EDM index. Seed, clamp, thresholds, and incident deltas are `AIManager` policy. The sidecar grows with `m_hotData`, `removeAllFor` on slot free, and resets on `prepareForStateTransition()` / `clean()` (`src/managers/EntityDataManager.cpp:322-327`, `:530-531`). Slot reuse starts with no entry until the next seed.
+
+### Behavior Role Fields (Slice 7)
+
+`CharacterData::behaviorType` and `CharacterData::homeRole` are written by `AIManager` only: both on every `assignBehavior` path, and `behaviorType` again on each transition commit. Production dispatch still reads the current type from `BehaviorConfig.type`. `homeRole` is the assign-time role to restore to (not the live type). `Behaviors::restoreHomeRole` / `Behaviors::selectBehaviorIfNeeded` read `homeRole` with the assign-time home config snapshot on `AIManager::EntityStorage::homeConfigs` (`AIManager::getHomeConfig`); the snapshot is written on both `assignBehavior` overloads and is not cleared by transition commit.
 
 ### NPC Collision Grouping
 
@@ -356,7 +408,7 @@ The player has no faction: `registerPlayer` sets `CharacterData::faction = Chara
 void setNpcCollisionAsEnemy(size_t index, bool asEnemy);
 ```
 
-Storage setter. Does not consult faction id. `asEnemy` uses the existing Enemy vs Default layer/mask branches. Out-of-range index is a no-op. Create NPC/monster/animal defaults to not-Enemy. `setFaction` writes the id only; `AIManager` syncs collision from the faction's standing-derived relation toward the player (`Layer_Enemy` ⇔ Hostile).
+Storage setter. Does not consult faction id. `asEnemy` uses the existing Enemy vs Default layer/mask branches. Out-of-range index is a no-op. Create NPC/monster/animal defaults to not-Enemy. `setFaction` writes the id only. `AIManager` then syncs collision: humanoid `Layer_Enemy` follows the faction's standing-derived relation toward the player; Monster and Animal `Layer_Enemy` follows that creature's `PlayerCreatureRelation` score.
 
 ### Inventory Data
 
@@ -380,7 +432,7 @@ Inventory APIs are split by use case:
 
 - `getInventoryResources(...)` returns aggregate quantities by `ResourceHandle` for world/resource/social systems that do not care about layout.
 - `getInventorySlot(...)` and `getInventorySlots(...)` expose ordered physical slot contents. Prefer the span-based bulk read for UI refreshes so callers take one inventory lock and reuse caller-owned storage.
-- `canAddToInventory(...)` is a non-mutating query that returns exactly what `addToInventory(...)` would return now. Both share the private `inventoryAddCapacityLocked` capacity rule: all inline slots count regardless of `maxSlots` (see `docs/review-non-issues.md`), overflow slots are read with `find()`. AI harvest commits use it to reject a yield before depleting the node.
+- `canAddToInventory(...)` is a non-mutating query that returns exactly what `addToInventory(...)` would return now. Both share the private `inventoryAddCapacityLocked` capacity rule: all inline slots count regardless of `maxSlots` (see `docs/review-non-issues.md`), overflow slots are read with `find()`. AI harvest commits use it as the capacity oracle before depletion. Inventory consumption (`Behaviors::consumeForHarvest`) calls the existing add, remove, quantity, slot, and `swapInventorySlots` APIs on the main thread; EDM does not choose what to shed and does not grow `NpcNeedData`.
 - `swapInventorySlots(...)` is a storage primitive only. It validates the inventory and slot indices, works across inline and overflow slots, preserves `usedSlots`, and marks the inventory dirty only when slot contents actually change.
 
 Drag/drop, player policy, hotbar assignment, and UI feedback belong in `InventoryController`, not EDM.
@@ -394,6 +446,7 @@ void updateSimulationTiers(const Vector2D& referencePoint, float activeRadius = 
 // Get indices by tier
 std::span<const size_t> getActiveIndices() const;
 std::span<const size_t> getBackgroundIndices() const;
+std::span<const size_t> getHibernatedIndices() const;
 std::span<const size_t> getActiveIndicesWithCollision() const;
 std::span<const size_t> getTriggerDetectionIndices() const;
 std::span<const size_t> getIndicesByKind(EntityKind kind) const;
@@ -429,6 +482,7 @@ for (size_t edmIndex : edm.getActiveIndices()) {
 |--------|---------|----------|
 | `getActiveIndices()` | All Active tier entities | AIManager batch processing |
 | `getBackgroundIndices()` | All Background tier entities | BackgroundSimulationManager |
+| `getHibernatedIndices()` | All Hibernated tier entities | BackgroundSimulationManager far band |
 | `getActiveIndicesWithCollision()` | Active entities with collision enabled | CollisionManager |
 | `getTriggerDetectionIndices()` | Entities that detect triggers | Trigger overlap checks |
 | `getIndicesByKind(kind)` | All entities of specific EntityKind | Type-specific processing |
@@ -509,7 +563,7 @@ transform.velocity = Vector2D(50, 0);
 
 auto& character = edm.getCharacterData(npc);
 character.health = 80.0f;
-character.faction = 1;  // Faction id; agro is AIManager stance; collision grouping is stance vs player
+character.faction = 1;  // Faction id; agro is AIManager stance; collision grouping follows player relation
 ```
 
 ### Batch Processing (AI/Collision)
@@ -550,8 +604,8 @@ void AIManager::processBatch(float dt, size_t start, size_t end)
 mp_aiManager->update(deltaTime);         // Active tier
 mp_collisionManager->update(deltaTime);  // Active tier with collision
 
-// BackgroundSimulationManager processes Background tier at 10Hz and owns the
-// periodic tier recalculation: it calls
+// BackgroundSimulationManager runs the 10 Hz middle-band coarse step, the
+// ~1 Hz far tracked band, and the periodic tier recalculation: it calls
 // edm.updateSimulationTiers(referencePoint, activeRadius, backgroundRadius)
 mp_backgroundSimManager->update(mp_aiManager->getPlayerPosition(), deltaTime);
 ```

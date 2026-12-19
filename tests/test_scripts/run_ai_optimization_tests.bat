@@ -21,38 +21,22 @@ cd /d "%~dp0" 2>nul
 :: Create directory for test results
 if not exist "..\..\test_results" mkdir "..\..\test_results"
 
-:: Set default build type
-set BUILD_TYPE=Debug
 set VERBOSE=false
 
 :: Process command-line options
 :parse_args
 if "%~1"=="" goto :done_parsing
-if /i "%~1"=="--debug" (
-    set BUILD_TYPE=Debug
-    shift
-    goto :parse_args
-)
-if /i "%~1"=="--release" (
-    set BUILD_TYPE=Release
-    shift
-    goto :parse_args
-)
 if /i "%~1"=="--verbose" (
     set VERBOSE=true
     shift
     goto :parse_args
 )
 if /i "%~1"=="--help" (
-    echo Usage: %0 [--debug] [--release] [--verbose] [--help]
-    echo   --debug     Run in Debug mode ^(default^)
-    echo   --release   Run in Release mode
     echo   --verbose   Show verbose output
     echo   --help      Show this help message
     exit /b 0
 )
 echo Unknown option: %1
-echo Usage: %0 [--debug] [--release] [--verbose] [--help]
 exit /b 1
 
 :done_parsing
@@ -60,33 +44,14 @@ exit /b 1
 :: Prepare to run tests
 echo !YELLOW!Preparing to run AI Optimization tests...!NC!
 
-:: Determine the correct path to the test executable
-if "%BUILD_TYPE%"=="Debug" (
-    set TEST_EXECUTABLE=..\..\bin\debug\ai_optimization_tests.exe
-) else (
-    set TEST_EXECUTABLE=..\..\bin\release\ai_optimization_tests.exe
-)
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "ai_optimization_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
 
-:: Verify executable exists
 if not exist "!TEST_EXECUTABLE!" (
     echo !RED!Error: Test executable not found at '!TEST_EXECUTABLE!'!NC!
-    :: Attempt to find the executable
-    echo !YELLOW!Searching for test executable...!NC!
-    set FOUND_EXECUTABLE=
-    for /r "bin" %%f in (ai_optimization_tests.exe) do (
-        echo !GREEN!Found executable at: %%f!NC!
-        set TEST_EXECUTABLE=%%f
-        set FOUND_EXECUTABLE=true
-        goto :found_executable
-    )
-
-    if "!FOUND_EXECUTABLE!"=="" (
-        echo !RED!Could not find the test executable. Build may have failed or placed the executable in an unexpected location.!NC!
-        exit /b 1
-    )
+    exit /b 1
 )
-
-:found_executable
 
 :: Run tests and save output
 echo !YELLOW!Running AI Optimization tests...!NC!

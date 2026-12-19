@@ -6,15 +6,15 @@
 
 ## Overview
 
-BackgroundSimulationManager processes entities that are outside the active camera area but still need basic simulation to maintain world consistency. It handles **Background tier** entities with simplified updates at a reduced rate (10Hz by default).
+BackgroundSimulationManager owns one coarse step at two rates. The middle band runs every creature in the Background ring at 10 Hz, staggered across frames like far tracked. Each middle visit uses 0.1 s. A `dt=0.1` call still completes one wave. The far band runs tracked individuals at about 1 Hz, staggered. Anonymous hibernated creatures stay at 0 Hz.
 
 ### Processing by Tier
 
 | Tier | Manager | Update Rate | Features |
 |------|---------|-------------|----------|
 | **Active** | AIManager, CollisionManager | 60 Hz | Full AI, collision, rendering |
-| **Background** | BackgroundSimulationManager | 10 Hz | Position-only updates, no collision |
-| **Hibernated** | None | 0 Hz | Data stored only, no processing |
+| **Background** | BackgroundSimulationManager | 10 Hz | Coarse step: need, decay, selector, straight-line move; no execute*, collision, or path |
+| **Hibernated** | BackgroundSimulationManager | ~1 Hz if tracked, else 0 Hz | Same coarse step for significance 1; anonymous stay stored |
 
 ## Simulation Tier Details
 
@@ -31,47 +31,54 @@ Entities in the Active tier receive full simulation:
 ### Background Tier
 
 Entities in the Background tier receive reduced simulation:
-- **Position Updates**: Simplified movement (continue current velocity)
-- **No Collision**: Skipped to reduce CPU cost
+- **Previous position**: Every alive Background NPC stores `previousPosition` before the branch.
+- **Patrol**: Only when `BehaviorConfigRef::type` is `Patrol`. Dwell uses `applyCautionScale(waypointCooldown, cautionScale)` (default 0.75 s). Travel is direct toward `patrolTargets[currentPatrolIndex % 4]` at `moveSpeed * moveSpeedScale`, where `moveSpeed` is `behaviorData.moveSpeed`, or `CharacterData::moveSpeed` when behavior move speed is 0. No pathfinding, no teleport, and travel does not apply the 0.98 velocity decay.
+- **Decay**: Every coarse-stepped NPC with valid memory calls `edm.updateEmotionalDecay`.
+- **Fear contagion**: When AI caches are ready, the main thread publishes `publishFearContagionSnapshot` and `publishCoarseVisitSources` before each `processIndexList`. After decay, a registered NPC with valid memory pulls allied fear with `Behaviors::applyFearContagion` using that step's `dt`. Pull uses `walkAlliedInRadius` and does not require faction-index emit order. Workers read the snapshot and write only their own fear. After each join, `Behaviors::pushFearContagionToHibernated` may thread gather through `ThreadSystem`. Gather does not learn, reset, or hill-climb `SystemType::BackgroundSim`; BSM visits keep exclusive ownership of that budget state. The main thread then writes in source order, skips tracked actors and this step's stamped sources, and still writes anonymous Hibernated receivers in radius without waking them. Far visits use `FAR_INTERVAL_SECONDS`.
+- **Selector**: When AIManager is initialized, caches are published, the entity is registered, and memory is valid, each coarse step runs `tickSelectorCooldown` and `selectBehaviorIfNeeded` (no 8-way stagger).
+- **Forage**: `Behaviors::advanceCoarseForage` searches, walks straight-line, harvests, and enqueues. No path request. Finished forage commits on the main thread at the end of `update` through `AIManager::commitQueuedHarvests()` and `HarvestCommit`.
+- **Other behaviors**: Straight-line toward the behavior goal (patrol point, guard post, idle origin, wander home, chase/attack/follow target, flee away). Wander without a need entry and None coast at 0.98.
+- **Need**: Every coarse-stepped NPC with an `NpcNeedData` entry calls `Behaviors::tickNeed`.
+- **Clamp**: Any integrated move, including forage travel, clamps to the pathfinder grid extents when `PathfinderManager` is initialized and the grid is positive, otherwise 32000×32000.
+- **No Collision**: Skipped. No `Behaviors::execute*`, damage, or path requests.
 - **No Rendering**: Off-screen
-- **Update Rate**: 10 Hz (configurable)
-- **State Preservation**: Behavior state maintained in EDM
+- **Update Rate**: 10 Hz (configurable), staggered across frames. Each visit uses 0.1 s. Over 0.1 s of summed `deltaTime`, every current middle creature is visited once. A `dt=0.1` call still completes one wave. The Debug time bar at mixed counts 100, 256, 500, 1000, 2500, 5000, 7500, and 10000 keeps production `dt=1/60` at avg ≤ 10.0 ms and max ≤ 20.0 ms, and forced `dt=0.1` at max ≤ 20.0 ms.
+- **State Preservation**: Behavior pools stay with EDM. A tier change does not re-init behavior.
 
-**When to use**: Entities outside the visible area but still in the "active world" zone. Maintains world consistency (NPCs continue patrolling, animals continue grazing) without full simulation cost.
+The main thread publishes AI caches with `AIManager::publishCoarseFrameCaches()` when that manager is initialized. That publish rebuilds the NPC spatial grid. Then BSM publishes move-speed scale, caution scale, and the world box once per `update` before batches (`AIManager::getEnvironmentSnapshot()` when that manager is initialized, otherwise 1). Workers read the published scales and, after that publish, may read `getEnvironmentSnapshot()` and the harvestable snapshot view. `prepareForStateTransition()` still waits, clears the index buffers, zeroes the middle and far cursor/carry, and resets the published values to 1, 1, 32000, 32000.
+
+**When to use**: Entities outside the visible area but still in the "active world" zone. Maintains world consistency (NPCs continue a patrol route, need keeps growing) without full simulation cost.
 
 **What Background Entities Do**:
 ```cpp
-// Simplified Background tier update (simulateNPC)
-void BackgroundSimulationManager::simulateNPC(float dt, size_t index);
-// Position integration + 0.98 velocity decay at 10 Hz. No AI, no collision.
+// Coarse step used by the 10 Hz middle band and the ~1 Hz far tracked band
+void BackgroundSimulationManager::simulateCoarseNPC(float dt, size_t index);
+// Need, decay, selector, straight-line move / advanceCoarseForage. No execute*.
 ```
 
 ### Hibernated Tier
 
-Entities in the Hibernated tier receive no updates:
-- **No Processing**: Completely dormant
-- **Data Stored**: All EDM data preserved (position, state, inventory)
-- **No CPU Cost**: Zero frame-to-frame overhead
-- **Reactivation**: Instantly resume when transitioning to Background/Active
-
-**When to use**: Entities far from the player that don't need any simulation. Their state is preserved for when the player returns.
+Far membership reads `ActorIdentity` significance, not `CreatureCategory`.
+- **Tracked (`significance == 1`)**: Same coarse step as Background, about 1 Hz, staggered. Over 1.0 s of summed `deltaTime`, every far tracked individual is visited once with `dt = 1.0`.
+- **Anonymous**: 0 Hz. Data stored only.
+- **Reactivation**: Crossing into Active does not call `Behaviors::init`. The coarse step's position, need, and behavior resume.
 
 ### Tier Transitions
 
 Entities automatically transition between tiers based on distance from the reference point (usually the player):
 
 ```
-Distance from player:
-├─ 0 to activeRadius       → Active (full simulation)
-├─ activeRadius to backgroundRadius → Background (10Hz position)
-└─ > backgroundRadius      → Hibernated (no updates)
+Distance from reference point:
+├─ 0 to activeRadius                → Active (full AI, collision, render)
+├─ activeRadius to backgroundRadius → Background (10 Hz coarse step)
+└─ > backgroundRadius               → Hibernated (tracked ~1 Hz, anonymous 0 Hz)
 ```
 
 **Transition Events**:
-- **Active → Background**: Entity leaves visible area, continues with simplified updates
-- **Background → Hibernated**: Entity far enough to stop all processing
-- **Hibernated → Background**: Entity approaching active zone, begin position updates
-- **Background → Active**: Entity visible, resume full AI/collision
+- **Active → Background**: Leaves the active radius. The coarse step starts.
+- **Background → Hibernated**: Tracked individuals keep the coarse step at ~1 Hz. Anonymous creatures drop to 0 Hz.
+- **Hibernated → Background**: Enters the background ring. The 10 Hz coarse step starts.
+- **Background → Active**: Enters the active radius. The index list changes and behavior is not re-inited. Full AI and collision resume.
 
 ### Tier Configuration
 
@@ -110,16 +117,18 @@ const auto& hot = edm.getHotDataByIndex(edmIndex);
 if (hot.tier == SimulationTier::Active) {
     // Full processing
 } else if (hot.tier == SimulationTier::Background) {
-    // Simplified processing
+    // 10 Hz coarse step for every creature in the ring
+} else if (edm.isTrackedActor(edmIndex)) {
+    // ~1 Hz staggered coarse step for tracked individuals
 } else {
-    // Hibernated - skip entirely
+    // Anonymous Hibernated - 0 Hz, data stored
 }
 ```
 
 ### Key Features
 
-- **Power-Efficient**: Zero CPU when paused or no background entities
-- **Accumulator-Based Timing**: Fixed 10Hz updates regardless of frame rate
+- **Power-Efficient**: Zero CPU when paused, or when the middle band is empty and no far tracked individuals exist
+- **Staggered Timing**: Middle band at 10 Hz regardless of frame rate, sliced across frames. Far tracked visits run every `update` with `deltaTime > 0`.
 - **Tier Management**: Updates simulation tiers every 120 frames (~2 seconds)
 - **WorkerBudget Integration**: Adaptive batch sizing for parallel processing
 - **Screen-Size Aware**: Configurable radii based on display dimensions
@@ -137,8 +146,12 @@ GameEngine::update()
             ├─► Phase 1: Tier updates (every 120 frames)
             │   └─► EntityDataManager::updateSimulationTiers()
             │
-            └─► Phase 2: Background entity processing (10 Hz)
-                └─► Simplified position updates
+            └─► Phase 2: Coarse step (10 Hz middle, ~1 Hz far tracked)
+                ├─► Publish AI caches, scales, and world box (main thread)
+                ├─► publishFearContagionSnapshot and publishCoarseVisitSources (before each index-list)
+                ├─► simulateCoarseNPC (decay, contagion pull, selector, move)
+                ├─► pushFearContagionToHibernated (after each index-list join)
+                └─► commitQueuedHarvests (HarvestCommit), then commitQueuedBehaviorTransitions
 ```
 
 ## Public API Reference
@@ -160,11 +173,14 @@ void prepareForStateTransition();
 /**
  * @brief Main update - handles tier recalc AND background entity processing
  * @param referencePoint Player/camera position for tier distance calculation
- * @param deltaTime Frame delta time (for accumulator)
+ * @param deltaTime Frame delta time (for middle and far visit carry)
  *
  * Power-efficient single entry point:
  * - Phase 1: Tier updates every 120 frames (~2 sec at 60Hz)
- * - Phase 2: Background entity processing at 10Hz (only if entities exist)
+ * - Phase 2: Coarse step at 10 Hz for Background, staggered across frames,
+ *   and ~1 Hz staggered for far tracked individuals. Each middle visit uses
+ *   0.1 s. A dt=0.1 call still completes one middle wave. Returns when the
+ *   middle band is empty and no far tracked individuals exist.
  */
 void update(const Vector2D& referencePoint, float deltaTime);
 ```
@@ -236,7 +252,7 @@ mp_aiManager->update(deltaTime);          // Active tier
 // ... projectiles, particles, pathfinder ...
 mp_collisionManager->update(deltaTime);   // Active tier
 
-// Background tier (power-efficient, 10Hz)
+// Coarse step: 10 Hz middle band, ~1 Hz far tracked
 mp_backgroundSimManager->update(mp_aiManager->getPlayerPosition(), deltaTime);
 ```
 
@@ -276,8 +292,9 @@ BackgroundSimulationManager::Instance().setUpdateRate(5.0f);   // 5 Hz
 BackgroundSimulationManager follows the AIManager threading pattern:
 
 `WorkerBudgetManager::shouldUseThreading(SystemType::BackgroundSim, backgroundCount)`
-is the authoritative threading decision; there is no manager-side entity-count
-threshold.
+is the authoritative threading decision for BSM visits; there is no manager-side
+entity-count threshold. Hibernated gather may thread through `ThreadSystem` and
+does not learn, reset, or hill-climb `SystemType::BackgroundSim`.
 
 ### Single-Threaded Path
 - Direct processing on main thread when WorkerBudget declines threading
@@ -315,8 +332,8 @@ backgroundRadius = halfDiagonal * 2.0f;  // Pre-loading zone
 ```
 Distance from reference point:
 ├─ 0 to activeRadius       → Active tier (full processing)
-├─ activeRadius to backgroundRadius → Background tier (10Hz)
-└─ > backgroundRadius      → Hibernated tier (no processing)
+├─ activeRadius to backgroundRadius → Background tier (10 Hz coarse step)
+└─ > backgroundRadius      → Hibernated tier (tracked ~1 Hz, anonymous 0 Hz)
 ```
 
 ## Power Efficiency
@@ -324,15 +341,15 @@ Distance from reference point:
 BackgroundSimulationManager is designed for minimal CPU usage:
 
 1. **Zero CPU when paused**: Immediate return from `update()`
-2. **No work detection**: Skips processing if no background entities
-3. **Accumulator-based timing**: Only processes at target rate (10Hz)
+2. **No work detection**: Skips processing if the middle band is empty and no far tracked individuals exist
+3. **Staggered timing**: Middle band processes at the target rate (10 Hz), sliced across frames. Far tracked visits use the 1.0 s stagger.
 4. **Tier caching**: Only recalculates tiers every 120 frames
 
 ### Typical CPU Usage
 
 | Scenario | CPU Usage |
 |----------|-----------|
-| No background entities | ~0% |
+| No middle-band entities and no far tracked individuals | ~0% |
 | 100 background entities | < 0.1% |
 | 1000 background entities | < 0.5% |
 | 10K background entities | ~1-2% |
@@ -348,6 +365,26 @@ std::cout << "Avg update: " << stats.avgUpdateMs << "ms\n";
 std::cout << "Entities: " << stats.lastEntitiesProcessed << "\n";
 std::cout << "Tier changes: " << stats.lastTierChanges << "\n";
 ```
+
+## Benchmark
+
+`tests/managers/BackgroundSimulationManagerBenchmark.cpp` times `BackgroundSimulationManager::update` only. The fixture inits ThreadSystem, EDM, Pathfinder, Collision, AI, and BackgroundSim. Production radii stay 1650 / 2200. The reference point is `(3200, 3200)`. There is no world load.
+
+Each mixed total `T` places:
+
+| Band | Count | Distance | Spawn |
+|------|-------|----------|-------|
+| Middle | `T / 2` | 1925 px | `spawnNpc` Human, even Guard / odd Villager |
+| Far tracked | `T / 4` | 2800 px | `spawnNpc` Human, even Guard / odd Villager |
+| Far anonymous | remainder | 2800 px, angle `+ π / count` | `createAnimal` Wolf Adult, no identity |
+
+Forced-step cases use `dt = 0.1` and are not frames. Frame-scaling cases use production `dt = 1/60`. Mixed rows print middle, far tracked, far anonymous, and `lastEntitiesProcessed`. That last count is the most recent `processIndexList` visit, so a mixed update that runs middle then far leaves the far visit count. The Debug time bar at mixed counts 100, 256, 500, 1000, 2500, 5000, 7500, and 10000 is production `dt=1/60` avg ≤ 10.0 ms and max ≤ 20.0 ms, and forced `dt=0.1` max ≤ 20.0 ms.
+
+`BackgroundMiddleBandProcessed` uses middle-only placement at 1000 and 5000 and requires the processed count to equal the middle-band population after one `dt=0.1` coarse step. `BackgroundMiddleCadence` uses middle-only 1000, offsets positions by 40 px, checks that one production frame visits fewer than the middle population, then runs six production `dt=1/60` frames and requires every middle creature to take exactly one 0.1 s step. `BackgroundFarCadence` offsets far tracked positions by 40 px, runs 60 production frames, then requires tracked Guards and Villagers to move toward post/home, Villager need pressure to rise, and anonymous far positions to stay put. A far visit uses `dt = 1.0`, so Guard speed 80 and Villager speed 100 overshoot the 40 px offset; the assert is advance toward the saved post or home.
+
+Threading and adaptive cases use middle-only placement and read `SystemType::BackgroundSim`.
+
+Runner: `tests/test_scripts/run_background_simulation_manager_benchmark.sh`. Result files stay `background_simulation_benchmark_<ts>.txt` and `background_simulation_benchmark_current.txt`.
 
 ## Related Documentation
 

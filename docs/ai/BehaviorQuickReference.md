@@ -5,9 +5,10 @@
 - configs live in per-variant dense pools on EDM, addressed via `BehaviorConfigRef { type, index }`
 - state lives in per-variant dense pools on EDM, sharing the same index as the config (`get<Variant>State(ref.index)`)
 - `BehaviorData` on EDM holds only shared/cross-behavior fields (no tagged union)
-- the batched hot path iterates `m_activeIndicesBuffer` in a single fused pass (emotional decay + behavior dispatch + SIMD movement), switching on per-entity `ref.type` to call typed executors (`Behaviors::executeWander`, etc.) directly
+- the batched hot path iterates `m_activeIndicesBuffer` in a single fused pass (emotional decay + need tick + autonomous selector + behavior dispatch + SIMD movement), switching on per-entity `ref.type` to call typed executors (`Behaviors::executeWander`, etc.) directly
 - transitions/messages are mediated by `AICommandBus`
-- the fused pass also ticks survival need (`Behaviors::tickNeed`) for entities with an `NpcNeedData` entry; `executeIdle` / `executeWander` call `Behaviors::shouldStartForage(ctx, type)` after their preamble to enter `Forage`
+- the fused pass ticks survival need (`Behaviors::tickNeed`) for entities with an `NpcNeedData` entry, then `tickSelectorCooldown` every entity and staggered `selectBehaviorIfNeeded` (`edmIndex % 8 == frameCounter % 8`); `executeIdle` / `executeWander` still call `Behaviors::shouldStartForage(ctx, type)` after their preamble to enter `Forage`
+- Forage episodic exits and successful harvest commit restore home via `Behaviors::restoreHomeRole` (assign-time `homeConfigs` snapshot), not `returnBehavior` + default config
 - `BehaviorContext` carries `needs` (EDM `SparseSidecar<NpcNeedData>&`) and `harvestables` (read-only, grid-bucketed `HarvestableSnapshotView` of AIManager's harvestable snapshot); workers never query `WorldResourceManager`
 - Forage harvests go through `AICommandBus::enqueueHarvest` and are committed on the main thread by `AIManager::commitQueuedHarvests()` via `HarvestCommit::commit`
 
@@ -16,8 +17,10 @@
 ```cpp
 registerDefaultBehaviors();
 hasBehavior(name);
-assignBehavior(handle, name);
-assignBehavior(handle, config);
+assignBehavior(handle, name);   // also snapshots homeConfigs + homeRole
+assignBehavior(handle, config); // same
+getHomeConfig(edmIndex);        // assign-time snapshot for restoreHomeRole
+homeWasDefaultConfig(edmIndex);
 unassignBehavior(handle);
 hasBehavior(handle);
 ```

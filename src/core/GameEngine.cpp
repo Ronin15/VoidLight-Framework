@@ -1095,6 +1095,8 @@ void GameEngine::update(float deltaTime) {
     //
     // GLOBAL SYSTEMS (Updated by GameEngine):
     // - EventManager: Global game events (weather, scene changes), batch processing
+    // - WorldResourceManager: harvest respawn tick after events, before Sound
+    //   (skipped while globally paused; stores no availability)
     // - AIManager: Parallel batch processing with internal sync (self-contained)
     // - GameStateManager: Player movement and state-specific logic (reads AI velocities)
     // - ParticleManager: Global particle system with weather integration
@@ -1116,6 +1118,12 @@ void GameEngine::update(float deltaTime) {
     }
     if (!m_running) {
         return;
+    }
+
+    // Harvest respawn runs after this frame's event drain (the previous frame's
+    // deferred HarvestResourceEvent has already cleared the tile) and before Sound.
+    if (!isGloballyPaused()) {
+        WorldResourceManager::Instance().update(deltaTime);
     }
 
     // 1.5 Sound system - advances any pending delayed music start
@@ -1174,8 +1182,9 @@ void GameEngine::update(float deltaTime) {
     }
 
     // 7. Background simulation (tier updates + entity processing)
-    // Single call handles everything: tier recalc every 60 frames,
-    // background entity processing at 10Hz when entities exist.
+    // Single call handles everything: tier recalc every 120 frames,
+    // middle-band coarse step at 10 Hz, and far tracked work at about 1 Hz
+    // when that work exists.
     // Power-efficient: immediate return when paused or no work needed.
     {
         PROFILE_MANAGER(VoidLight::ManagerPhase::BackgroundSim);

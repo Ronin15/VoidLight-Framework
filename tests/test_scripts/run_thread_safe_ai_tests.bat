@@ -20,32 +20,22 @@ cd /d "%~dp0" 2>nul
 :: Create required directories
 if not exist "..\..\test_results" mkdir "..\..\test_results"
 
-:: Set default build type
-set BUILD_TYPE=Debug
 set VERBOSE=false
 
 :: Process command-line options
 :parse_args
 if "%~1"=="" goto :done_parsing
-if /i "%~1"=="--release" (
-    set BUILD_TYPE=Release
-    shift
-    goto :parse_args
-)
 if /i "%~1"=="--verbose" (
     set VERBOSE=true
     shift
     goto :parse_args
 )
 if /i "%~1"=="--help" (
-    echo Usage: %0 [--release] [--verbose] [--help]
-    echo   --release   Run the release build of the tests
     echo   --verbose   Show detailed test output
     echo   --help      Show this help message
     exit /b 0
 )
 echo Unknown option: %1
-echo Usage: %0 [--release] [--verbose] [--help]
 exit /b 1
 
 :done_parsing
@@ -53,33 +43,14 @@ exit /b 1
 :: Run the tests
 echo Running Thread-Safe AI Manager tests...
 
-:: Determine test executable path based on build type
-if "%BUILD_TYPE%"=="Debug" (
-    set TEST_EXECUTABLE=..\..\bin\debug\thread_safe_ai_manager_tests.exe
-) else (
-    set TEST_EXECUTABLE=..\..\bin\release\thread_safe_ai_manager_tests.exe
-)
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "thread_safe_ai_manager_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
 
-:: Verify executable exists
 if not exist "!TEST_EXECUTABLE!" (
     echo Error: Test executable not found at '!TEST_EXECUTABLE!'
-    :: Attempt to find the executable
-    echo Searching for test executable...
-    set FOUND_EXECUTABLE=
-    for /r "bin" %%f in (thread_safe_ai_manager_tests.exe) do (
-        echo Found executable at: %%f
-        set TEST_EXECUTABLE=%%f
-        set FOUND_EXECUTABLE=true
-        goto :found_executable
-    )
-
-    if "!FOUND_EXECUTABLE!"=="" (
-        echo Could not find the test executable. Build may have failed or placed the executable in an unexpected location.
-        exit /b 1
-    )
+    exit /b 1
 )
-
-:found_executable
 
 :: Run tests and save output
 

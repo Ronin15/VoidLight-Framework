@@ -7,7 +7,7 @@
 standing instead). NPC memory lives in `docs/ai/NPCMemory.md`. Resource-driven
 AI exists as the Forage behavior (`docs/ai/BehaviorModes.md`), and weather/time
 scale detection, speed, and caution through `include/ai/EnvironmentModifiers.hpp`.
-Durable architecture is `CLAUDE.md` and those subsystem docs. The gaps listed
+Durable architecture is `AGENTS.md` and those subsystem docs. The gaps listed
 below (no factions, no NPC memory, resources and environment not affecting AI)
 are historical as of January 2026. Behaviors are now free functions in
 `src/ai/behaviors/*.cpp` dispatched through `include/ai/BehaviorExecutors.hpp`,
@@ -16,7 +16,7 @@ not behavior classes; the class names below refer to those behavior types.
 Analysis of SDL3 VoidLight-Framework's current capabilities and recommendations for supporting emergent gameplay systems.
 
 **Date**: January 2026
-**Status**: Analysis Complete — not a runtime contract. Durable architecture lives in `CLAUDE.md` and subsystem docs.
+**Status**: Analysis Complete — not a runtime contract. Durable architecture lives in `AGENTS.md` and subsystem docs.
 
 ---
 

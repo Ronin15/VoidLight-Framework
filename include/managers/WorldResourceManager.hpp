@@ -487,12 +487,21 @@ public:
     /**
      * @brief Signal that a harvestable's availability changed (e.g. depleted)
      *
-     * Called by HarvestCommit after the EDM depletion write. WRM stores no
-     * availability state; this only bumps the version.
+     * Called by HarvestCommit after the EDM depletion write and by
+     * HarvestRespawn after a restore. WRM stores no availability state;
+     * this only bumps the version.
      */
     void notifyHarvestableStateChanged() noexcept {
         m_harvestableVersion.fetch_add(1, std::memory_order_acq_rel);
     }
+
+    /**
+     * @brief Advance harvest respawn. Main thread.
+     *
+     * No-op when this manager is not initialized. Forwards to
+     * HarvestRespawn::tick and stores no timer, depleted index, or scarce cell.
+     */
+    void update(float deltaTime);
 
 private:
     WorldResourceManager() = default;

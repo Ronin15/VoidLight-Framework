@@ -13,8 +13,10 @@
  * HarvestCommit is the single place that depletes an EDM harvestable. It
  * validates the generation-safe handle, enforces an optional area reserve,
  * rolls the yield, writes the EDM depletion, bumps the WRM harvestable
- * version, and dispatches HarvestResourceEvent plus ScarcityEvent when the
- * area is running out. Inventory handling stays with the caller.
+ * version, and dispatches HarvestResourceEvent. ScarcityEvent is dispatched
+ * only when the area is below the threshold and HarvestRespawn accepts the
+ * 512 px cell (once per cell until that cell drops). Inventory handling stays
+ * with the caller.
  *
  * WorldResourceManager stays a registry: it only versions and counts.
  * Main-thread only.
@@ -32,9 +34,12 @@ namespace VoidLight::HarvestCommit {
 inline constexpr float HARVEST_RANGE = 48.0f;
 // Area used for reserve and scarcity counts (px).
 inline constexpr float SCARCITY_RADIUS = 512.0f;
-// A depletion leaving fewer than this many available nodes emits ScarcityEvent.
+// Below this available count, a depletion may emit ScarcityEvent.
+// HarvestRespawn emits once per 512 px cell until that cell drops.
 inline constexpr size_t SCARCITY_THRESHOLD = 2;
-// NPC harvests never leave fewer than this many available nodes in the area.
+// Standing NPC floor shared by commit and the forage candidate filter.
+// Respawn refills nodes above this floor. NPCs cannot take the seed node;
+// the player passes 0.
 inline constexpr size_t NPC_HARVEST_RESERVE = 1;
 
 struct HarvestYield {

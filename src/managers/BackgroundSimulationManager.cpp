@@ -4,13 +4,92 @@
  */
 
 #include "managers/BackgroundSimulationManager.hpp"
+#include "ai/BehaviorExecutors.hpp"
+#include "ai/BehaviorStateData.hpp"
+#include "ai/EnvironmentModifiers.hpp"
+#include "ai/FactionStance.hpp"
 #include "core/Logger.hpp"
 #include "core/ThreadSystem.hpp"
 #include "core/WorkerBudget.hpp"
+#include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
+#include "managers/PathfinderManager.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <format>
+
+namespace {
+
+// Same axis clamp as AIManager::update movement. A clamped axis zeroes that
+// velocity component. Coarse forage travel is clamped.
+void clampBackgroundPosition(TransformData& transform, const EntityHotData& hot,
+    float worldWidth, float worldHeight) {
+    const float halfW = hot.halfWidth;
+    const float halfH = hot.halfHeight;
+    float minX = halfW;
+    float maxX = worldWidth - halfW;
+    float minY = halfH;
+    float maxY = worldHeight - halfH;
+    if (maxX < minX) {
+        minX = worldWidth * 0.5f;
+        maxX = minX;
+    }
+    if (maxY < minY) {
+        minY = worldHeight * 0.5f;
+        maxY = minY;
+    }
+
+    const float x = transform.position.getX();
+    const float y = transform.position.getY();
+    const float clampedX = std::clamp(x, minX, maxX);
+    const float clampedY = std::clamp(y, minY, maxY);
+    transform.position.setX(clampedX);
+    transform.position.setY(clampedY);
+    if (clampedX != x) {
+        transform.velocity.setX(0.0f);
+    }
+    if (clampedY != y) {
+        transform.velocity.setY(0.0f);
+    }
+}
+
+float coarseMoveSpeed(EntityDataManager& edm, size_t index, float moveSpeedScale) {
+    float moveSpeed = edm.getBehaviorData(index).moveSpeed;
+    if (moveSpeed == 0.0f) {
+        moveSpeed = edm.getCharacterDataByIndex(index).moveSpeed;
+    }
+    return moveSpeed * moveSpeedScale;
+}
+
+bool integrateToward(TransformData& transform, const Vector2D& goal, float speed,
+    float deltaTime, float arrivalRadius) {
+    const Vector2D offset = goal - transform.position;
+    const float distance = offset.length();
+    if (distance <= arrivalRadius || distance <= 0.001f) {
+        transform.velocity = Vector2D(0.0f, 0.0f);
+        return true;
+    }
+    transform.velocity = offset.normalized() * speed;
+    transform.position = transform.position + (transform.velocity * deltaTime);
+    return false;
+}
+
+void coastVelocity(TransformData& transform, float deltaTime) {
+    constexpr float VELOCITY_DECAY = 0.98f;
+    constexpr float MIN_VELOCITY_SQ = 0.1f;
+    const float velX = transform.velocity.getX();
+    const float velY = transform.velocity.getY();
+    const float velMagSq = velX * velX + velY * velY;
+    if (velMagSq > MIN_VELOCITY_SQ) {
+        transform.position = transform.position + (transform.velocity * deltaTime);
+        transform.velocity = transform.velocity * VELOCITY_DECAY;
+    } else {
+        transform.velocity = Vector2D(0.0f, 0.0f);
+    }
+}
+
+} // namespace
 
 
 // ============================================================================
@@ -34,12 +113,25 @@ bool BackgroundSimulationManager::init() {
     m_tiersDirty.store(true, std::memory_order_release);
     m_referencePointSet = false;
     m_framesSinceTierUpdate = 0;
-    m_accumulator = 0.0;
-    m_hasNonActiveEntities.store(false, std::memory_order_release);
+    m_moveSpeedScale = 1.0f;
+    m_cautionScale = 1.0f;
+    m_worldWidth = 32000.0f;
+    m_worldHeight = 32000.0f;
+    m_hasCoarseWork.store(false, std::memory_order_release);
     m_globallyPaused.store(false, std::memory_order_release);
+    m_middleCursor = 0;
+    m_middleVisitCarry = 0.0f;
+    m_farCursor = 0;
+    m_farVisitCarry = 0.0f;
+    m_seenIdentityEpoch = 0;
+    m_farListDirty = true;
+    m_aiCachesReady = false;
 
     // Reserve buffers
     m_backgroundIndices.reserve(10000); // Expect up to 10K background entities
+    m_middleVisitIndices.reserve(10000);
+    m_farTrackedIndices.reserve(10000);
+    m_farVisitIndices.reserve(10000);
     m_batchFutures.reserve(16); // Reasonable batch count
 
     m_initialized.store(true, std::memory_order_release);
@@ -63,6 +155,23 @@ void BackgroundSimulationManager::clean() {
     // Clear buffers
     m_backgroundIndices.clear();
     m_backgroundIndices.shrink_to_fit();
+    m_middleVisitIndices.clear();
+    m_middleVisitIndices.shrink_to_fit();
+    m_middleCursor = 0;
+    m_middleVisitCarry = 0.0f;
+    m_farTrackedIndices.clear();
+    m_farTrackedIndices.shrink_to_fit();
+    m_farVisitIndices.clear();
+    m_farVisitIndices.shrink_to_fit();
+    m_farCursor = 0;
+    m_farVisitCarry = 0.0f;
+    m_farListDirty = true;
+    m_aiCachesReady = false;
+
+    m_moveSpeedScale = 1.0f;
+    m_cautionScale = 1.0f;
+    m_worldWidth = 32000.0f;
+    m_worldHeight = 32000.0f;
 
     m_initialized.store(false, std::memory_order_release);
     BGSIM_INFO("BackgroundSimulationManager cleaned up");
@@ -72,10 +181,22 @@ void BackgroundSimulationManager::prepareForStateTransition() {
     BGSIM_INFO("Preparing for state transition...");
     waitForAsyncCompletion();
     m_backgroundIndices.clear();
+    m_middleVisitIndices.clear();
+    m_middleCursor = 0;
+    m_middleVisitCarry = 0.0f;
+    m_farTrackedIndices.clear();
+    m_farVisitIndices.clear();
+    m_farCursor = 0;
+    m_farVisitCarry = 0.0f;
+    m_farListDirty = true;
+    m_aiCachesReady = false;
     m_tiersDirty.store(true, std::memory_order_release);
     m_framesSinceTierUpdate = 0;
     m_referencePointSet = false; // Force reference point update on next state
-    m_accumulator = 0.0; // Reset timing for clean start
+    m_moveSpeedScale = 1.0f;
+    m_cautionScale = 1.0f;
+    m_worldWidth = 32000.0f;
+    m_worldHeight = 32000.0f;
     BGSIM_INFO("State transition preparation complete");
 }
 
@@ -92,7 +213,7 @@ void BackgroundSimulationManager::update(const Vector2D& referencePoint, float d
         return; // Complete skip - zero CPU cycles when paused
     }
 
-    // === PHASE 1: Periodic tier recalculation (every 60 frames) ===
+    // === PHASE 1: Periodic tier recalculation (every 120 frames) ===
     m_framesSinceTierUpdate++;
     bool needsTierUpdate = m_tiersDirty.load(std::memory_order_acquire) ||
         m_framesSinceTierUpdate >= TIER_UPDATE_INTERVAL;
@@ -102,80 +223,112 @@ void BackgroundSimulationManager::update(const Vector2D& referencePoint, float d
         updateTiers();
         m_framesSinceTierUpdate = 0;
         m_tiersDirty.store(false, std::memory_order_release);
-
-        // Update work flag based on tier results
-        const auto& edm = EntityDataManager::Instance();
-        auto backgroundSpan = edm.getBackgroundIndices();
-        m_hasNonActiveEntities.store(!backgroundSpan.empty(), std::memory_order_release);
+        m_farListDirty = true;
     }
 
-    // === PHASE 2: Background entity processing (10Hz, only if work exists) ===
-    if (!m_hasNonActiveEntities.load(std::memory_order_acquire)) {
-        return; // No background entities - skip processing entirely
+    auto& edm = EntityDataManager::Instance();
+    if (m_farListDirty || edm.actorIdentityEpoch() != m_seenIdentityEpoch) {
+        rebuildFarTrackedIndices();
     }
 
-    // Accumulator pattern for 10Hz updates
-    m_accumulator += deltaTime;
-    while (m_accumulator >= m_updateInterval) {
-        m_accumulator -= m_updateInterval;
-        processBackgroundEntities(m_updateInterval);
+    const auto backgroundSpan = edm.getBackgroundIndices();
+    m_hasCoarseWork.store(!backgroundSpan.empty() || !m_farTrackedIndices.empty(),
+        std::memory_order_release);
+
+    // === PHASE 2: Coarse step (middle 10 Hz, far ~1 Hz) ===
+    if (!m_hasCoarseWork.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    m_aiCachesReady = false;
+    if (AIManager::Instance().isInitialized()) {
+        AIManager::Instance().publishCoarseFrameCaches();
+        m_aiCachesReady = true;
+    }
+    publishBackgroundFrameCaches();
+
+    if (deltaTime > 0.0f) {
+        processMiddleBand(deltaTime);
+        processFarTracked(deltaTime);
+    }
+
+    commitCoarseCommandBus();
+}
+
+void BackgroundSimulationManager::publishBackgroundFrameCaches() {
+    m_moveSpeedScale = 1.0f;
+    m_cautionScale = 1.0f;
+    if (AIManager::Instance().isInitialized()) {
+        const EnvironmentSnapshot& snapshot = AIManager::Instance().getEnvironmentSnapshot();
+        m_moveSpeedScale = snapshot.moveSpeedScale;
+        m_cautionScale = snapshot.cautionScale;
+    }
+
+    m_worldWidth = 32000.0f;
+    m_worldHeight = 32000.0f;
+    PathfinderManager& pathfinder = PathfinderManager::Instance();
+    if (pathfinder.isInitialized()) {
+        float width = 0.0f;
+        float height = 0.0f;
+        if (pathfinder.getCachedWorldBounds(width, height) && width > 0.0f && height > 0.0f) {
+            m_worldWidth = width;
+            m_worldHeight = height;
+        }
     }
 }
 
-void BackgroundSimulationManager::processBackgroundEntities(float fixedDeltaTime) {
+void BackgroundSimulationManager::rebuildFarTrackedIndices() {
+    auto& edm = EntityDataManager::Instance();
+    const auto hibernated = edm.getHibernatedIndices();
+    m_farTrackedIndices.clear();
+    for (size_t index : hibernated) {
+        const auto& hot = edm.getHotDataByIndex(index);
+        if (!hot.isAlive() || hot.kind != EntityKind::NPC) {
+            continue;
+        }
+        if (edm.isTrackedActor(index)) {
+            m_farTrackedIndices.push_back(index);
+        }
+    }
+    if (m_farCursor >= m_farTrackedIndices.size()) {
+        m_farCursor = 0;
+    }
+    m_seenIdentityEpoch = edm.actorIdentityEpoch();
+    m_farListDirty = false;
+}
+
+void BackgroundSimulationManager::processIndexList(float deltaTime,
+    std::vector<size_t>& indices) {
     auto t0 = std::chrono::steady_clock::now();
-
-    // Get background tier indices from EntityDataManager
-    // Note: Tier updates now happen in unified update() method
-    const auto& edm = EntityDataManager::Instance();
-    auto backgroundSpan = edm.getBackgroundIndices();
-
-    if (backgroundSpan.empty()) {
+    const size_t entityCount = indices.size();
+    if (entityCount == 0) {
         m_perf.lastEntitiesProcessed = 0;
         m_perf.lastUpdateMs = 0.0;
         return;
     }
 
-    // Copy to local buffer (span may be invalidated during processing)
-    m_backgroundIndices.clear();
-    m_backgroundIndices.insert(m_backgroundIndices.end(),
-        backgroundSpan.begin(), backgroundSpan.end());
-
-    // Use background indices directly - processBatch already filters by kind/alive.
-    // WorkerBudget learns from the full background count (close enough for threading decisions).
-    const size_t entityCount = m_backgroundIndices.size();
-
-    // Use centralized WorkerBudgetManager for smart worker allocation (follows AIManager pattern)
     auto& budgetMgr = VoidLight::WorkerBudgetManager::Instance();
-
-    // Decide threading strategy first using adaptive threshold from WorkerBudget
-    // WorkerBudget is the AUTHORITATIVE source - no manager overrides
     auto decision = budgetMgr.shouldUseThreading(
         VoidLight::SystemType::BackgroundSim, entityCount);
     bool useThreading = decision.shouldThread;
-
     size_t actualBatchCount = 1;
-
-    // Per-path timing: single-threaded feeds threshold learning, batch feeds hill-climbing
     std::chrono::steady_clock::time_point batchStart;
     std::chrono::steady_clock::time_point batchEnd;
 
     if (useThreading) {
-        // Compute batch strategy (not timed — only actual work is timed)
         size_t optimalWorkerCount = budgetMgr.getOptimalWorkers(
             VoidLight::SystemType::BackgroundSim, entityCount);
         auto [batchCount, batchSize] = budgetMgr.getBatchStrategy(
             VoidLight::SystemType::BackgroundSim, entityCount, optimalWorkerCount);
-
         batchStart = std::chrono::steady_clock::now();
-        processMultiThreaded(fixedDeltaTime, m_backgroundIndices, batchCount, batchSize);
+        processMultiThreaded(deltaTime, indices, batchCount, batchSize);
         batchEnd = std::chrono::steady_clock::now();
         m_perf.lastWasThreaded = true;
         m_perf.lastBatchCount = batchCount;
         actualBatchCount = batchCount;
     } else {
         batchStart = std::chrono::steady_clock::now();
-        processSingleThreaded(fixedDeltaTime, m_backgroundIndices);
+        processSingleThreaded(deltaTime, indices);
         batchEnd = std::chrono::steady_clock::now();
         m_perf.lastWasThreaded = false;
         m_perf.lastBatchCount = 1;
@@ -184,24 +337,90 @@ void BackgroundSimulationManager::processBackgroundEntities(float fixedDeltaTime
     auto t1 = std::chrono::steady_clock::now();
     double elapsedMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     double batchMs = std::chrono::duration<double, std::milli>(batchEnd - batchStart).count();
-
     m_perf.lastEntitiesProcessed = entityCount;
     m_perf.lastUpdateMs = elapsedMs;
     m_perf.updateAverage(elapsedMs);
-
-    // Report ONLY batch time for adaptive tuning (not index retrieval/threading decision)
     budgetMgr.reportExecution(VoidLight::SystemType::BackgroundSim,
-        entityCount, useThreading,
-        actualBatchCount, batchMs);
+        entityCount, useThreading, actualBatchCount, batchMs);
+}
 
-    VOIDLIGHT_DEBUG_ONLY(
-        // Rolling log every 60 seconds (600 updates at 10Hz)
-        if (m_perf.totalUpdates % 600 == 0) {
-            BGSIM_DEBUG(std::format(
-                "Entities: {}, Avg: {:.2f}ms [{}]",
-                entityCount, m_perf.avgUpdateMs,
-                useThreading ? std::format("{} batches", actualBatchCount) : "single"));
-        })
+void BackgroundSimulationManager::processMiddleBand(float deltaTime) {
+    auto& edm = EntityDataManager::Instance();
+    const auto backgroundSpan = edm.getBackgroundIndices();
+    m_backgroundIndices.clear();
+    m_backgroundIndices.insert(m_backgroundIndices.end(),
+        backgroundSpan.begin(), backgroundSpan.end());
+
+    const size_t middleCount = m_backgroundIndices.size();
+    if (middleCount == 0) {
+        m_middleCursor = 0;
+        m_middleVisitCarry = 0.0f;
+        return;
+    }
+    if (m_middleCursor >= middleCount) {
+        m_middleCursor = 0;
+    }
+
+    m_middleVisitCarry += deltaTime * static_cast<float>(middleCount) / m_updateInterval;
+    const size_t visit = static_cast<size_t>(std::floor(m_middleVisitCarry));
+    m_middleVisitCarry -= static_cast<float>(visit);
+    if (visit == 0) {
+        return;
+    }
+
+    m_middleVisitIndices.clear();
+    for (size_t i = 0; i < visit; ++i) {
+        m_middleVisitIndices.push_back(m_backgroundIndices[m_middleCursor]);
+        m_middleCursor = (m_middleCursor + 1) % middleCount;
+    }
+    if (m_aiCachesReady) {
+        AIManager::Instance().publishFearContagionSnapshot(
+            m_middleVisitIndices, m_updateInterval);
+        AIManager::Instance().publishCoarseVisitSources(m_middleVisitIndices);
+    }
+    processIndexList(m_updateInterval, m_middleVisitIndices);
+    if (m_aiCachesReady) {
+        Behaviors::pushFearContagionToHibernated(
+            m_middleVisitIndices, m_updateInterval, 0, false);
+    }
+}
+
+void BackgroundSimulationManager::processFarTracked(float deltaTime) {
+    const size_t farCount = m_farTrackedIndices.size();
+    if (farCount == 0) {
+        return;
+    }
+
+    m_farVisitCarry += deltaTime * static_cast<float>(farCount) / FAR_INTERVAL_SECONDS;
+    const size_t visit = static_cast<size_t>(std::floor(m_farVisitCarry));
+    m_farVisitCarry -= static_cast<float>(visit);
+    if (visit == 0) {
+        return;
+    }
+
+    m_farVisitIndices.clear();
+    for (size_t i = 0; i < visit; ++i) {
+        m_farVisitIndices.push_back(m_farTrackedIndices[m_farCursor]);
+        m_farCursor = (m_farCursor + 1) % farCount;
+    }
+    if (m_aiCachesReady) {
+        AIManager::Instance().publishFearContagionSnapshot(
+            m_farVisitIndices, FAR_INTERVAL_SECONDS);
+        AIManager::Instance().publishCoarseVisitSources(m_farVisitIndices);
+    }
+    processIndexList(FAR_INTERVAL_SECONDS, m_farVisitIndices);
+    if (m_aiCachesReady) {
+        Behaviors::pushFearContagionToHibernated(
+            m_farVisitIndices, FAR_INTERVAL_SECONDS, 0, false);
+    }
+}
+
+void BackgroundSimulationManager::commitCoarseCommandBus() {
+    if (!AIManager::Instance().isInitialized()) {
+        return;
+    }
+    AIManager::Instance().commitQueuedHarvests();
+    AIManager::Instance().commitQueuedBehaviorTransitions();
 }
 
 void BackgroundSimulationManager::waitForAsyncCompletion() {
@@ -328,7 +547,7 @@ void BackgroundSimulationManager::processBatch(float deltaTime,
 
         switch (hot.kind) {
             case EntityKind::NPC:
-                simulateNPC(deltaTime, index);
+                simulateCoarseNPC(deltaTime, index);
                 break;
             case EntityKind::DroppedItem:
                 simulateItem(deltaTime, index);
@@ -345,34 +564,228 @@ void BackgroundSimulationManager::processBatch(float deltaTime,
 // TYPE-SPECIFIC SIMPLIFIED SIMULATION
 // ============================================================================
 
-void BackgroundSimulationManager::simulateNPC(float deltaTime, size_t index) {
+void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t index) {
     auto& edm = EntityDataManager::Instance();
-    auto& transform = edm.getTransformByIndex(index);
+    auto& hot = edm.getHotDataByIndex(index);
+    auto& transform = hot.transform;
 
-    // Simplified NPC simulation for background tier:
-    // - Apply basic velocity to position (no collision detection)
-    // - Gradual velocity decay (simulates slowing down)
-    // - No AI behavior execution (too expensive)
-
-    // Store previous position for interpolation (if entity becomes Active again)
     transform.previousPosition = transform.position;
 
-    // Apply velocity with decay
-    constexpr float VELOCITY_DECAY = 0.98f; // 2% decay per frame
-    constexpr float MIN_VELOCITY_SQ = 0.1f; // Stop if velocity is negligible
+    const bool memoryValid = edm.hasMemoryData(index);
+    if (memoryValid) {
+        edm.updateEmotionalDecay(index, deltaTime);
+    }
 
-    float velMagSq = transform.velocity.getX() * transform.velocity.getX() +
-        transform.velocity.getY() * transform.velocity.getY();
+    const bool aiReady = m_aiCachesReady && AIManager::Instance().isInitialized();
+    const BehaviorConfigRef configRef = edm.getBehaviorConfigRef(index);
+    const bool registered = edm.hasBehaviorData(index) &&
+        configRef.type != BehaviorType::None && configRef.type != BehaviorType::COUNT;
 
-    if (velMagSq > MIN_VELOCITY_SQ) {
-        // Apply velocity to position
-        transform.position = transform.position + (transform.velocity * deltaTime);
+    if (aiReady && registered && memoryValid) {
+        Behaviors::applyFearContagion(index, deltaTime);
 
-        // Decay velocity
-        transform.velocity = transform.velocity * VELOCITY_DECAY;
-    } else {
-        // Stop movement
-        transform.velocity = Vector2D(0.0f, 0.0f);
+        auto& ai = AIManager::Instance();
+        auto& behaviorData = edm.getBehaviorData(index);
+        PathData* pathData = &edm.getPathData(index);
+        auto& memoryData = edm.getMemoryData(index);
+        const CharacterData& characterData = edm.getCharacterDataByIndex(index);
+        const bool factionInRange = characterData.faction < AIManager::MAX_FACTIONS;
+        const auto& stanceRow = factionInRange
+            ? ai.getFactionStanceRow(characterData.faction)
+            : kNeutralFactionStanceRow;
+        const bool hasHostileInRow = factionInRange && ai.factionRowHasHostile(characterData.faction);
+        const bool wildlife = characterData.category == CreatureCategory::Monster ||
+            characterData.category == CreatureCategory::Animal;
+        const bool hostileTowardPlayer = ai.isCoarsePlayerValid() && (wildlife ? ai.isCreatureHostileTowardPlayer(index) : (factionInRange && ai.isFactionHostileTowardPlayer(characterData.faction)));
+
+        BehaviorContext ctx(
+            transform, hot, edm.getHandle(index).getId(), index, deltaTime,
+            ai.getCoarsePlayerHandle(), ai.getCoarsePlayerPosition(),
+            ai.getCoarsePlayerVelocity(), ai.isCoarsePlayerValid(),
+            behaviorData, pathData, memoryData, characterData,
+            0.0f, 0.0f, m_worldWidth, m_worldHeight, true, ai.getCoarseGameTime(),
+            stanceRow, hostileTowardPlayer, hasHostileInRow,
+            edm.knockbackSidecar(), edm.npcNeedSidecar(),
+            ai.getEnvironmentSnapshot(), ai.getHarvestableSnapshotView());
+
+        Behaviors::tickSelectorCooldown(memoryData, deltaTime);
+        (void)Behaviors::selectBehaviorIfNeeded(ctx);
+    }
+
+    if (NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(index))) {
+        Behaviors::tickNeed(*need, deltaTime);
+    }
+
+    const float speed = coarseMoveSpeed(edm, index, m_moveSpeedScale);
+    bool integrated = false;
+
+    switch (configRef.type) {
+        case BehaviorType::Patrol: {
+            VoidLight::PatrolStateData& patrol = edm.getPatrolState(configRef.index);
+            const VoidLight::PatrolBehaviorConfig& config = edm.getPatrolConfig(configRef.index);
+            const Vector2D target = patrol.patrolTargets[patrol.currentPatrolIndex % 4];
+            const float dwell = applyCautionScale(config.waypointCooldown, m_cautionScale);
+            if (integrateToward(transform, target, speed, deltaTime, config.waypointReachedRadius)) {
+                patrol.patrolMoveTimer += deltaTime;
+                if (patrol.patrolMoveTimer >= dwell) {
+                    patrol.currentPatrolIndex = (patrol.currentPatrolIndex + 1) % 4;
+                    patrol.patrolMoveTimer = 0.0f;
+                    patrol.currentPatrolTarget = patrol.patrolTargets[patrol.currentPatrolIndex];
+                }
+            } else {
+                integrated = true;
+            }
+            break;
+        }
+        case BehaviorType::Forage: {
+            auto& behaviorData = edm.getBehaviorData(index);
+            auto& memoryData = edm.getMemoryData(index);
+            const CharacterData& characterData = edm.getCharacterDataByIndex(index);
+            PathData* pathData = &edm.getPathData(index);
+            const bool factionInRange = characterData.faction < AIManager::MAX_FACTIONS;
+            const auto& stanceRow = (aiReady && factionInRange)
+                ? AIManager::Instance().getFactionStanceRow(characterData.faction)
+                : kNeutralFactionStanceRow;
+            EnvironmentSnapshot env{};
+            HarvestableSnapshotView harvestables{};
+            EntityHandle playerHandle{};
+            Vector2D playerPos{};
+            Vector2D playerVel{};
+            bool playerValid = false;
+            float gameTime = 0.0f;
+            bool hostileTowardPlayer = false;
+            bool hasHostileInRow = false;
+            if (aiReady) {
+                auto& ai = AIManager::Instance();
+                env = ai.getEnvironmentSnapshot();
+                harvestables = ai.getHarvestableSnapshotView();
+                playerHandle = ai.getCoarsePlayerHandle();
+                playerPos = ai.getCoarsePlayerPosition();
+                playerVel = ai.getCoarsePlayerVelocity();
+                playerValid = ai.isCoarsePlayerValid();
+                gameTime = ai.getCoarseGameTime();
+                const bool wildlife = characterData.category == CreatureCategory::Monster ||
+                    characterData.category == CreatureCategory::Animal;
+                hostileTowardPlayer = playerValid && (wildlife ? ai.isCreatureHostileTowardPlayer(index) : (factionInRange && ai.isFactionHostileTowardPlayer(characterData.faction)));
+                hasHostileInRow = factionInRange && ai.factionRowHasHostile(characterData.faction);
+            }
+            env.moveSpeedScale = m_moveSpeedScale;
+            BehaviorContext ctx(
+                transform, hot, edm.getHandle(index).getId(), index, deltaTime,
+                playerHandle, playerPos, playerVel, playerValid,
+                behaviorData, pathData, memoryData, characterData,
+                0.0f, 0.0f, m_worldWidth, m_worldHeight, true, gameTime,
+                stanceRow, hostileTowardPlayer, hasHostileInRow,
+                edm.knockbackSidecar(), edm.npcNeedSidecar(), env, harvestables);
+            Behaviors::advanceCoarseForage(ctx, edm.getForageConfig(configRef.index),
+                edm.getForageState(configRef.index));
+            if (transform.velocity.lengthSquared() > 0.0f) {
+                transform.position = transform.position + (transform.velocity * deltaTime);
+                integrated = true;
+            }
+            break;
+        }
+        case BehaviorType::Guard: {
+            const Vector2D goal = edm.getGuardState(configRef.index).assignedPosition;
+            integrated = !integrateToward(transform, goal, speed, deltaTime, GUARD_ARRIVAL_RADIUS);
+            break;
+        }
+        case BehaviorType::Idle: {
+            const VoidLight::IdleStateData& idle = edm.getIdleState(configRef.index);
+            if (idle.initialized) {
+                integrated = !integrateToward(transform, idle.originalPosition, speed, deltaTime, 0.001f);
+            } else {
+                transform.velocity = Vector2D(0.0f, 0.0f);
+            }
+            break;
+        }
+        case BehaviorType::Wander: {
+            if (const NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(index))) {
+                integrated = !integrateToward(transform, need->home, speed, deltaTime, 0.001f);
+            } else {
+                coastVelocity(transform, deltaTime);
+                integrated = true;
+            }
+            break;
+        }
+        case BehaviorType::Chase: {
+            const VoidLight::ChaseStateData& chase = edm.getChaseState(configRef.index);
+            bool haveGoal = false;
+            Vector2D goal{};
+            if (chase.isChasing) {
+                goal = chase.lastKnownTargetPos;
+                haveGoal = true;
+            } else if (aiReady && AIManager::Instance().isCoarsePlayerValid()) {
+                goal = AIManager::Instance().getCoarsePlayerPosition();
+                haveGoal = true;
+            }
+            if (haveGoal) {
+                integrated = !integrateToward(transform, goal, speed, deltaTime, 0.001f);
+            } else {
+                transform.velocity = Vector2D(0.0f, 0.0f);
+            }
+            break;
+        }
+        case BehaviorType::Attack: {
+            const VoidLight::AttackStateData& attack = edm.getAttackState(configRef.index);
+            Vector2D goal{};
+            bool haveGoal = false;
+            if (attack.hasTarget) {
+                goal = attack.lastTargetPosition;
+                haveGoal = true;
+            } else if (aiReady && AIManager::Instance().isCoarsePlayerValid()) {
+                goal = AIManager::Instance().getCoarsePlayerPosition();
+                haveGoal = true;
+            }
+            if (haveGoal) {
+                integrated = !integrateToward(transform, goal, speed, deltaTime, 0.001f);
+            } else {
+                transform.velocity = Vector2D(0.0f, 0.0f);
+            }
+            break;
+        }
+        case BehaviorType::Flee: {
+            const VoidLight::FleeStateData& flee = edm.getFleeState(configRef.index);
+            bool haveThreat = false;
+            Vector2D threat{};
+            if (flee.hasValidThreat) {
+                threat = flee.lastThreatPosition;
+                haveThreat = true;
+            } else if (aiReady && AIManager::Instance().isCoarsePlayerValid()) {
+                threat = AIManager::Instance().getCoarsePlayerPosition();
+                haveThreat = true;
+            }
+            if (haveThreat) {
+                Vector2D away = transform.position - threat;
+                if (away.lengthSquared() <= 0.0001f) {
+                    away = Vector2D(1.0f, 0.0f);
+                }
+                const float step = std::max(speed * deltaTime, 1.0f);
+                const Vector2D goal = transform.position + away.normalized() * step;
+                integrated = !integrateToward(transform, goal, speed, deltaTime, 0.001f);
+            } else {
+                transform.velocity = Vector2D(0.0f, 0.0f);
+            }
+            break;
+        }
+        case BehaviorType::Follow: {
+            const VoidLight::FollowStateData& follow = edm.getFollowState(configRef.index);
+            if (follow.isFollowing) {
+                integrated = !integrateToward(
+                    transform, follow.lastTargetPosition, speed, deltaTime, 0.001f);
+            } else {
+                transform.velocity = Vector2D(0.0f, 0.0f);
+            }
+            break;
+        }
+        default:
+            coastVelocity(transform, deltaTime);
+            integrated = true;
+            break;
+    }
+
+    if (integrated) {
+        clampBackgroundPosition(transform, hot, m_worldWidth, m_worldHeight);
     }
 }
 

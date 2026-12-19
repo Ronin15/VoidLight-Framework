@@ -7,6 +7,7 @@
 #define WORLD_DATA_HPP
 
 #include <cstdint>
+#include <span>
 #include <vector>
 #include <string>
 #include <iostream>
@@ -225,6 +226,22 @@ struct WorldData {
     std::string worldId;
     std::vector<std::vector<Tile>> grid;
     std::vector<SettlementRecord> settlements;
+
+    // Packed discovery chunks. Chunk edge is 8 tiles. Bits are least-significant
+    // first: bit (chunkIndex % 8) of byte (chunkIndex / 8),
+    // chunkIndex = chunkY * discoveryChunksX + chunkX.
+    int discoveryChunksX{0};
+    int discoveryChunksY{0};
+    std::vector<uint8_t> discovery;
+
+    void allocateDiscovery(int tileWidth, int tileHeight);
+    void clearDiscovery();
+    // Marks the player's chunk and the eight in-grid neighbors.
+    // False when the tile's chunk is outside the grid, or when no bit flips.
+    [[nodiscard]] bool markExploredNeighborhood(int tileX, int tileY);
+    // Empty worldId leaves bits (version-1 save). Mismatched id or size clears.
+    [[nodiscard]] bool restoreDiscovery(const std::string& worldId, int chunksX, int chunksY,
+        std::span<const uint8_t> bytes);
 };
 
 }

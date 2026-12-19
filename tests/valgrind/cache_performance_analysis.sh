@@ -6,9 +6,9 @@
 set -u
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "${PROJECT_ROOT}/tests/test_scripts/find_built_binary.sh"
 source "${PROJECT_ROOT}/tests/valgrind/valgrind_targets.sh"
 
-BUILD_TYPE=""
 TIMEOUT_SECONDS=300
 INCLUDE_BENCHMARKS=false
 TARGETS=()
@@ -25,28 +25,17 @@ show_help() {
 Usage: $0 [options]
 
 Options:
-  --debug              Use bin/debug test executables
-  --profile            Use bin/profile test executables
   --benchmarks         Include benchmark executables
   --target <name>      Run one executable name from the target manifest
   --timeout <seconds>  Per-target timeout (default: ${TIMEOUT_SECONDS})
   --help, -h           Show this help
 
-By default this script uses bin/profile when it exists, otherwise bin/debug.
 Cachegrind is a performance profiling tool; it is not a memory-safety gate.
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --debug)
-            BUILD_TYPE="debug"
-            shift
-            ;;
-        --profile)
-            BUILD_TYPE="profile"
-            shift
-            ;;
         --benchmarks)
             INCLUDE_BENCHMARKS=true
             shift
@@ -79,14 +68,6 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ -z "${BUILD_TYPE}" ]]; then
-    if [[ -d "${PROJECT_ROOT}/bin/profile" ]]; then
-        BUILD_TYPE="profile"
-    else
-        BUILD_TYPE="debug"
-    fi
-fi
-
 if [[ ${#TARGETS[@]} -eq 0 ]]; then
     TARGETS=("${VALGRIND_CACHE_TARGETS[@]}")
     if [[ "${INCLUDE_BENCHMARKS}" == true ]]; then
@@ -94,10 +75,9 @@ if [[ ${#TARGETS[@]} -eq 0 ]]; then
     fi
 fi
 
-BIN_DIR="${PROJECT_ROOT}/bin/${BUILD_TYPE}"
 RESULTS_DIR="${PROJECT_ROOT}/test_results/valgrind/cachegrind"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
-REPORT_FILE="${RESULTS_DIR}/cachegrind_report_${BUILD_TYPE}_${TIMESTAMP}.md"
+REPORT_FILE="${RESULTS_DIR}/cachegrind_report_current_${TIMESTAMP}.md"
 mkdir -p "${RESULTS_DIR}/raw" "${RESULTS_DIR}/annotations"
 
 if ! command -v valgrind >/dev/null 2>&1; then
@@ -105,16 +85,11 @@ if ! command -v valgrind >/dev/null 2>&1; then
     exit 2
 fi
 
-if [[ ! -d "${BIN_DIR}" ]]; then
-    echo -e "${RED}ERROR: build output directory not found: ${BIN_DIR}${NC}" >&2
-    exit 2
-fi
-
 {
     echo "# Cachegrind Performance Report"
     echo ""
     echo "- Generated: $(date)"
-    echo "- Build: ${BUILD_TYPE}"
+    echo "- Build: current"
     echo "- Tool: $(valgrind --version 2>/dev/null || echo unknown)"
     echo ""
     echo "| Target | Status | I1 miss | D1 miss | LL miss | Branch miss | Assessment | Action | Output |"
@@ -122,7 +97,7 @@ fi
 } > "${REPORT_FILE}"
 
 echo -e "${BOLD}VoidLight Cachegrind analysis${NC}"
-echo -e "Build: ${CYAN}${BUILD_TYPE}${NC}"
+echo -e "Build: ${CYAN}current${NC}"
 echo -e "Targets: ${CYAN}${#TARGETS[@]}${NC}"
 echo -e "Report: ${CYAN}${REPORT_FILE}${NC}"
 echo ""
@@ -184,7 +159,8 @@ cache_assessment() {
 
 run_target() {
     local executable="$1"
-    local exe_path="${BIN_DIR}/${executable}"
+    local exe_path
+    exe_path="$(find_built_binary "${PROJECT_ROOT}" "${executable}")" || exe_path=""
     local out_file="${RESULTS_DIR}/raw/${executable}.cachegrind.out"
     local log_file="${RESULTS_DIR}/raw/${executable}.cachegrind.log"
     local annotation_file="${RESULTS_DIR}/annotations/${executable}.cachegrind.txt"

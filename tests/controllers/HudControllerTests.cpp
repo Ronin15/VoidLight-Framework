@@ -11,14 +11,21 @@
 #include "entities/Player.hpp"
 #include "events/EntityEvents.hpp"
 #include "events/ResourceChangeEvent.hpp"
+#include "managers/AIManager.hpp"
+#include "managers/CollisionManager.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/EventManager.hpp"
 #include "managers/GameTimeManager.hpp"
+#include "managers/PathfinderManager.hpp"
 #include "managers/ProjectileManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
 #include "managers/UIManager.hpp"
+#include "managers/WorldManager.hpp"
+#include "managers/WorldResourceManager.hpp"
+#include "world/WorldData.hpp"
 #include "../events/EventManagerTestAccess.hpp"
 #include <format>
+#include <string>
 
 class HudControllerFixture {
 public:
@@ -63,6 +70,10 @@ protected:
     }
 };
 
+bool sameColor(const SDL_Color& color, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    return color.r == r && color.g == g && color.b == b && color.a == a;
+}
+
 bool sameRect(const UIRect& lhs, const UIRect& rhs) {
     return lhs.x == rhs.x &&
         lhs.y == rhs.y &&
@@ -76,9 +87,13 @@ BOOST_AUTO_TEST_CASE(TestControllerNameAndInitialState) {
     HudController controller(nullptr);
 
     BOOST_CHECK_EQUAL(controller.getName(), "HudController");
-    BOOST_CHECK(!controller.hasActiveTarget());
-    BOOST_CHECK_EQUAL(controller.getTargetHealth(), 0.0f);
-    BOOST_CHECK_EQUAL(controller.getTargetLabel(), "Target");
+    controller.initializeActionHUD();
+    auto& ui = UIManager::Instance();
+    BOOST_CHECK(!ui.isComponentVisible(std::string(HudController::TARGET_NAME_ID)));
+    BOOST_CHECK(!ui.isComponentVisible(std::string(HudController::TARGET_HP_LABEL_ID)));
+    BOOST_CHECK(!ui.isComponentVisible(std::string(HudController::TARGET_HEALTH_BAR_ID)));
+    BOOST_CHECK_EQUAL(ui.getText(std::string(HudController::TARGET_NAME_ID)), "");
+    BOOST_CHECK_EQUAL(ui.getValue(std::string(HudController::TARGET_HEALTH_BAR_ID)), 0.0f);
 }
 
 BOOST_AUTO_TEST_CASE(TestPlayerMeleeHitSetsTargetState) {
@@ -87,14 +102,18 @@ BOOST_AUTO_TEST_CASE(TestPlayerMeleeHitSetsTargetState) {
     EntityHandle target = createNPCTarget();
     HudController controller(player);
     controller.subscribe();
+    controller.initializeActionHUD();
 
     dispatchDamage(playerHandle, target, 25.0f);
+    controller.update(0.0f);
 
-    BOOST_REQUIRE(controller.hasActiveTarget());
     const auto& charData = EntityDataManager::Instance().getCharacterData(target);
     const float expectedPercent = (charData.health / charData.maxHealth) * 100.0f;
-    BOOST_CHECK_CLOSE(controller.getTargetHealth(), expectedPercent, 0.01f);
-    BOOST_CHECK_EQUAL(controller.getTargetLabel(), "Human Guard");
+    auto& ui = UIManager::Instance();
+    BOOST_REQUIRE(ui.isComponentVisible(std::string(HudController::TARGET_NAME_ID)));
+    BOOST_CHECK_EQUAL(ui.getText(std::string(HudController::TARGET_NAME_ID)), "Human Guard");
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::TARGET_HEALTH_BAR_ID)),
+        expectedPercent, 0.01f);
 }
 
 BOOST_AUTO_TEST_CASE(TestPlayerProjectileHitSetsTargetState) {
@@ -105,6 +124,7 @@ BOOST_AUTO_TEST_CASE(TestPlayerProjectileHitSetsTargetState) {
     EntityHandle target = createNPCTarget();
     HudController controller(player);
     controller.subscribe();
+    controller.initializeActionHUD();
 
     EntityHandle projectile = edm.createProjectile(
         Vector2D(190.0f, 100.0f), Vector2D(220.0f, 0.0f), playerHandle, 30.0f, 5.0f);
@@ -122,12 +142,15 @@ BOOST_AUTO_TEST_CASE(TestPlayerProjectileHitSetsTargetState) {
 
     handleProjectileCollision(info);
     EventManager::Instance().update();
+    controller.update(0.0f);
 
-    BOOST_REQUIRE(controller.hasActiveTarget());
     const auto& targetCharData = EntityDataManager::Instance().getCharacterData(target);
     const float expectedPct = (targetCharData.health / targetCharData.maxHealth) * 100.0f;
-    BOOST_CHECK_CLOSE(controller.getTargetHealth(), expectedPct, 0.01f);
-    BOOST_CHECK_EQUAL(controller.getTargetLabel(), "Human Guard");
+    auto& ui = UIManager::Instance();
+    BOOST_REQUIRE(ui.isComponentVisible(std::string(HudController::TARGET_NAME_ID)));
+    BOOST_CHECK_EQUAL(ui.getText(std::string(HudController::TARGET_NAME_ID)), "Human Guard");
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::TARGET_HEALTH_BAR_ID)),
+        expectedPct, 0.01f);
 }
 
 BOOST_AUTO_TEST_CASE(TestNPCDamageToPlayerDoesNotSetTarget) {
@@ -137,9 +160,13 @@ BOOST_AUTO_TEST_CASE(TestNPCDamageToPlayerDoesNotSetTarget) {
     HudController controller(player);
     controller.subscribe();
 
+    controller.initializeActionHUD();
     dispatchDamage(npc, playerHandle, 12.0f);
+    controller.update(0.0f);
 
-    BOOST_CHECK(!controller.hasActiveTarget());
+    auto& ui = UIManager::Instance();
+    BOOST_CHECK(!ui.isComponentVisible(std::string(HudController::TARGET_NAME_ID)));
+    BOOST_CHECK_EQUAL(ui.getText(std::string(HudController::TARGET_NAME_ID)), "");
 }
 
 BOOST_AUTO_TEST_CASE(TestLethalHitClearsTargetState) {
@@ -149,10 +176,14 @@ BOOST_AUTO_TEST_CASE(TestLethalHitClearsTargetState) {
     HudController controller(player);
     controller.subscribe();
 
+    controller.initializeActionHUD();
     dispatchDamage(playerHandle, target, 500.0f);
+    controller.update(0.0f);
 
-    BOOST_CHECK(!controller.hasActiveTarget());
-    BOOST_CHECK_EQUAL(controller.getTargetHealth(), 0.0f);
+    auto& ui = UIManager::Instance();
+    BOOST_CHECK(!ui.isComponentVisible(std::string(HudController::TARGET_NAME_ID)));
+    BOOST_CHECK(!ui.isComponentVisible(std::string(HudController::TARGET_HEALTH_BAR_ID)));
+    BOOST_CHECK_EQUAL(ui.getValue(std::string(HudController::TARGET_HEALTH_BAR_ID)), 0.0f);
 }
 
 BOOST_AUTO_TEST_CASE(TestTimerExpiryClearsTargetState) {
@@ -161,13 +192,17 @@ BOOST_AUTO_TEST_CASE(TestTimerExpiryClearsTargetState) {
     EntityHandle target = createNPCTarget();
     HudController controller(player);
     controller.subscribe();
+    controller.initializeActionHUD();
 
     dispatchDamage(playerHandle, target, 10.0f);
-    BOOST_REQUIRE(controller.hasActiveTarget());
+    controller.update(0.0f);
+    auto& ui = UIManager::Instance();
+    BOOST_REQUIRE(ui.isComponentVisible(std::string(HudController::TARGET_NAME_ID)));
 
     controller.update(HudController::TARGET_DISPLAY_DURATION + 0.01f);
 
-    BOOST_CHECK(!controller.hasActiveTarget());
+    BOOST_CHECK(!ui.isComponentVisible(std::string(HudController::TARGET_NAME_ID)));
+    BOOST_CHECK(!ui.isComponentVisible(std::string(HudController::TARGET_HEALTH_BAR_ID)));
 }
 
 BOOST_AUTO_TEST_CASE(TestHotbarAssignmentUpdatesSlotIconAndCount) {
@@ -340,18 +375,18 @@ BOOST_AUTO_TEST_CASE(TestActionHUDCreatesExpectedWidgets) {
     controller.initializeActionHUD();
 
     auto& ui = UIManager::Instance();
-    BOOST_CHECK(ui.hasComponent(HudController::HEALTH_LABEL_ID));
-    BOOST_CHECK(ui.hasComponent(HudController::HEALTH_BAR_ID));
-    BOOST_CHECK(ui.hasComponent(HudController::STAMINA_LABEL_ID));
-    BOOST_CHECK(ui.hasComponent(HudController::STAMINA_BAR_ID));
-    BOOST_CHECK(ui.hasComponent(HudController::TARGET_NAME_ID));
-    BOOST_CHECK(ui.hasComponent(HudController::TARGET_HP_LABEL_ID));
-    BOOST_CHECK(ui.hasComponent(HudController::TARGET_HEALTH_BAR_ID));
-    BOOST_CHECK(ui.hasComponent(HudController::HARVEST_LABEL_ID));
-    BOOST_CHECK(ui.hasComponent(HudController::HARVEST_BAR_ID));
-    BOOST_CHECK_EQUAL(ui.getText(HudController::HEALTH_LABEL_ID), "HP");
-    BOOST_CHECK_EQUAL(ui.getText(HudController::STAMINA_LABEL_ID), "SP");
-    BOOST_CHECK_EQUAL(ui.getText(HudController::HARVEST_LABEL_ID), "Harvest");
+    BOOST_CHECK(ui.hasComponent(std::string(HudController::HEALTH_LABEL_ID)));
+    BOOST_CHECK(ui.hasComponent(std::string(HudController::HEALTH_BAR_ID)));
+    BOOST_CHECK(ui.hasComponent(std::string(HudController::STAMINA_LABEL_ID)));
+    BOOST_CHECK(ui.hasComponent(std::string(HudController::STAMINA_BAR_ID)));
+    BOOST_CHECK(ui.hasComponent(std::string(HudController::TARGET_NAME_ID)));
+    BOOST_CHECK(ui.hasComponent(std::string(HudController::TARGET_HP_LABEL_ID)));
+    BOOST_CHECK(ui.hasComponent(std::string(HudController::TARGET_HEALTH_BAR_ID)));
+    BOOST_CHECK(ui.hasComponent(std::string(HudController::HARVEST_LABEL_ID)));
+    BOOST_CHECK(ui.hasComponent(std::string(HudController::HARVEST_BAR_ID)));
+    BOOST_CHECK_EQUAL(ui.getText(std::string(HudController::HEALTH_LABEL_ID)), "HP");
+    BOOST_CHECK_EQUAL(ui.getText(std::string(HudController::STAMINA_LABEL_ID)), "SP");
+    BOOST_CHECK_EQUAL(ui.getText(std::string(HudController::HARVEST_LABEL_ID)), "Harvest");
     BOOST_CHECK(!ui.hasComponent(HudController::hotbarSlotId(0)));
 }
 
@@ -365,15 +400,15 @@ BOOST_AUTO_TEST_CASE(TestActionHUDWritesPlayerVitalsAsPercent) {
     controller.update(0.0f);
 
     auto& ui = UIManager::Instance();
-    BOOST_CHECK_CLOSE(ui.getValue(HudController::HEALTH_BAR_ID), 50.0f, 0.01f);
-    BOOST_CHECK_CLOSE(ui.getValue(HudController::STAMINA_BAR_ID), 50.0f, 0.01f);
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::HEALTH_BAR_ID)), 50.0f, 0.01f);
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::STAMINA_BAR_ID)), 50.0f, 0.01f);
 
     player->takeDamage(50.0f);
     player->consumeStamina(50.0f);
     controller.update(0.0f);
 
-    BOOST_CHECK_CLOSE(ui.getValue(HudController::HEALTH_BAR_ID), 25.0f, 0.01f);
-    BOOST_CHECK_CLOSE(ui.getValue(HudController::STAMINA_BAR_ID), 25.0f, 0.01f);
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::HEALTH_BAR_ID)), 25.0f, 0.01f);
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::STAMINA_BAR_ID)), 25.0f, 0.01f);
 }
 
 BOOST_AUTO_TEST_CASE(TestActionHUDTargetWidgetsFollowTargetState) {
@@ -388,14 +423,17 @@ BOOST_AUTO_TEST_CASE(TestActionHUDTargetWidgetsFollowTargetState) {
     controller.update(0.0f);
 
     auto& ui = UIManager::Instance();
-    BOOST_REQUIRE(controller.hasActiveTarget());
-    BOOST_CHECK_EQUAL(ui.getText(HudController::TARGET_NAME_ID), "Human Guard");
-    BOOST_CHECK_CLOSE(ui.getValue(HudController::TARGET_HEALTH_BAR_ID),
-        controller.getTargetHealth(), 0.01f);
+    const auto& charData = EntityDataManager::Instance().getCharacterData(target);
+    const float expectedPercent = (charData.health / charData.maxHealth) * 100.0f;
+    BOOST_REQUIRE(ui.isComponentVisible(std::string(HudController::TARGET_NAME_ID)));
+    BOOST_CHECK_EQUAL(ui.getText(std::string(HudController::TARGET_NAME_ID)), "Human Guard");
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::TARGET_HEALTH_BAR_ID)),
+        expectedPercent, 0.01f);
 
     controller.update(HudController::TARGET_DISPLAY_DURATION + 0.01f);
 
-    BOOST_CHECK(!controller.hasActiveTarget());
+    BOOST_CHECK(!ui.isComponentVisible(std::string(HudController::TARGET_NAME_ID)));
+    BOOST_CHECK(!ui.isComponentVisible(std::string(HudController::TARGET_HEALTH_BAR_ID)));
 }
 
 BOOST_AUTO_TEST_CASE(TestSetVisibleHidesAndRestoresActionHUDWithoutForceShowingTarget) {
@@ -405,20 +443,20 @@ BOOST_AUTO_TEST_CASE(TestSetVisibleHidesAndRestoresActionHUDWithoutForceShowingT
     controller.update(0.0f);
 
     auto& ui = UIManager::Instance();
-    const float fullHealthPct = ui.getValue(HudController::HEALTH_BAR_ID);
+    const float fullHealthPct = ui.getValue(std::string(HudController::HEALTH_BAR_ID));
     BOOST_CHECK_CLOSE(fullHealthPct, 100.0f, 0.01f);
-    BOOST_CHECK_EQUAL(ui.getText(HudController::TARGET_NAME_ID), "");
+    BOOST_CHECK_EQUAL(ui.getText(std::string(HudController::TARGET_NAME_ID)), "");
 
     controller.setVisible(false);
     player->takeDamage(40.0f);
     controller.update(0.0f);
-    BOOST_CHECK_CLOSE(ui.getValue(HudController::HEALTH_BAR_ID), fullHealthPct, 0.01f);
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::HEALTH_BAR_ID)), fullHealthPct, 0.01f);
 
     controller.setVisible(true);
-    BOOST_CHECK_EQUAL(ui.getText(HudController::TARGET_NAME_ID), "");
+    BOOST_CHECK_EQUAL(ui.getText(std::string(HudController::TARGET_NAME_ID)), "");
     controller.update(0.0f);
-    BOOST_CHECK_CLOSE(ui.getValue(HudController::HEALTH_BAR_ID), 60.0f, 0.01f);
-    BOOST_CHECK_EQUAL(ui.getText(HudController::TARGET_NAME_ID), "");
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::HEALTH_BAR_ID)), 60.0f, 0.01f);
+    BOOST_CHECK_EQUAL(ui.getText(std::string(HudController::TARGET_NAME_ID)), "");
 }
 
 BOOST_AUTO_TEST_CASE(TestHarvestProgressShowsAndHidesWidget) {
@@ -427,21 +465,21 @@ BOOST_AUTO_TEST_CASE(TestHarvestProgressShowsAndHidesWidget) {
     controller.initializeActionHUD();
 
     auto& ui = UIManager::Instance();
-    BOOST_CHECK_CLOSE(ui.getValue(HudController::HARVEST_BAR_ID), 0.0f, 0.01f);
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::HARVEST_BAR_ID)), 0.0f, 0.01f);
 
     controller.setHarvestProgress(true, 0.4f);
-    BOOST_CHECK_CLOSE(ui.getValue(HudController::HARVEST_BAR_ID), 0.4f, 0.01f);
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::HARVEST_BAR_ID)), 0.4f, 0.01f);
 
     controller.setHarvestProgress(false, 0.0f);
     controller.setHarvestProgress(true, 0.9f);
-    BOOST_CHECK_CLOSE(ui.getValue(HudController::HARVEST_BAR_ID), 0.9f, 0.01f);
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::HARVEST_BAR_ID)), 0.9f, 0.01f);
 
     controller.setVisible(false);
     controller.setHarvestProgress(true, 0.25f);
-    BOOST_CHECK_CLOSE(ui.getValue(HudController::HARVEST_BAR_ID), 0.9f, 0.01f);
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::HARVEST_BAR_ID)), 0.9f, 0.01f);
 
     controller.setVisible(true);
-    BOOST_CHECK_CLOSE(ui.getValue(HudController::HARVEST_BAR_ID), 0.25f, 0.01f);
+    BOOST_CHECK_CLOSE(ui.getValue(std::string(HudController::HARVEST_BAR_ID)), 0.25f, 0.01f);
 
     controller.setHarvestProgress(false, 0.0f);
 }
@@ -452,11 +490,218 @@ BOOST_AUTO_TEST_CASE(TestHotbarRemainsOptionalWhenOnlyActionHUDInitialized) {
     controller.initializeActionHUD();
 
     auto& ui = UIManager::Instance();
-    BOOST_CHECK(ui.hasComponent(HudController::HEALTH_BAR_ID));
+    BOOST_CHECK(ui.hasComponent(std::string(HudController::HEALTH_BAR_ID)));
     BOOST_CHECK(!ui.hasComponent(HudController::hotbarSlotId(0)));
 
     controller.initializeHotbarUI();
     BOOST_CHECK(ui.hasComponent(HudController::hotbarSlotId(0)));
+}
+
+BOOST_AUTO_TEST_CASE(TestMinimapWidgetsAndPauseVisibility) {
+    UIManager::Instance().onWindowResize(1920, 1080);
+    BOOST_CHECK_CLOSE(UIManager::Instance().getGlobalScale(), 1.0f, 0.01f);
+
+    auto player = createPlayer(Vector2D(0.0f, 0.0f));
+    HudController controller(player);
+    controller.setVisible(false);
+    controller.initializeMinimap();
+    controller.initializeMinimap();
+
+    auto& ui = UIManager::Instance();
+    BOOST_CHECK(HudController::minimapCellId(-1).empty());
+    BOOST_CHECK(HudController::minimapCellId(HudController::MINIMAP_CELL_COUNT).empty());
+    BOOST_CHECK(HudController::minimapDotId(-1).empty());
+    BOOST_CHECK(HudController::minimapDotId(HudController::MINIMAP_DOT_COUNT).empty());
+    BOOST_CHECK(HudController::minimapCellId(0) == "hud_minimap_cell_00");
+    BOOST_CHECK(HudController::minimapCellId(80) == "hud_minimap_cell_80");
+    BOOST_CHECK(HudController::minimapDotId(0) == "hud_minimap_dot_00");
+    BOOST_CHECK(HudController::minimapDotId(15) == "hud_minimap_dot_15");
+
+    const std::string panelId(HudController::MINIMAP_PANEL_ID);
+    const std::string playerId(HudController::MINIMAP_PLAYER_ID);
+    const std::string cellId(HudController::minimapCellId(0));
+    const std::string dotId(HudController::minimapDotId(0));
+    BOOST_REQUIRE(ui.hasComponent(panelId));
+    BOOST_REQUIRE(ui.hasComponent(playerId));
+    BOOST_REQUIRE(ui.hasComponent(cellId));
+    BOOST_REQUIRE(ui.hasComponent(std::string(HudController::minimapCellId(80))));
+    BOOST_REQUIRE(ui.hasComponent(dotId));
+    BOOST_REQUIRE(ui.hasComponent(std::string(HudController::minimapDotId(15))));
+    BOOST_CHECK(!ui.isComponentVisible(panelId));
+    BOOST_CHECK(!ui.isComponentVisible(cellId));
+    BOOST_CHECK(!ui.isComponentVisible(playerId));
+
+    controller.setVisible(true);
+    const UIRect panel = ui.getBounds(panelId);
+    BOOST_CHECK(ui.isComponentVisible(panelId));
+    BOOST_CHECK(ui.isComponentVisible(cellId));
+    BOOST_CHECK(ui.isComponentVisible(playerId));
+    BOOST_CHECK(!ui.isComponentVisible(dotId));
+    BOOST_CHECK_EQUAL(panel.width, 144);
+    BOOST_CHECK_EQUAL(panel.height, 144);
+    BOOST_CHECK_EQUAL(panel.x, 1920 - 144 - 12);
+    BOOST_CHECK_EQUAL(panel.y, UIConstants::STATUS_BAR_HEIGHT + 12);
+    const UIRect cell = ui.getBounds(cellId);
+    BOOST_CHECK_EQUAL(cell.width, 16);
+    BOOST_CHECK_EQUAL(cell.height, 16);
+    BOOST_CHECK_EQUAL(cell.x, panel.x);
+    BOOST_CHECK_EQUAL(cell.y, panel.y);
+    const UIRect marker = ui.getBounds(playerId);
+    BOOST_CHECK_EQUAL(marker.width, 4);
+    BOOST_CHECK_EQUAL(marker.height, 4);
+    const UIStyle panelStyle = ui.getComponentStyle(panelId);
+    BOOST_CHECK(sameColor(panelStyle.backgroundColor, 8, 10, 16, 220));
+    BOOST_CHECK(sameColor(panelStyle.borderColor, 160, 160, 160, 255));
+    BOOST_CHECK_EQUAL(panelStyle.borderWidth, 1);
+    BOOST_CHECK(!panelStyle.highlightOnMouseHover);
+    const UIStyle cellStyle = ui.getComponentStyle(cellId);
+    BOOST_CHECK(sameColor(cellStyle.backgroundColor, 18, 22, 32, 255));
+    BOOST_CHECK_EQUAL(cellStyle.borderWidth, 0);
+    BOOST_CHECK(sameColor(cellStyle.hoverColor, 18, 22, 32, 255));
+
+    controller.setVisible(false);
+    BOOST_CHECK(!ui.isComponentVisible(panelId));
+    BOOST_CHECK(!ui.isComponentVisible(cellId));
+    BOOST_CHECK(!ui.isComponentVisible(playerId));
+
+    controller.setVisible(true);
+    BOOST_CHECK(ui.isComponentVisible(panelId));
+    BOOST_CHECK(ui.isComponentVisible(cellId));
+    BOOST_CHECK(!ui.isComponentVisible(dotId));
+}
+
+BOOST_AUTO_TEST_CASE(TestMinimapMarkerTracksPlayerTile) {
+    UIManager::Instance().onWindowResize(1920, 1080);
+    auto player = createPlayer(Vector2D(0.0f, 0.0f));
+    HudController controller(player);
+    controller.initializeMinimap();
+    controller.update(0.0f);
+
+    auto& ui = UIManager::Instance();
+    const std::string playerId(HudController::MINIMAP_PLAYER_ID);
+    const UIRect start = ui.getBounds(playerId);
+    BOOST_CHECK_EQUAL(start.width, 4);
+    BOOST_CHECK_EQUAL(start.height, 4);
+
+    int unexplored = 0;
+    for (int index = 0; index < HudController::MINIMAP_CELL_COUNT; ++index) {
+        const std::string cellId(HudController::minimapCellId(index));
+        BOOST_REQUIRE(ui.isComponentVisible(cellId));
+        const SDL_Color color = ui.getComponentStyle(cellId).backgroundColor;
+        if (sameColor(color, 18, 22, 32, 255)) {
+            ++unexplored;
+        }
+    }
+    BOOST_CHECK_EQUAL(unexplored, HudController::MINIMAP_CELL_COUNT);
+
+    player->setPosition(Vector2D(VoidLight::TILE_SIZE, 0.0f));
+    controller.update(0.0f);
+    const UIRect moved = ui.getBounds(playerId);
+    BOOST_CHECK_EQUAL(moved.x, start.x + 2);
+    BOOST_CHECK_EQUAL(moved.y, start.y);
+    BOOST_CHECK_EQUAL(moved.width, 4);
+    BOOST_CHECK_EQUAL(moved.height, 4);
+}
+
+BOOST_AUTO_TEST_CASE(TestMinimapExploredCellDiffersAndSettlementDotColors) {
+    struct MinimapWorldEnv {
+        bool aiReady{false};
+
+        MinimapWorldEnv() {
+            BOOST_REQUIRE(WorldResourceManager::Instance().init());
+            BOOST_REQUIRE(WorldManager::Instance().init());
+        }
+
+        void initAI() {
+            BOOST_REQUIRE(CollisionManager::Instance().init());
+            BOOST_REQUIRE(PathfinderManager::Instance().init());
+            BOOST_REQUIRE(AIManager::Instance().init());
+            aiReady = true;
+        }
+
+        ~MinimapWorldEnv() {
+            if (aiReady) {
+                AIManager::Instance().clean();
+                PathfinderManager::Instance().clean();
+                CollisionManager::Instance().clean();
+            }
+            WorldManager::Instance().unloadWorld();
+            WorldManager::Instance().clean();
+            WorldResourceManager::Instance().clean();
+        }
+    } env;
+
+    VoidLight::WorldGenerationConfig config;
+    config.width = 128;
+    config.height = 128;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.1f;
+    config.waterLevel = 0.3f;
+    config.mountainLevel = 0.7f;
+    config.populate = false;
+
+    std::vector<VoidLight::SettlementRecord> settlements;
+    for (int seed = 1; seed <= 12 && settlements.empty(); ++seed) {
+        config.seed = seed;
+        BOOST_REQUIRE(WorldManager::Instance().loadNewWorld(config));
+        settlements = WorldManager::Instance().getSettlements();
+        if (settlements.empty()) {
+            WorldManager::Instance().unloadWorld();
+        }
+    }
+    BOOST_REQUIRE(!settlements.empty());
+
+    UIManager::Instance().onWindowResize(1920, 1080);
+    const auto& home = settlements.front();
+    auto player = createPlayer(Vector2D(
+        static_cast<float>(home.centerTileX) * VoidLight::TILE_SIZE,
+        static_cast<float>(home.centerTileY) * VoidLight::TILE_SIZE));
+    HudController controller(player);
+    controller.initializeMinimap();
+    controller.update(0.0f);
+
+    auto& ui = UIManager::Instance();
+    int explored = 0;
+    int unexplored = 0;
+    for (int index = 0; index < HudController::MINIMAP_CELL_COUNT; ++index) {
+        const std::string cellId(HudController::minimapCellId(index));
+        if (!ui.isComponentVisible(cellId)) {
+            continue;
+        }
+        const SDL_Color color = ui.getComponentStyle(cellId).backgroundColor;
+        if (sameColor(color, 78, 120, 72, 255)) {
+            ++explored;
+        } else if (sameColor(color, 18, 22, 32, 255)) {
+            ++unexplored;
+        }
+    }
+    BOOST_CHECK(explored > 0);
+    BOOST_CHECK(unexplored > 0);
+
+    auto countVisibleDots = [&](uint8_t r, uint8_t g, uint8_t b) {
+        int visible = 0;
+        for (int index = 0; index < HudController::MINIMAP_DOT_COUNT; ++index) {
+            const std::string dotId(HudController::minimapDotId(index));
+            if (!ui.isComponentVisible(dotId)) {
+                continue;
+            }
+            ++visible;
+            BOOST_CHECK(sameColor(ui.getComponentStyle(dotId).backgroundColor, r, g, b, 255));
+        }
+        return visible;
+    };
+
+    BOOST_CHECK(countVisibleDots(220, 200, 70) >= 1);
+
+    env.initAI();
+    AIManager::Instance().setPlayerHandle(player->getHandle());
+    AIManager::Instance().adjustPlayerStanding(player->getHandle(), home.faction, 50);
+    controller.update(0.0f);
+    BOOST_CHECK(countVisibleDots(70, 170, 90) >= 1);
+
+    AIManager::Instance().adjustPlayerStanding(player->getHandle(), home.faction, -100);
+    controller.update(0.0f);
+    BOOST_CHECK(countVisibleDots(200, 60, 60) >= 1);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

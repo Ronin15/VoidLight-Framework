@@ -42,29 +42,14 @@ goto :parse_args
 echo !BLUE!Running WorldManager tests...!NC!
 
 :: Locate test executable
-set "TEST_EXECUTABLE=..\..\bin\debug\world_manager_tests.exe"
-if not exist "!TEST_EXECUTABLE!" (
-    set "TEST_EXECUTABLE=..\..\bin\debug\world_manager_tests"
-    if not exist "!TEST_EXECUTABLE!" (
-        echo !RED!Test executable not found: !TEST_EXECUTABLE!!NC!
-        echo !YELLOW!Searching for test executable...!NC!
-        set "FOUND_EXECUTABLE="
-        for /r ..\.. %%f in (world_manager_tests.exe world_manager_tests) do (
-            if exist "%%f" (
-                set "TEST_EXECUTABLE=%%f"
-                set "FOUND_EXECUTABLE=true"
-                echo !GREEN!Found test executable at %%f!NC!
-                goto :found_executable
-            )
-        )
-        if "!FOUND_EXECUTABLE!"=="" (
-            echo !RED!Please build the tests first.!NC!
-            exit /b 1
-        )
-    )
-)
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "world_manager_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
 
-:found_executable
+if not exist "!TEST_EXECUTABLE!" (
+    echo !RED!Test executable not found: !TEST_EXECUTABLE!!NC!
+    exit /b 1
+)
 
 :: Create test_results directory if it doesn't exist
 if not exist "..\..\test_results" mkdir "..\..\test_results"

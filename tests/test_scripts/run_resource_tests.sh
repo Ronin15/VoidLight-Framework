@@ -88,7 +88,7 @@ for arg in "$@"; do
       echo -e "  ./run_resource_tests.sh                          # Run all resource tests"
       echo -e "  ./run_resource_tests.sh --verbose                # Run with detailed output"
       echo -e "  ./run_resource_tests.sh --world-resource-test    # Run only world resource tests"
-      echo -e "  ./bin/debug/resource_template_manager_json_tests --run_test=\"ResourceTemplateManagerJsonTestSuite/TestLoadDefaultResources\" # Run default catalog test"
+      echo -e "  resource_template_manager_json_tests --run_test=\"ResourceTemplateManagerJsonTestSuite/TestLoadDefaultResources\""
       exit 0
       ;;
   esac
@@ -99,6 +99,7 @@ echo -e "${BLUE}Running Resource Manager System Tests...${NC}"
 # Get the directory where this script is located and find project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
 # Set up test environment
 export SDL_VIDEODRIVER=dummy
@@ -139,23 +140,8 @@ for TEST in "${TESTS[@]}"; do
     echo -e "${CYAN}Running $TEST...${NC}"
     echo -e "${BLUE}=========================================${NC}"
     
-    # Check if test executable exists
-    TEST_EXECUTABLE="$PROJECT_ROOT/bin/debug/$TEST"
-    if [ ! -f "$TEST_EXECUTABLE" ]; then
-        echo -e "${RED}Test executable not found at $TEST_EXECUTABLE${NC}"
-        echo -e "${YELLOW}Searching for test executable...${NC}"
-        FOUND_EXECUTABLE=$(find "$PROJECT_ROOT" -name "$TEST" -type f -executable | head -n 1)
-        if [ -n "$FOUND_EXECUTABLE" ]; then
-            TEST_EXECUTABLE="$FOUND_EXECUTABLE"
-            echo -e "${GREEN}Found test executable at $TEST_EXECUTABLE${NC}"
-        else
-            echo -e "${RED}Could not find test executable!${NC}"
-            echo "FAILED: $TEST - executable not found" >> "$RESULTS_FILE"
-            RESULT=1
-            ((FAILED_COUNT++))
-            continue
-        fi
-    fi
+    TEST_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "$TEST")" || exit 1
+
     
     LOG_FILE="$PROJECT_ROOT/test_results/${TEST}_output.log"
     

@@ -374,14 +374,6 @@ void WeatherEvent::setBoundingArea(float x1, float y1, float x2, float y2) {
     m_boundY2 = y2;
 }
 
-void WeatherEvent::forceWeatherChange(WeatherType, float) {
-    // This would typically call into a game system that manages weather
-}
-
-void WeatherEvent::forceWeatherChange(const std::string&, float) {
-    // This would typically call into a game system that manages weather
-}
-
 bool WeatherEvent::checkTimeCondition() const {
     if (m_startHour < 0 || m_endHour < 0) {
         return true; // No time restriction

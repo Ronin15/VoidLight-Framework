@@ -6,9 +6,9 @@
 set -u
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "${PROJECT_ROOT}/tests/test_scripts/find_built_binary.sh"
 source "${PROJECT_ROOT}/tests/valgrind/valgrind_targets.sh"
 
-BUILD_TYPE=""
 TIMEOUT_SECONDS=900
 CATEGORIES=()
 TARGETS=()
@@ -35,27 +35,16 @@ Categories:
   all
 
 Options:
-  --debug              Use bin/debug test executables
-  --profile            Use bin/profile test executables
   --target <name>      Run one executable directly
   --timeout <seconds>  Per-target timeout (default: ${TIMEOUT_SECONDS})
   --help, -h           Show this help
 
-By default this script uses bin/profile when it exists, otherwise bin/debug.
 Callgrind is for function-level performance analysis, not memory correctness.
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --debug)
-            BUILD_TYPE="debug"
-            shift
-            ;;
-        --profile)
-            BUILD_TYPE="profile"
-            shift
-            ;;
         --target)
             if [[ $# -lt 2 ]]; then
                 echo -e "${RED}ERROR: --target requires an executable name${NC}" >&2
@@ -88,14 +77,6 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ -z "${BUILD_TYPE}" ]]; then
-    if [[ -d "${PROJECT_ROOT}/bin/profile" ]]; then
-        BUILD_TYPE="profile"
-    else
-        BUILD_TYPE="debug"
-    fi
-fi
-
 if [[ ${#TARGETS[@]} -eq 0 ]]; then
     if [[ ${#CATEGORIES[@]} -eq 0 ]]; then
         CATEGORIES=(ai)
@@ -125,10 +106,9 @@ for target in "${TARGETS[@]}"; do
 done
 TARGETS=("${DEDUPED_TARGETS[@]}")
 
-BIN_DIR="${PROJECT_ROOT}/bin/${BUILD_TYPE}"
 RESULTS_DIR="${PROJECT_ROOT}/test_results/valgrind/callgrind"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
-REPORT_FILE="${RESULTS_DIR}/callgrind_report_${BUILD_TYPE}_${TIMESTAMP}.md"
+REPORT_FILE="${RESULTS_DIR}/callgrind_report_current_${TIMESTAMP}.md"
 mkdir -p "${RESULTS_DIR}/raw" "${RESULTS_DIR}/summaries" "${RESULTS_DIR}/annotations"
 
 if ! command -v valgrind >/dev/null 2>&1; then
@@ -136,16 +116,11 @@ if ! command -v valgrind >/dev/null 2>&1; then
     exit 2
 fi
 
-if [[ ! -d "${BIN_DIR}" ]]; then
-    echo -e "${RED}ERROR: build output directory not found: ${BIN_DIR}${NC}" >&2
-    exit 2
-fi
-
 {
     echo "# Callgrind Profiling Report"
     echo ""
     echo "- Generated: $(date)"
-    echo "- Build: ${BUILD_TYPE}"
+    echo "- Build: current"
     echo "- Tool: $(valgrind --version 2>/dev/null || echo unknown)"
     echo ""
     echo "| Target | Status | Instructions | Top hotspot | Action | Raw output | Summary |"
@@ -153,7 +128,7 @@ fi
 } > "${REPORT_FILE}"
 
 echo -e "${BOLD}VoidLight Callgrind profiling${NC}"
-echo -e "Build: ${CYAN}${BUILD_TYPE}${NC}"
+echo -e "Build: ${CYAN}current${NC}"
 echo -e "Targets: ${CYAN}${#TARGETS[@]}${NC}"
 echo -e "Report: ${CYAN}${REPORT_FILE}${NC}"
 echo ""
@@ -259,7 +234,8 @@ top_hotspot() {
 
 run_target() {
     local executable="$1"
-    local exe_path="${BIN_DIR}/${executable}"
+    local exe_path
+    exe_path="$(find_built_binary "${PROJECT_ROOT}" "${executable}")" || exe_path=""
     local out_file="${RESULTS_DIR}/raw/${executable}.callgrind.out"
     local log_file="${RESULTS_DIR}/raw/${executable}.callgrind.log"
     local summary_file="${RESULTS_DIR}/summaries/${executable}_summary.txt"

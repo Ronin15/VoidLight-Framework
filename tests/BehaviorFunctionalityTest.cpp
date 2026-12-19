@@ -33,6 +33,7 @@
 #include "world/WorldData.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -323,13 +324,17 @@ struct ForageTestFixture : WorldResourceScope, BehaviorTestFixture {
 
     ForageTestFixture() {
         oreHandle = ResourceTemplateManager::Instance().getHandleById("iron_ore");
+        goldHandle = ResourceTemplateManager::Instance().getHandleById("gold_coins");
+        breadHandle = ResourceTemplateManager::Instance().getHandleById("bread");
         BOOST_REQUIRE(oreHandle.isValid());
+        BOOST_REQUIRE(goldHandle.isValid());
+        BOOST_REQUIRE(breadHandle.isValid());
 
         auto& events = EventManager::Instance();
         events.registerHandler(EventTypeId::ResourceChange, [this](const EventData& data) {
             if (auto* e = dynamic_cast<const ResourceChangeEvent*>(data.event.get())) {
                 resourceEvents.push_back({e->getOwnerHandle(), e->getResourceHandle(),
-                    e->getQuantityChange()});
+                    e->getQuantityChange(), e->getChangeReason()});
             }
         });
         events.registerHandler(EventTypeId::Scarcity, [this](const EventData& data) {
@@ -408,9 +413,13 @@ struct ForageTestFixture : WorldResourceScope, BehaviorTestFixture {
     }
 
     int oreQuantity(EntityHandle npc) const {
+        return itemQuantity(npc, oreHandle);
+    }
+
+    int itemQuantity(EntityHandle npc, VoidLight::ResourceHandle handle) const {
         const auto& edm = EntityDataManager::Instance();
         return edm.getInventoryQuantity(edm.getCharacterDataByIndex(indexOf(npc)).inventoryIndex,
-            oreHandle);
+            handle);
     }
 
     void step(const Vector2D& referencePoint = Vector2D(500.0f, 500.0f)) {
@@ -422,6 +431,7 @@ struct ForageTestFixture : WorldResourceScope, BehaviorTestFixture {
         EntityHandle owner;
         VoidLight::ResourceHandle resource;
         int delta;
+        std::string reason;
     };
     struct ScarcityRecord {
         uint16_t availableCount;
@@ -429,6 +439,8 @@ struct ForageTestFixture : WorldResourceScope, BehaviorTestFixture {
     };
 
     VoidLight::ResourceHandle oreHandle;
+    VoidLight::ResourceHandle goldHandle;
+    VoidLight::ResourceHandle breadHandle;
     std::vector<ResourceRecord> resourceEvents;
     std::vector<ScarcityRecord> scarcityEvents;
 };
@@ -445,7 +457,10 @@ BOOST_AUTO_TEST_CASE(NeedThresholdSwitchesIdleAndWanderToForage) {
     BOOST_REQUIRE(behaviorOf(wanderer) == BehaviorType::Wander);
     BOOST_REQUIRE(behaviorOf(idler) == BehaviorType::Idle);
 
-    // Patrol with a need entry: excluded from Forage entry (authored waypoints).
+    // Patrol with a need entry: shouldStartForage is Idle/Wander-only, but the
+    // Slice 7 selector may still preempt Patrol → Forage when pressure + candidate
+    // clear the hysteresis. Pin that Patrol is not forced by the in-behavior path
+    // on the first Idle/Wander enter frame (before a stagger hit).
     const EntityHandle patroller = createCivilian(Vector2D(560.0f, 600.0f), "Villager");
     AIManager::Instance().assignBehavior(patroller, "Patrol");
     BOOST_REQUIRE(behaviorOf(patroller) == BehaviorType::Patrol);
@@ -462,10 +477,10 @@ BOOST_AUTO_TEST_CASE(NeedThresholdSwitchesIdleAndWanderToForage) {
     BOOST_CHECK(needOf(wanderer).returnBehavior == BehaviorType::Wander);
     BOOST_CHECK(needOf(idler).returnBehavior == BehaviorType::Idle);
 
-    for (int i = 0; i < 10; ++i) {
-        step();
-        BOOST_REQUIRE(behaviorOf(patroller) == BehaviorType::Patrol);
-    }
+    // Within one frame of Idle/Wander enter, Patrol has not yet been forced by
+    // shouldStartForage (it never calls it). Selector may switch on a later stagger.
+    BOOST_CHECK(behaviorOf(patroller) == BehaviorType::Patrol ||
+        behaviorOf(patroller) == BehaviorType::Forage);
 }
 
 BOOST_AUTO_TEST_CASE(ForageNpcWalksToAndDepletesHarvestable) {
@@ -498,6 +513,45 @@ BOOST_AUTO_TEST_CASE(ForageNpcWalksToAndDepletesHarvestable) {
             return r.owner == villager && r.resource == oreHandle && r.delta > 0;
         });
     BOOST_CHECK(sawResourceChange);
+}
+
+BOOST_AUTO_TEST_CASE(ForageRetargetsRestoredNode) {
+    clearGeneratedHarvestables();
+    const Vector2D start(600.0f, 600.0f);
+    const EntityHandle near = createNode(start + Vector2D(96.0f, 0.0f));
+    const EntityHandle reserve = createNode(start + Vector2D(-300.0f, 0.0f));
+    {
+        auto& edm = EntityDataManager::Instance();
+        const size_t index = indexOf(near);
+        edm.getHarvestableData(edm.getStaticHotDataByIndex(index).typeLocalIndex).respawnTime = 0.5f;
+    }
+
+    const EntityHandle villager = createCivilian(start, "Villager");
+    seedNeedBelowThreshold(villager);
+
+    for (int i = 0; i < 200 &&
+        !(isDepleted(near) && behaviorOf(villager) == BehaviorType::Wander);
+        ++i) {
+        step();
+    }
+    BOOST_REQUIRE(isDepleted(near));
+    BOOST_REQUIRE(!isDepleted(reserve));
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Wander);
+
+    WorldResourceManager::Instance().update(0.5f);
+    BOOST_REQUIRE(!isDepleted(near));
+
+    seedNeedBelowThreshold(villager);
+    bool retargeted = false;
+    for (int i = 0; i < 30; ++i) {
+        step();
+        if (behaviorOf(villager) == BehaviorType::Forage &&
+            forageStateOf(villager).targetHandle == near) {
+            retargeted = true;
+            break;
+        }
+    }
+    BOOST_CHECK(retargeted);
 }
 
 BOOST_AUTO_TEST_CASE(ForageReachesObstacleTileHarvestable) {
@@ -655,6 +709,38 @@ BOOST_AUTO_TEST_CASE(ForageScarcityReturnsToRole) {
     BOOST_CHECK(!isDepleted(other));
 }
 
+BOOST_AUTO_TEST_CASE(ForageHighLoyaltyWaitsForScarcityExit) {
+    clearGeneratedHarvestables();
+    const Vector2D start(600.0f, 600.0f);
+    const EntityHandle target = createNode(start + Vector2D(150.0f, 0.0f));
+    const EntityHandle other = createNode(start + Vector2D(-300.0f, 0.0f));
+
+    const EntityHandle villager = createCivilian(start, "Villager");
+    EntityDataManager::Instance().getMemoryData(indexOf(villager)).personality.loyalty = 1.0f;
+    seedNeedBelowThreshold(villager);
+
+    step();
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Forage);
+
+    // Two stagger periods. Loyalty 1 used to home-restore here with failCount 0.
+    for (int i = 0; i < 16; ++i) {
+        step();
+    }
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Forage);
+    BOOST_CHECK_EQUAL(needOf(villager).failCount, 0u);
+
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(target, EntityHandle{}, 0).has_value());
+
+    for (int i = 0; i < 100 && behaviorOf(villager) == BehaviorType::Forage; ++i) {
+        step();
+    }
+
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
+    BOOST_CHECK_GT(needOf(villager).failCount, 0u);
+    BOOST_CHECK_GT(needOf(villager).retryCooldown, 0.0f);
+    BOOST_CHECK(!isDepleted(other));
+}
+
 BOOST_AUTO_TEST_CASE(ForageBackoffBoundsTransitions) {
     clearGeneratedHarvestables();
     const EntityHandle villager = createCivilian(Vector2D(600.0f, 600.0f), "Villager");
@@ -766,11 +852,13 @@ BOOST_AUTO_TEST_CASE(ForageSkipsNodesWithoutAreaReserve) {
     // Need-driven civilian beside A (B is within its search radius): never enters Forage.
     const EntityHandle civilian = createCivilian(nodeA + Vector2D(40.0f, 0.0f), "Villager");
     seedNeedBelowThreshold(civilian);
-    // Directly assigned forager beside B: backs off and returns to its role.
+    // Episodic Forage with Wander home: scarcity restoreHomeRole returns to Wander.
     const EntityHandle forager = createCivilian(nodeB + Vector2D(-40.0f, 0.0f), "Villager");
-    AIManager::Instance().assignBehavior(forager, "Forage");
+    BOOST_REQUIRE(behaviorOf(forager) == BehaviorType::Wander);
+    Behaviors::switchBehavior(indexOf(forager), BehaviorType::Forage);
+    step(nodeB);
     BOOST_REQUIRE(behaviorOf(forager) == BehaviorType::Forage);
-    const BehaviorType forageReturn = needOf(forager).returnBehavior;
+    const BehaviorType forageReturn = BehaviorType::Wander;
 
     for (int i = 0; i < 20; ++i) {
         step();
@@ -1091,24 +1179,115 @@ void fillInventoryWithOre(EntityHandle npc, VoidLight::ResourceHandle ore) {
     BOOST_REQUIRE(!edm.canAddToInventory(inventory, ore, 1));
 }
 
+// Occupies every slot a new ore stack could use. Currency stacks, so a full
+// gold stack is added whenever one still fits, then a remainder.
+void fillInventoryUntilOreRejected(EntityHandle npc, VoidLight::ResourceHandle filler,
+    VoidLight::ResourceHandle ore) {
+    auto& edm = EntityDataManager::Instance();
+    const uint32_t inventory =
+        edm.getCharacterDataByIndex(edm.getIndex(npc)).inventoryIndex;
+    BOOST_REQUIRE(inventory != INVALID_INVENTORY_INDEX);
+    const int maxStack = ResourceTemplateManager::Instance().getMaxStackSize(filler);
+    BOOST_REQUIRE(maxStack > 0);
+    for (int guard = 0; guard < 64 && edm.canAddToInventory(inventory, ore, 1); ++guard) {
+        if (edm.canAddToInventory(inventory, filler, maxStack)) {
+            BOOST_REQUIRE(edm.addToInventory(inventory, filler, maxStack));
+        } else if (edm.canAddToInventory(inventory, filler, 1)) {
+            BOOST_REQUIRE(edm.addToInventory(inventory, filler, 1));
+        } else {
+            break;
+        }
+    }
+    BOOST_REQUIRE(!edm.canAddToInventory(inventory, ore, 1));
+}
+
 } // namespace
 
-BOOST_AUTO_TEST_CASE(ForageFullInventoryDoesNotDepleteNode) {
+BOOST_AUTO_TEST_CASE(ForageOreFullInventoryConsumesAndHarvests) {
+    clearGeneratedHarvestables();
+    const Vector2D start(600.0f, 600.0f);
+    const EntityHandle target = createNode(start + Vector2D(96.0f, 0.0f));
+    const EntityHandle reserve = createNode(start + Vector2D(-300.0f, 0.0f));
+    // NPC_HARVEST_RESERVE is 1. The second commit can take `reserve` only while
+    // another node stays inside that node's scarcity radius, and outside the
+    // forager's search radius so the first trip still prefers `target`.
+    const EntityHandle seed = createNode(start + Vector2D(-300.0f, 400.0f));
+
+    const EntityHandle villager = createCivilian(start, "Villager");
+    BOOST_REQUIRE_EQUAL(itemQuantity(villager, goldHandle), 10);
+    BOOST_REQUIRE_EQUAL(itemQuantity(villager, breadHandle), 2);
+    fillInventoryWithOre(villager, oreHandle);
+    const int oreBefore = oreQuantity(villager);
+    const int goldBefore = itemQuantity(villager, goldHandle);
+    const int breadBefore = itemQuantity(villager, breadHandle);
+    seedNeedBelowThreshold(villager);
+
+    step();
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Forage);
+
+    bool sawHarvesting = false;
+    for (int i = 0; i < 300 && behaviorOf(villager) == BehaviorType::Forage; ++i) {
+        sawHarvesting = sawHarvesting ||
+            forageStateOf(villager).phase == VoidLight::ForagePhase::Harvesting;
+        step();
+    }
+
+    BOOST_REQUIRE(sawHarvesting);
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
+    BOOST_CHECK(isDepleted(target));
+    BOOST_CHECK(!isDepleted(reserve));
+    BOOST_CHECK(!isDepleted(seed));
+    BOOST_CHECK_EQUAL(oreQuantity(villager), oreBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, goldHandle), goldBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, breadHandle), breadBefore);
+
+    std::vector<ResourceRecord> oreEvents;
+    for (const auto& record : resourceEvents) {
+        if (record.owner == villager && record.resource == oreHandle) {
+            oreEvents.push_back(record);
+        }
+    }
+    BOOST_REQUIRE_EQUAL(oreEvents.size(), 2u);
+    BOOST_CHECK_EQUAL(oreEvents[0].reason, "consumed");
+    BOOST_CHECK_EQUAL(oreEvents[0].delta, -1);
+    BOOST_CHECK_EQUAL(oreEvents[1].reason, "harvested");
+    BOOST_CHECK_EQUAL(oreEvents[1].delta, 1);
+
+    BOOST_CHECK_EQUAL(needOf(villager).pressure, 0.0f);
+    BOOST_CHECK_EQUAL(needOf(villager).failCount, 0u);
+    BOOST_CHECK_EQUAL(needOf(villager).retryCooldown, 0.0f);
+
+    resourceEvents.clear();
+    seedNeedBelowThreshold(villager);
+    for (int i = 0; i < 300 && !isDepleted(reserve); ++i) {
+        step();
+        BOOST_CHECK_EQUAL(needOf(villager).retryCooldown, 0.0f);
+    }
+    BOOST_CHECK(isDepleted(reserve));
+    BOOST_CHECK(!isDepleted(seed));
+    BOOST_CHECK_EQUAL(needOf(villager).retryCooldown, 0.0f);
+    BOOST_CHECK_EQUAL(oreQuantity(villager), oreBefore);
+}
+
+BOOST_AUTO_TEST_CASE(ForageGoldFilledInventoryDoesNotDepleteNode) {
     clearGeneratedHarvestables();
     const Vector2D start(600.0f, 600.0f);
     const EntityHandle target = createNode(start + Vector2D(96.0f, 0.0f));
     const EntityHandle reserve = createNode(start + Vector2D(-300.0f, 0.0f));
 
     const EntityHandle villager = createCivilian(start, "Villager");
-    fillInventoryWithOre(villager, oreHandle);
+    BOOST_REQUIRE_EQUAL(itemQuantity(villager, breadHandle), 2);
+    fillInventoryUntilOreRejected(villager, goldHandle, oreHandle);
     const int oreBefore = oreQuantity(villager);
+    const int goldBefore = itemQuantity(villager, goldHandle);
+    const int breadBefore = itemQuantity(villager, breadHandle);
     seedNeedBelowThreshold(villager);
 
     step();
     BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Forage);
 
-    // The forager reaches the node and enqueues its harvest; the main-thread
-    // commit rejects it on capacity before HarvestCommit depletes anything.
+    // The forager reaches the node and enqueues its harvest. Gold is not
+    // Material, so the shed rolls back and the node stays.
     bool sawHarvesting = false;
     for (int i = 0; i < 300 && behaviorOf(villager) == BehaviorType::Forage; ++i) {
         sawHarvesting = sawHarvesting ||
@@ -1121,10 +1300,11 @@ BOOST_AUTO_TEST_CASE(ForageFullInventoryDoesNotDepleteNode) {
     BOOST_CHECK(!isDepleted(target));
     BOOST_CHECK(!isDepleted(reserve));
     BOOST_CHECK_EQUAL(oreQuantity(villager), oreBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, goldHandle), goldBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, breadHandle), breadBefore);
     BOOST_CHECK(std::none_of(resourceEvents.begin(), resourceEvents.end(),
         [&](const ResourceRecord& r) { return r.owner == villager; }));
 
-    // Abandon: backoff jumps to the cap, pressure is not reset.
     const NpcNeedData& need = needOf(villager);
     const float cappedCooldown = Behaviors::FORAGE_RETRY_COOLDOWN *
         static_cast<float>(1u << Behaviors::FORAGE_MAX_BACKOFF_SHIFT);
@@ -1132,6 +1312,47 @@ BOOST_AUTO_TEST_CASE(ForageFullInventoryDoesNotDepleteNode) {
     BOOST_CHECK_LE(need.retryCooldown, cappedCooldown);
     BOOST_CHECK_GT(need.failCount, 0u);
     BOOST_CHECK_GE(need.pressure, Behaviors::FORAGE_ENTER_THRESHOLD);
+}
+
+BOOST_AUTO_TEST_CASE(ForageMerchantOreFullConsumesAndHarvests) {
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "Blacksmith");
+    BOOST_REQUIRE(
+        EntityDataManager::Instance().getCharacterDataByIndex(indexOf(merchant)).isMerchant());
+    // classes.json Blacksmith starting gold is 200. The shed must not spend it.
+    BOOST_REQUIRE_EQUAL(itemQuantity(merchant, goldHandle), 200);
+
+    const EntityHandle target = createNode(home + Vector2D(96.0f, 0.0f));
+    const EntityHandle reserve = createNode(home + Vector2D(200.0f, 0.0f));
+    BOOST_REQUIRE_LT(Vector2D(200.0f, 0.0f).length(), Behaviors::MERCHANT_FORAGE_LEASH_RADIUS);
+
+    fillInventoryWithOre(merchant, oreHandle);
+    const int goldBefore = itemQuantity(merchant, goldHandle);
+    seedNeedBelowThreshold(merchant);
+
+    step();
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Forage);
+    for (int i = 0; i < 300 && behaviorOf(merchant) == BehaviorType::Forage; ++i) {
+        step();
+    }
+
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK(isDepleted(target));
+    BOOST_CHECK(!isDepleted(reserve));
+    BOOST_CHECK_EQUAL(itemQuantity(merchant, goldHandle), goldBefore);
+
+    std::vector<ResourceRecord> oreEvents;
+    for (const auto& record : resourceEvents) {
+        if (record.owner == merchant && record.resource == oreHandle) {
+            oreEvents.push_back(record);
+        }
+    }
+    BOOST_REQUIRE_EQUAL(oreEvents.size(), 2u);
+    BOOST_CHECK_EQUAL(oreEvents[0].reason, "consumed");
+    BOOST_CHECK_EQUAL(oreEvents[0].delta, -1);
+    BOOST_CHECK_EQUAL(oreEvents[1].reason, "harvested");
+    BOOST_CHECK_EQUAL(oreEvents[1].delta, 1);
 }
 
 BOOST_AUTO_TEST_CASE(HarvestArbitrationPrefersLowestHarvesterIndex) {
@@ -1159,6 +1380,199 @@ BOOST_AUTO_TEST_CASE(HarvestArbitrationPrefersLowestHarvesterIndex) {
     BOOST_CHECK(!isDepleted(reserve));
     BOOST_CHECK_EQUAL(oreQuantity(low), lowBefore + 1);
     BOOST_CHECK_EQUAL(oreQuantity(high), highBefore);
+}
+
+BOOST_AUTO_TEST_CASE(TwoFullPacksSameNodeRestoresLoserShed) {
+    clearGeneratedHarvestables();
+    const Vector2D nodePos(700.0f, 700.0f);
+    const EntityHandle node = createNode(nodePos);
+    const EntityHandle reserve = createNode(nodePos + Vector2D(0.0f, 400.0f));
+
+    const EntityHandle first = createCivilian(nodePos + Vector2D(-20.0f, 0.0f), "Villager");
+    const EntityHandle second = createCivilian(nodePos + Vector2D(20.0f, 0.0f), "Villager");
+    const bool firstIsLower = indexOf(first) < indexOf(second);
+    const EntityHandle low = firstIsLower ? first : second;
+    const EntityHandle high = firstIsLower ? second : first;
+
+    fillInventoryWithOre(low, oreHandle);
+    fillInventoryWithOre(high, oreHandle);
+    const int lowOreFull = oreQuantity(low);
+    const int highOreFull = oreQuantity(high);
+    const int lowGold = itemQuantity(low, goldHandle);
+    const int highGold = itemQuantity(high, goldHandle);
+    const int lowBread = itemQuantity(low, breadHandle);
+    const int highBread = itemQuantity(high, breadHandle);
+
+    constexpr float kSeededPressure = 0.42f;
+    constexpr uint8_t kSeededFailCount = 3;
+    constexpr float kSeededCooldown = 18.0f;
+    needOf(low).pressure = kSeededPressure;
+    needOf(low).failCount = kSeededFailCount;
+    needOf(low).retryCooldown = kSeededCooldown;
+    needOf(high).pressure = kSeededPressure;
+    needOf(high).failCount = kSeededFailCount;
+    needOf(high).retryCooldown = kSeededCooldown;
+
+    auto& bus = VoidLight::AICommandBus::Instance();
+    const auto nodeIndex = static_cast<uint32_t>(indexOf(node));
+    bus.enqueueHarvest(high, indexOf(high), node, nodeIndex);
+    bus.enqueueHarvest(low, indexOf(low), node, nodeIndex);
+    step(nodePos);
+
+    BOOST_CHECK(isDepleted(node));
+    BOOST_CHECK(!isDepleted(reserve));
+    BOOST_CHECK_EQUAL(oreQuantity(low), lowOreFull);
+    BOOST_CHECK_EQUAL(itemQuantity(low, goldHandle), lowGold);
+    BOOST_CHECK_EQUAL(itemQuantity(low, breadHandle), lowBread);
+    BOOST_CHECK_EQUAL(oreQuantity(high), highOreFull);
+    BOOST_CHECK_EQUAL(itemQuantity(high, goldHandle), highGold);
+    BOOST_CHECK_EQUAL(itemQuantity(high, breadHandle), highBread);
+
+    std::vector<ResourceRecord> winnerEvents;
+    for (const auto& record : resourceEvents) {
+        if (record.owner == low && record.resource == oreHandle) {
+            winnerEvents.push_back(record);
+        }
+    }
+    BOOST_REQUIRE_EQUAL(winnerEvents.size(), 2u);
+    BOOST_CHECK_EQUAL(winnerEvents[0].reason, "consumed");
+    BOOST_CHECK_EQUAL(winnerEvents[0].delta, -1);
+    BOOST_CHECK_EQUAL(winnerEvents[1].reason, "harvested");
+    BOOST_CHECK_EQUAL(winnerEvents[1].delta, 1);
+    BOOST_CHECK(std::none_of(resourceEvents.begin(), resourceEvents.end(),
+        [&](const ResourceRecord& r) { return r.owner == high; }));
+
+    BOOST_CHECK_EQUAL(needOf(low).pressure, 0.0f);
+    BOOST_CHECK_EQUAL(needOf(low).failCount, 0u);
+    BOOST_CHECK_EQUAL(needOf(low).retryCooldown, 0.0f);
+
+    const float expectedPressure =
+        std::min(1.0f, kSeededPressure + Behaviors::NEED_PRESSURE_PER_SECOND * DT);
+    const float expectedCooldown = std::max(0.0f, kSeededCooldown - DT);
+    BOOST_CHECK_EQUAL(needOf(high).pressure, expectedPressure);
+    BOOST_CHECK_EQUAL(needOf(high).failCount, kSeededFailCount);
+    BOOST_CHECK_EQUAL(needOf(high).retryCooldown, expectedCooldown);
+}
+
+BOOST_AUTO_TEST_CASE(PlayerHarvestBeforeFullPackNpcCommitRestoresShed) {
+    clearGeneratedHarvestables();
+    const Vector2D nodePos(700.0f, 700.0f);
+    const EntityHandle target = createNode(nodePos);
+    const EntityHandle reserve = createNode(nodePos + Vector2D(0.0f, 400.0f));
+
+    auto player = std::make_shared<Player>();
+    player->initializeInventory();
+    BOOST_REQUIRE(player->getInventoryIndex() != INVALID_INVENTORY_INDEX);
+    player->setPosition(nodePos + Vector2D(20.0f, 0.0f));
+    HarvestController controller(player);
+
+    const EntityHandle villager = createCivilian(nodePos + Vector2D(-20.0f, 0.0f), "Villager");
+    fillInventoryWithOre(villager, oreHandle);
+    const int oreFull = oreQuantity(villager);
+    const int goldBefore = itemQuantity(villager, goldHandle);
+    const int breadBefore = itemQuantity(villager, breadHandle);
+
+    constexpr float kSeededPressure = 0.42f;
+    constexpr uint8_t kSeededFailCount = 3;
+    constexpr float kSeededCooldown = 18.0f;
+    needOf(villager).pressure = kSeededPressure;
+    needOf(villager).failCount = kSeededFailCount;
+    needOf(villager).retryCooldown = kSeededCooldown;
+
+    BOOST_REQUIRE(controller.startHarvest());
+    for (int i = 0; i < 200 && controller.isHarvesting(); ++i) {
+        controller.update(DT);
+    }
+    BOOST_REQUIRE(isDepleted(target));
+    const int playerOre = EntityDataManager::Instance().getInventoryQuantity(
+        player->getInventoryIndex(), oreHandle);
+    BOOST_REQUIRE_GT(playerOre, 0);
+
+    resourceEvents.clear();
+    auto& bus = VoidLight::AICommandBus::Instance();
+    bus.enqueueHarvest(villager, indexOf(villager), target,
+        static_cast<uint32_t>(indexOf(target)));
+    step(nodePos);
+
+    BOOST_CHECK(isDepleted(target));
+    BOOST_CHECK(!isDepleted(reserve));
+    BOOST_CHECK_EQUAL(EntityDataManager::Instance().getInventoryQuantity(
+                          player->getInventoryIndex(), oreHandle),
+        playerOre);
+    BOOST_CHECK_EQUAL(oreQuantity(villager), oreFull);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, goldHandle), goldBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, breadHandle), breadBefore);
+    BOOST_CHECK(std::none_of(resourceEvents.begin(), resourceEvents.end(),
+        [&](const ResourceRecord& r) { return r.owner == villager; }));
+
+    const float expectedPressure =
+        std::min(1.0f, kSeededPressure + Behaviors::NEED_PRESSURE_PER_SECOND * DT);
+    const float expectedCooldown = std::max(0.0f, kSeededCooldown - DT);
+    BOOST_CHECK_EQUAL(needOf(villager).pressure, expectedPressure);
+    BOOST_CHECK_EQUAL(needOf(villager).failCount, kSeededFailCount);
+    BOOST_CHECK_EQUAL(needOf(villager).retryCooldown, expectedCooldown);
+}
+
+BOOST_AUTO_TEST_CASE(PlayerHarvestOfReserveRejectsFullPackNpcCommitRestoresShed) {
+    clearGeneratedHarvestables();
+    const Vector2D nodeAPos(700.0f, 700.0f);
+    const Vector2D nodeBPos(700.0f, 900.0f);
+    BOOST_REQUIRE_LT((nodeBPos - nodeAPos).length(), VoidLight::HarvestCommit::SCARCITY_RADIUS);
+    const EntityHandle nodeA = createNode(nodeAPos);
+    const EntityHandle nodeB = createNode(nodeBPos);
+
+    auto player = std::make_shared<Player>();
+    player->initializeInventory();
+    BOOST_REQUIRE(player->getInventoryIndex() != INVALID_INVENTORY_INDEX);
+    player->setPosition(nodeBPos + Vector2D(20.0f, 0.0f));
+    HarvestController controller(player);
+
+    const EntityHandle villager = createCivilian(nodeAPos + Vector2D(-20.0f, 0.0f), "Villager");
+    fillInventoryWithOre(villager, oreHandle);
+    const int oreFull = oreQuantity(villager);
+    const int goldBefore = itemQuantity(villager, goldHandle);
+    const int breadBefore = itemQuantity(villager, breadHandle);
+
+    constexpr float kSeededPressure = 0.42f;
+    constexpr uint8_t kSeededFailCount = 3;
+    constexpr float kSeededCooldown = 18.0f;
+    needOf(villager).pressure = kSeededPressure;
+    needOf(villager).failCount = kSeededFailCount;
+    needOf(villager).retryCooldown = kSeededCooldown;
+
+    BOOST_REQUIRE(controller.startHarvest());
+    for (int i = 0; i < 200 && controller.isHarvesting(); ++i) {
+        controller.update(DT);
+    }
+    BOOST_REQUIRE(isDepleted(nodeB));
+    BOOST_REQUIRE(!isDepleted(nodeA));
+    const int playerOre = EntityDataManager::Instance().getInventoryQuantity(
+        player->getInventoryIndex(), oreHandle);
+    BOOST_REQUIRE_GT(playerOre, 0);
+
+    resourceEvents.clear();
+    auto& bus = VoidLight::AICommandBus::Instance();
+    bus.enqueueHarvest(villager, indexOf(villager), nodeA,
+        static_cast<uint32_t>(indexOf(nodeA)));
+    step(nodeAPos);
+
+    BOOST_CHECK(!isDepleted(nodeA));
+    BOOST_CHECK(isDepleted(nodeB));
+    BOOST_CHECK_EQUAL(EntityDataManager::Instance().getInventoryQuantity(
+                          player->getInventoryIndex(), oreHandle),
+        playerOre);
+    BOOST_CHECK_EQUAL(oreQuantity(villager), oreFull);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, goldHandle), goldBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, breadHandle), breadBefore);
+    BOOST_CHECK(std::none_of(resourceEvents.begin(), resourceEvents.end(),
+        [&](const ResourceRecord& r) { return r.owner == villager; }));
+
+    const float expectedPressure =
+        std::min(1.0f, kSeededPressure + Behaviors::NEED_PRESSURE_PER_SECOND * DT);
+    const float expectedCooldown = std::max(0.0f, kSeededCooldown - DT);
+    BOOST_CHECK_EQUAL(needOf(villager).pressure, expectedPressure);
+    BOOST_CHECK_EQUAL(needOf(villager).failCount, kSeededFailCount);
+    BOOST_CHECK_EQUAL(needOf(villager).retryCooldown, expectedCooldown);
 }
 
 BOOST_AUTO_TEST_CASE(MerchantForageStaysWithinLeash) {
@@ -1209,6 +1623,82 @@ BOOST_AUTO_TEST_CASE(MerchantForageStaysWithinLeash) {
     BOOST_CHECK(!isDepleted(outside));
     BOOST_CHECK(!isDepleted(outsideReserve));
     BOOST_CHECK(samePosition(needOf(merchant).home, home));
+}
+
+BOOST_AUTO_TEST_CASE(TestMerchantReturnsToNeedHomeAfterForage) {
+    clearGeneratedHarvestables();
+    const Vector2D home(400.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "Blacksmith");
+    BOOST_REQUIRE(EntityDataManager::Instance().getCharacterDataByIndex(indexOf(merchant)).isMerchant());
+    BOOST_REQUIRE_GT(needOf(merchant).leashRadius, 0.0f);
+
+    // Stand away from the post; forage then scarcity-exit restores Idle with
+    // originalPosition = need.home so burst motion walks back.
+    const Vector2D standPos = home + Vector2D(200.0f, 0.0f);
+    EntityDataManager::Instance().getTransformByIndex(indexOf(merchant)).position = standPos;
+    const EntityHandle target = createNode(standPos + Vector2D(80.0f, 0.0f));
+    const EntityHandle reserve = createNode(standPos + Vector2D(-80.0f, 40.0f));
+    (void)reserve;
+
+    seedNeedBelowThreshold(merchant);
+    step(standPos);
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Forage);
+
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(target, EntityHandle{}, 0).has_value());
+    for (int i = 0; i < 100 && behaviorOf(merchant) == BehaviorType::Forage; ++i) {
+        step(standPos);
+    }
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+
+    const float idleRadius = 50.0f;
+    bool arrived = false;
+    for (int i = 0; i < 200; ++i) {
+        step(home);
+        const float dist =
+            (EntityDataManager::Instance().getTransformByIndex(indexOf(merchant)).position - home)
+                .length();
+        if (dist <= idleRadius) {
+            arrived = true;
+            break;
+        }
+    }
+    BOOST_CHECK(arrived);
+}
+
+BOOST_AUTO_TEST_CASE(TestForageExitUsesHomeRestoreNotDefaultReturn) {
+    clearGeneratedHarvestables();
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+
+    const Vector2D start(600.0f, 600.0f);
+    const EntityHandle npc =
+        edm.createNPCWithRaceClass(start, "Human", "Villager");
+    BOOST_REQUIRE(npc.isValid());
+    const size_t idx = indexOf(npc);
+
+    // Explicit Stationary Idle is assign-time home (not SubtleSway default).
+    const auto idleConfig = VoidLight::IdleBehaviorConfig::createStationary();
+    ai.assignBehavior(npc, VoidLight::BehaviorConfigData::makeIdle(idleConfig));
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(idx).type == BehaviorType::Idle);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(idx).homeRole,
+        static_cast<uint8_t>(BehaviorType::Idle));
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm.getIdleConfig(edm.getBehaviorConfigRef(idx).index).mode),
+        static_cast<int>(VoidLight::IdleBehaviorConfig::IdleMode::STATIONARY));
+
+    // Episodic Forage does not re-assign home; scarcity exit must restore Stationary.
+    Behaviors::switchBehavior(idx, BehaviorType::Forage);
+    step(start);
+    BOOST_REQUIRE(behaviorOf(npc) == BehaviorType::Forage);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(idx).homeRole,
+        static_cast<uint8_t>(BehaviorType::Idle));
+
+    for (int i = 0; i < 50 && behaviorOf(npc) == BehaviorType::Forage; ++i) {
+        step(start);
+    }
+    BOOST_REQUIRE(behaviorOf(npc) == BehaviorType::Idle);
+    const auto ref = edm.getBehaviorConfigRef(idx);
+    BOOST_CHECK_EQUAL(static_cast<int>(edm.getIdleConfig(ref.index).mode),
+        static_cast<int>(VoidLight::IdleBehaviorConfig::IdleMode::STATIONARY));
 }
 
 namespace {
@@ -1489,6 +1979,51 @@ BOOST_AUTO_TEST_CASE(ForageReengageRespectsDetectionScale) {
     }
     BOOST_CHECK(behaviorOf(setup.forager) == BehaviorType::Attack);
     BOOST_CHECK(edm.getMemoryData(foragerIdx).lastTarget == hostile->getHandle());
+}
+
+BOOST_AUTO_TEST_CASE(TestAdvanceCoarseForageEnqueuesHarvestWithoutPath) {
+    auto& edm = EntityDataManager::Instance();
+    clearGeneratedHarvestables();
+    const Vector2D start(600.0f, 600.0f);
+    const EntityHandle target = createNode(start);
+    createNode(start + Vector2D(-300.0f, 0.0f));
+
+    const EntityHandle villager = createCivilian(start, "Villager");
+    AIManager::Instance().assignBehavior(villager, "Forage");
+    const size_t idx = indexOf(villager);
+    const auto ref = edm.getBehaviorConfigRef(idx);
+    BOOST_REQUIRE(ref.type == BehaviorType::Forage);
+
+    auto& state = edm.getForageState(ref.index);
+    state.phase = VoidLight::ForagePhase::Harvesting;
+    state.harvestTimer = edm.getForageConfig(ref.index).harvestDuration;
+    state.targetHandle = target;
+    state.targetStaticIndex = static_cast<uint32_t>(indexOf(target));
+    state.targetPos = start;
+
+    AIManager::Instance().publishCoarseFrameCaches();
+    auto& hotData = edm.getHotDataByIndex(idx);
+    BehaviorContext ctx(hotData.transform, hotData, villager.getId(), idx, 0.1f,
+        AIManager::Instance().getCoarsePlayerHandle(),
+        AIManager::Instance().getCoarsePlayerPosition(),
+        AIManager::Instance().getCoarsePlayerVelocity(),
+        AIManager::Instance().isCoarsePlayerValid(),
+        edm.getBehaviorData(idx), &edm.getPathData(idx), edm.getMemoryData(idx),
+        edm.getCharacterDataByIndex(idx), 0.0f, 0.0f, 1920.0f, 1920.0f, true,
+        AIManager::Instance().getCoarseGameTime(),
+        AIManager::Instance().getFactionStanceRow(edm.getCharacterDataByIndex(idx).faction),
+        false, false, edm.knockbackSidecar(), edm.npcNeedSidecar(),
+        AIManager::Instance().getEnvironmentSnapshot(),
+        AIManager::Instance().getHarvestableSnapshotView());
+
+    Behaviors::advanceCoarseForage(ctx, edm.getForageConfig(ref.index), state);
+
+    BOOST_CHECK(state.phase == VoidLight::ForagePhase::AwaitingCommit);
+    BOOST_CHECK(!edm.getPathData(idx).hasPath);
+    BOOST_CHECK_EQUAL(edm.getPathData(idx).pathRequestPending.load(), 0);
+
+    AIManager::Instance().commitQueuedHarvests();
+    BOOST_CHECK(isDepleted(target));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
@@ -2100,8 +2635,9 @@ BOOST_AUTO_TEST_CASE(TestAttackAcquiresPlayerAfterDirectCombatHit) {
     EventManager::Instance().dispatchEvent(damageEvent, EventManager::DispatchMode::Immediate);
 
     // The hit is a player incident: standing only, no stance-table write.
+    // Faction 14 is the one row that resets Hostile.
     for (uint8_t faction = 0; faction < AIManager::MAX_FACTIONS; ++faction) {
-        BOOST_CHECK(!aiMgr.factionRowHasHostile(faction));
+        BOOST_CHECK_EQUAL(aiMgr.factionRowHasHostile(faction), faction == kMonsterFactionId);
     }
     BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(playerHandle, 1),
         AIManager::PLAYER_STANDING_ASSAULT_DELTA);
@@ -2199,7 +2735,7 @@ BOOST_AUTO_TEST_CASE(TestPlayerAssaultErodesStandingUntilHostileAndKillAlwaysApp
     // The stance table is never written by player incidents.
     BOOST_CHECK_EQUAL(factionStanceEvents, 0);
     for (uint8_t faction = 0; faction < AIManager::MAX_FACTIONS; ++faction) {
-        BOOST_CHECK(!aiMgr.factionRowHasHostile(faction));
+        BOOST_CHECK_EQUAL(aiMgr.factionRowHasHostile(faction), faction == kMonsterFactionId);
     }
 
     // Standing is not mixed into the per-NPC relationship level.
@@ -2317,7 +2853,7 @@ BOOST_AUTO_TEST_CASE(TestAttackKeepsRetaliatingAgainstLastAttackerAfterDeescalat
     EventManager::Instance().dispatchEvent(damageEvent, EventManager::DispatchMode::Immediate);
     BOOST_REQUIRE(edm.getMemoryData(attackerIdx).lastAttacker == playerHandle);
 
-    // Even Allied standing does not cancel retaliation against the last attacker.
+    // Allied standing does not cancel retaliation while inside RETALIATION_KEEP_SECONDS.
     aiMgr.adjustPlayerStanding(playerHandle, 1, AIManager::PLAYER_STANDING_MAX);
     BOOST_REQUIRE(aiMgr.getPlayerRelation(1) == FactionStance::Allied);
 
@@ -2325,6 +2861,65 @@ BOOST_AUTO_TEST_CASE(TestAttackKeepsRetaliatingAgainstLastAttackerAfterDeescalat
         updateAI(0.1f, attacker->getPosition());
     }
     BOOST_CHECK(edm.getMemoryData(attackerIdx).lastTarget == playerHandle);
+    BOOST_CHECK_LT(edm.getMemoryData(attackerIdx).lastCombatTime,
+        Behaviors::RETALIATION_KEEP_SECONDS);
+
+    // After the retaliation bound, Allied standing means keep-target no longer
+    // re-acquires the player (lastAttacker remains in EDM memory).
+    const int boundFrames =
+        static_cast<int>(Behaviors::RETALIATION_KEEP_SECONDS / 0.1f) + 5;
+    for (int i = 0; i < boundFrames; ++i) {
+        updateAI(0.1f, attacker->getPosition());
+    }
+    BOOST_CHECK_GE(edm.getMemoryData(attackerIdx).lastCombatTime,
+        Behaviors::RETALIATION_KEEP_SECONDS);
+    BOOST_CHECK(edm.getMemoryData(attackerIdx).lastTarget != playerHandle);
+}
+
+BOOST_AUTO_TEST_CASE(TestChaseKeepsRetaliatingAgainstLastAttackerAfterDeescalation) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    auto player = std::make_shared<Player>();
+    player->setPosition(Vector2D(500.0f, 500.0f));
+    const EntityHandle playerHandle = player->getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    aiMgr.setPlayerHandle(playerHandle);
+
+    auto chaser = TestNPC::create(540.0f, 500.0f);
+    const EntityHandle chaserHandle = chaser->getHandle();
+    const size_t chaserIdx = edm.getIndex(chaserHandle);
+    BOOST_REQUIRE(chaserIdx != SIZE_MAX);
+    edm.setFaction(chaserHandle, 1);
+    aiMgr.assignBehavior(chaserHandle, "Chase");
+
+    auto damageEvent = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, chaserHandle, 10.0f);
+    EventManager::Instance().dispatchEvent(damageEvent, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(edm.getMemoryData(chaserIdx).lastAttacker == playerHandle);
+
+    // Force lastAttacker-only re-acquire (not lastTarget keep-target).
+    edm.getMemoryData(chaserIdx).lastTarget = EntityHandle{};
+
+    // Fresh player standing starts at 0; +MAX reaches Allied.
+    aiMgr.adjustPlayerStanding(playerHandle, 1, AIManager::PLAYER_STANDING_MAX);
+    BOOST_REQUIRE(aiMgr.getPlayerRelation(1) == FactionStance::Allied);
+
+    for (int i = 0; i < 10; ++i) {
+        updateAI(0.1f, chaser->getPosition());
+        BOOST_CHECK(edm.getMemoryData(chaserIdx).lastTarget == playerHandle);
+        BOOST_CHECK_LT(edm.getMemoryData(chaserIdx).lastCombatTime,
+            Behaviors::RETALIATION_KEEP_SECONDS);
+    }
+
+    const int boundFrames =
+        static_cast<int>(Behaviors::RETALIATION_KEEP_SECONDS / 0.1f) + 5;
+    for (int i = 0; i < boundFrames; ++i) {
+        updateAI(0.1f, chaser->getPosition());
+    }
+    BOOST_CHECK_GE(edm.getMemoryData(chaserIdx).lastCombatTime,
+        Behaviors::RETALIATION_KEEP_SECONDS);
+    BOOST_CHECK(edm.getMemoryData(chaserIdx).lastTarget != playerHandle);
 }
 
 BOOST_AUTO_TEST_CASE(TestChaseDropsNonHostileLastTarget) {
@@ -2389,7 +2984,7 @@ BOOST_AUTO_TEST_CASE(TestPlayerHasNoFactionMembership) {
     BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(playerHandle, villagerFaction),
         AIManager::PLAYER_STANDING_ASSAULT_DELTA);
     for (uint8_t faction = 0; faction < AIManager::MAX_FACTIONS; ++faction) {
-        BOOST_CHECK(!aiMgr.factionRowHasHostile(faction));
+        BOOST_CHECK_EQUAL(aiMgr.factionRowHasHostile(faction), faction == kMonsterFactionId);
         if (faction != villagerFaction) {
             BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(playerHandle, faction), 0);
         }
@@ -2482,6 +3077,8 @@ BOOST_AUTO_TEST_CASE(TestGuardDetectsPlayerAtNoonNotAtNight) {
 }
 
 BOOST_AUTO_TEST_CASE(TestIdleReengagesHostilePlayerInRange) {
+    // Civilian NPCs no longer Attack via tryEngageHostileInRange against the
+    // player; mid-band personality keeps them on home Idle (selector hysteresis).
     auto& edm = EntityDataManager::Instance();
     auto& aiMgr = AIManager::Instance();
 
@@ -2499,7 +3096,7 @@ BOOST_AUTO_TEST_CASE(TestIdleReengagesHostilePlayerInRange) {
         updateAI(0.1f, idleNpc->getPosition());
     }
 
-    BOOST_CHECK(edm.getBehaviorConfigRef(idleIdx).type == BehaviorType::Attack);
+    BOOST_CHECK(edm.getBehaviorConfigRef(idleIdx).type == BehaviorType::Idle);
 }
 
 // NPC path of tryEngageHostileInRange: Hostile stance row, player not hostile.
@@ -2583,27 +3180,92 @@ BOOST_AUTO_TEST_CASE(TestIdleDoesNotEngageDeadHostilePlayer) {
 }
 
 BOOST_AUTO_TEST_CASE(TestChaseReengagesHostilePlayerInRange) {
+    // Monster categories keep tryEngage's player branch; NPCs do not.
     auto& edm = EntityDataManager::Instance();
     auto& aiMgr = AIManager::Instance();
 
     const Vector2D playerPos = playerEntity->getPosition();
-    auto chaseNpc = TestNPC::create(playerPos.getX() + 40.0f, playerPos.getY());
-    const EntityHandle chaseHandle = chaseNpc->getHandle();
+    const EntityHandle chaseHandle =
+        edm.createMonster(playerPos + Vector2D(40.0f, 0.0f), "Goblin", "Scout");
+    BOOST_REQUIRE(chaseHandle.isValid());
     const size_t chaseIdx = edm.getIndex(chaseHandle);
     BOOST_REQUIRE(chaseIdx != SIZE_MAX);
+    BOOST_REQUIRE(edm.getCharacterDataByIndex(chaseIdx).category == CreatureCategory::Monster);
 
     edm.setFaction(chaseHandle, 1);
     aiMgr.adjustPlayerStanding(playerEntity->getHandle(), 1, AIManager::PLAYER_STANDING_MIN);
     aiMgr.assignBehavior(chaseHandle, "Chase");
 
     for (int i = 0; i < 8; ++i) {
-        updateAI(0.1f, chaseNpc->getPosition());
+        updateAI(0.1f, edm.getTransformByIndex(chaseIdx).position);
     }
 
     BOOST_CHECK(edm.getBehaviorConfigRef(chaseIdx).type == BehaviorType::Attack);
 }
 
+BOOST_AUTO_TEST_CASE(TestChaseDoesNotEngageNeutralDeerPlayerInRange) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    const Vector2D playerPos = playerEntity->getPosition();
+    const EntityHandle deerHandle =
+        edm.createAnimal(playerPos + Vector2D(40.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(deerHandle.isValid());
+    const size_t deerIdx = edm.getIndex(deerHandle);
+    BOOST_REQUIRE(deerIdx != SIZE_MAX);
+    BOOST_REQUIRE(edm.getCharacterDataByIndex(deerIdx).category == CreatureCategory::Animal);
+    BOOST_REQUIRE(aiMgr.getPlayerCreatureRelation(deerIdx) == FactionStance::Neutral);
+
+    aiMgr.assignBehavior(deerHandle, "Chase");
+
+    for (int i = 0; i < 8; ++i) {
+        updateAI(0.1f, edm.getTransformByIndex(deerIdx).position);
+        BOOST_CHECK(edm.getBehaviorConfigRef(deerIdx).type == BehaviorType::Chase);
+    }
+    BOOST_CHECK(edm.getMemoryData(deerIdx).lastTarget != playerEntity->getHandle());
+}
+
+BOOST_AUTO_TEST_CASE(TestMonsterDefaultFactionEngagesHumanoid) {
+    auto& edm = EntityDataManager::Instance();
+    GameTimeManager::Instance().setGameHour(12.0f);
+
+    // Far from the fixture guards and the player. 80 px is inside engage
+    // range and outside goblin attack range for a few short updates.
+    const Vector2D origin(1600.0f, 1600.0f);
+    const EntityHandle goblin = edm.createMonster(origin, "Goblin", "Scout");
+    const EntityHandle villager = edm.createNPCWithRaceClass(
+        origin + Vector2D(80.0f, 0.0f), "Human", "Villager");
+    const EntityHandle deer = edm.createAnimal(
+        origin + Vector2D(0.0f, 80.0f), "Deer", "Adult");
+    BOOST_REQUIRE(goblin.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    BOOST_REQUIRE(deer.isValid());
+
+    const size_t goblinIdx = edm.getIndex(goblin);
+    const size_t villagerIdx = edm.getIndex(villager);
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE(goblinIdx != SIZE_MAX);
+    BOOST_REQUIRE(villagerIdx != SIZE_MAX);
+    BOOST_REQUIRE(deerIdx != SIZE_MAX);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(goblinIdx).faction, kMonsterFactionId);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(villagerIdx).faction, 0);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(deerIdx).faction, kAnimalFactionId);
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(goblinIdx).type == BehaviorType::Chase);
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(deerIdx).type == BehaviorType::Wander);
+
+    for (int i = 0; i < 4; ++i) {
+        updateAI(0.016f, origin);
+    }
+
+    BOOST_CHECK(edm.getBehaviorConfigRef(goblinIdx).type == BehaviorType::Attack);
+    BOOST_CHECK(edm.getMemoryData(goblinIdx).lastTarget == villager);
+    BOOST_CHECK(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
+    BOOST_CHECK(edm.getBehaviorConfigRef(deerIdx).type == BehaviorType::Wander);
+}
+
 BOOST_AUTO_TEST_CASE(TestWanderReengagesHostilePlayerInRange) {
+    // Civilian NPCs: tryEngage no longer forces Attack on a Hostile player.
     auto& edm = EntityDataManager::Instance();
     auto& aiMgr = AIManager::Instance();
 
@@ -2621,10 +3283,11 @@ BOOST_AUTO_TEST_CASE(TestWanderReengagesHostilePlayerInRange) {
         updateAI(0.1f, wanderNpc->getPosition());
     }
 
-    BOOST_CHECK(edm.getBehaviorConfigRef(wanderIdx).type == BehaviorType::Attack);
+    BOOST_CHECK(edm.getBehaviorConfigRef(wanderIdx).type == BehaviorType::Wander);
 }
 
 BOOST_AUTO_TEST_CASE(TestPatrolReengagesHostilePlayerInRange) {
+    // Civilian NPCs: tryEngage no longer forces Attack on a Hostile player.
     auto& edm = EntityDataManager::Instance();
     auto& aiMgr = AIManager::Instance();
 
@@ -2642,7 +3305,7 @@ BOOST_AUTO_TEST_CASE(TestPatrolReengagesHostilePlayerInRange) {
         updateAI(0.1f, patrolNpc->getPosition());
     }
 
-    BOOST_CHECK(edm.getBehaviorConfigRef(patrolIdx).type == BehaviorType::Attack);
+    BOOST_CHECK(edm.getBehaviorConfigRef(patrolIdx).type == BehaviorType::Patrol);
 }
 
 BOOST_AUTO_TEST_CASE(TestWanderDoesNotEngageNeutralOtherFactionInRange) {
@@ -4959,6 +5622,616 @@ BOOST_AUTO_TEST_CASE(TestExecuteDoesNotCallWeatherOrTimeSingletons) {
     BOOST_CHECK_GT(npc->getVelocity().length(), 0.0f);
     BOOST_CHECK_CLOSE(npc->getVelocity().length(),
         edm.getBehaviorData(idx).moveSpeed * 0.5f, 1.0);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// Slice 7: autonomous decision layer (selector preemption / restore)
+// ============================================================================
+
+BOOST_FIXTURE_TEST_SUITE(AutonomousSelectorTests, BehaviorTestFixture)
+
+BOOST_AUTO_TEST_CASE(TestSelectorHoldsTemporaryChaseUnderHostileEngage) {
+    // Idle home → Chase via retaliation; live Hostile engage must not
+    // home-restore Chase across ≥2 stagger hits (default personality scores).
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    const Vector2D playerPos = playerEntity->getPosition();
+    auto npc = TestNPC::create(playerPos.getX() + 40.0f, playerPos.getY());
+    const EntityHandle handle = npc->getHandle();
+    const size_t idx = edm.getIndex(handle);
+    BOOST_REQUIRE(idx != SIZE_MAX);
+
+    edm.setFaction(handle, 1);
+    aiMgr.adjustPlayerStanding(playerEntity->getHandle(), 1, AIManager::PLAYER_STANDING_MIN);
+    BOOST_REQUIRE(aiMgr.getPlayerRelation(1) == FactionStance::Hostile);
+    aiMgr.assignBehavior(handle, "Idle");
+    BOOST_REQUIRE(static_cast<BehaviorType>(edm.getCharacterDataByIndex(idx).homeRole) ==
+        BehaviorType::Idle);
+
+    auto& memory = edm.getMemoryData(idx);
+    memory.setValid(true);
+    memory.personality.bravery = 0.5f;
+    memory.personality.aggression = 0.5f;
+    memory.personality.loyalty = 0.5f;
+    memory.emotions.fear = 0.0f;
+    memory.emotions.aggression = 0.3f; // personality + emotion > 0.6 for shouldRetaliate
+
+    auto damageEvent = std::make_shared<DamageEvent>(EntityEventType::DamageIntent,
+        playerEntity->getHandle(), handle, 10.0f);
+    EventManager::Instance().dispatchEvent(damageEvent, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(memory.lastAttacker == playerEntity->getHandle());
+
+    bool chased = false;
+    for (int i = 0; i < 16; ++i) {
+        updateAI(0.1f, npc->getPosition());
+        if (edm.getBehaviorConfigRef(idx).type == BehaviorType::Chase) {
+            chased = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(chased);
+
+    memory.selectorCooldown = 0.0f;
+    // 24 frames guarantees ≥2 stagger hits for any edmIndex % 8.
+    for (int i = 0; i < 24; ++i) {
+        updateAI(0.1f, npc->getPosition());
+        BOOST_CHECK(edm.getBehaviorConfigRef(idx).type == BehaviorType::Chase);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TestSelectorHoldsAttackThroughAlliedRetaliationWindow) {
+    // Idle home → Attack override → Allied standing still holds Attack while
+    // inside RETALIATION_KEEP_SECONDS (attackRaw drops; retaliation hold).
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    auto player = std::make_shared<Player>();
+    player->setPosition(Vector2D(500.0f, 500.0f));
+    const EntityHandle playerHandle = player->getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    aiMgr.setPlayerHandle(playerHandle);
+
+    auto npc = TestNPC::create(540.0f, 500.0f);
+    const EntityHandle handle = npc->getHandle();
+    const size_t idx = edm.getIndex(handle);
+    BOOST_REQUIRE(idx != SIZE_MAX);
+    edm.setFaction(handle, 1);
+    aiMgr.assignBehavior(handle, "Idle");
+    BOOST_REQUIRE(static_cast<BehaviorType>(edm.getCharacterDataByIndex(idx).homeRole) ==
+        BehaviorType::Idle);
+
+    Behaviors::switchBehavior(idx, BehaviorType::Attack);
+    updateAI(0.1f, npc->getPosition());
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(idx).type == BehaviorType::Attack);
+    BOOST_REQUIRE(static_cast<BehaviorType>(edm.getCharacterDataByIndex(idx).homeRole) ==
+        BehaviorType::Idle);
+
+    auto damageEvent = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, handle, 10.0f);
+    EventManager::Instance().dispatchEvent(damageEvent, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(edm.getMemoryData(idx).lastAttacker == playerHandle);
+
+    // Fresh player standing starts at 0; +MAX reaches Allied (attackRaw → 0).
+    aiMgr.adjustPlayerStanding(playerHandle, 1, AIManager::PLAYER_STANDING_MAX);
+    BOOST_REQUIRE(aiMgr.getPlayerRelation(1) == FactionStance::Allied);
+
+    auto& memory = edm.getMemoryData(idx);
+    memory.setValid(true);
+    memory.personality.bravery = 0.5f;
+    memory.personality.aggression = 0.5f;
+    memory.personality.loyalty = 0.5f;
+    memory.emotions.fear = 0.0f;
+    memory.emotions.aggression = 0.0f;
+    memory.selectorCooldown = 0.0f;
+
+    for (int i = 0; i < 24; ++i) {
+        updateAI(0.1f, npc->getPosition());
+        BOOST_CHECK(edm.getBehaviorConfigRef(idx).type == BehaviorType::Attack);
+        BOOST_CHECK_LT(memory.lastCombatTime, Behaviors::RETALIATION_KEEP_SECONDS);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TestSelectorNoFlickerUnderStableScores) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    auto npc = TestNPC::create(400.0f, 400.0f);
+    const EntityHandle handle = npc->getHandle();
+    const size_t idx = edm.getIndex(handle);
+    BOOST_REQUIRE(idx != SIZE_MAX);
+    aiMgr.assignBehavior(handle, "Idle");
+
+    auto& memory = edm.getMemoryData(idx);
+    memory.setValid(true);
+    memory.personality.bravery = 0.5f;
+    memory.personality.aggression = 0.5f;
+    memory.personality.loyalty = 0.5f;
+    memory.emotions.fear = 0.0f;
+    memory.emotions.aggression = 0.0f;
+
+    // 24 frames guarantees ≥2 stagger hits for any edmIndex % 8.
+    for (int i = 0; i < 24; ++i) {
+        updateAI(0.1f, npc->getPosition());
+        BOOST_CHECK(edm.getBehaviorConfigRef(idx).type == BehaviorType::Idle);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TestSelectorPreemptsAndRestoresHomeConfig) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    auto npc = TestNPC::create(300.0f, 300.0f);
+    const EntityHandle handle = npc->getHandle();
+    const size_t idx = edm.getIndex(handle);
+    BOOST_REQUIRE(idx != SIZE_MAX);
+
+    aiMgr.assignBehavior(handle, "SmallWander");
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(idx).type == BehaviorType::Wander);
+    const auto homeWander = aiMgr.getHomeConfig(idx);
+    BOOST_REQUIRE(homeWander.type == BehaviorType::Wander);
+    const float presetMin = homeWander.params.wander.changeDirectionIntervalMin;
+    BOOST_REQUIRE_CLOSE(presetMin,
+        VoidLight::WanderBehaviorConfig::createSmallWander().changeDirectionIntervalMin, 0.01f);
+
+    auto& memory = edm.getMemoryData(idx);
+    memory.setValid(true);
+    // Low health drives fleeRaw without depending on fear decay; bravery 0 /
+    // loyalty 0 so selector leave/return hysteresis clears. Keep fear below
+    // shouldFleeFromFear so only the selector preempts.
+    memory.personality.bravery = 0.0f;
+    memory.personality.loyalty = 0.0f;
+    memory.emotions.fear = 0.0f;
+    edm.getCharacterDataByIndex(idx).health = 20.0f;
+    edm.getCharacterDataByIndex(idx).maxHealth = 100.0f;
+
+    bool fled = false;
+    for (int i = 0; i < 24; ++i) {
+        updateAI(0.1f, npc->getPosition());
+        if (edm.getBehaviorConfigRef(idx).type == BehaviorType::Flee) {
+            fled = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(fled);
+
+    edm.getCharacterDataByIndex(idx).health = 100.0f;
+    memory.emotions.fear = 0.0f;
+    memory.selectorCooldown = 0.0f;
+    bool restored = false;
+    for (int i = 0; i < 80; ++i) {
+        updateAI(0.1f, npc->getPosition());
+        if (edm.getBehaviorConfigRef(idx).type == BehaviorType::Wander) {
+            restored = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(restored);
+    const auto restoredRef = edm.getBehaviorConfigRef(idx);
+    BOOST_CHECK_CLOSE(edm.getWanderConfig(restoredRef.index).changeDirectionIntervalMin, presetMin,
+        0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(TestSelectorPersonalityFleeVsAttack) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    const Vector2D playerPos = playerEntity->getPosition();
+    aiMgr.adjustPlayerStanding(playerEntity->getHandle(), 1, AIManager::PLAYER_STANDING_MIN);
+    BOOST_REQUIRE(aiMgr.getPlayerRelation(1) == FactionStance::Hostile);
+
+    auto makeCivilian = [&](float bravery, float aggression, float loyalty, float fear,
+                            float emotionAggression) {
+        auto npc = TestNPC::create(playerPos.getX() + 40.0f, playerPos.getY());
+        const EntityHandle handle = npc->getHandle();
+        const size_t idx = edm.getIndex(handle);
+        BOOST_REQUIRE(idx != SIZE_MAX);
+        edm.setFaction(handle, 1);
+        aiMgr.assignBehavior(handle, "Idle");
+        auto& memory = edm.getMemoryData(idx);
+        memory.setValid(true);
+        memory.personality.bravery = bravery;
+        memory.personality.aggression = aggression;
+        memory.personality.loyalty = loyalty;
+        memory.emotions.fear = fear;
+        memory.emotions.aggression = emotionAggression;
+        return npc;
+    };
+
+    auto coward = makeCivilian(0.0f, 0.1f, 0.0f, 1.0f, 0.0f);
+    auto fighter = makeCivilian(0.9f, 1.0f, 0.0f, 0.0f, 1.0f);
+    const size_t cowardIdx = edm.getIndex(coward->getHandle());
+    const size_t fighterIdx = edm.getIndex(fighter->getHandle());
+
+    BehaviorType cowardType = BehaviorType::Idle;
+    BehaviorType fighterType = BehaviorType::Idle;
+    for (int i = 0; i < 32; ++i) {
+        updateAI(0.1f, playerPos);
+        cowardType = edm.getBehaviorConfigRef(cowardIdx).type;
+        fighterType = edm.getBehaviorConfigRef(fighterIdx).type;
+        if (cowardType == BehaviorType::Flee && fighterType == BehaviorType::Attack) {
+            break;
+        }
+    }
+    BOOST_CHECK(cowardType == BehaviorType::Flee);
+    BOOST_CHECK(fighterType == BehaviorType::Attack);
+}
+
+BOOST_AUTO_TEST_CASE(TestCivilianHostilePlayerSelectorChoosesFlee) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    const Vector2D playerPos = playerEntity->getPosition();
+    auto civilian = TestNPC::create(playerPos.getX() + 40.0f, playerPos.getY());
+    const EntityHandle handle = civilian->getHandle();
+    const size_t idx = edm.getIndex(handle);
+    BOOST_REQUIRE(idx != SIZE_MAX);
+
+    edm.setFaction(handle, 1);
+    aiMgr.adjustPlayerStanding(playerEntity->getHandle(), 1, AIManager::PLAYER_STANDING_MIN);
+    BOOST_REQUIRE(aiMgr.getPlayerRelation(1) == FactionStance::Hostile);
+    aiMgr.assignBehavior(handle, "Idle");
+
+    auto& memory = edm.getMemoryData(idx);
+    memory.setValid(true);
+    memory.personality.bravery = 0.0f;
+    memory.personality.aggression = 0.1f;
+    memory.personality.loyalty = 0.0f;
+    memory.emotions.fear = 1.0f;
+    memory.emotions.aggression = 0.0f;
+
+    bool fled = false;
+    for (int i = 0; i < 32; ++i) {
+        updateAI(0.1f, civilian->getPosition());
+        const BehaviorType type = edm.getBehaviorConfigRef(idx).type;
+        BOOST_CHECK(type != BehaviorType::Attack);
+        if (type == BehaviorType::Flee) {
+            fled = true;
+            break;
+        }
+    }
+    BOOST_CHECK(fled);
+}
+
+BOOST_AUTO_TEST_CASE(TestAoEAvoidFriendlyFireSkipsNonHostilePlayer) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    auto player = std::make_shared<Player>();
+    player->setPosition(Vector2D(650.0f, 200.0f));
+    const EntityHandle playerHandle = player->getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    aiMgr.setPlayerHandle(playerHandle);
+
+    auto attacker = TestNPC::create(600.0f, 200.0f);
+    auto target = TestNPC::create(640.0f, 200.0f);
+    const EntityHandle attackerHandle = attacker->getHandle();
+    const EntityHandle targetHandle = target->getHandle();
+    const size_t attackerIdx = edm.getIndex(attackerHandle);
+    BOOST_REQUIRE(attackerIdx != SIZE_MAX);
+    const size_t playerIdx = edm.getIndex(playerHandle);
+    BOOST_REQUIRE(playerIdx != SIZE_MAX);
+
+    edm.setFaction(attackerHandle, 1);
+    edm.setFaction(targetHandle, 2);
+    BOOST_REQUIRE(aiMgr.getPlayerRelation(1) != FactionStance::Hostile);
+    edm.getCharacterDataByIndex(attackerIdx).attackRange = 60.0f;
+    aiMgr.assignBehavior(attackerHandle, "Attack");
+    const auto ref = edm.getBehaviorConfigRef(attackerIdx);
+    BOOST_REQUIRE(ref.type == BehaviorType::Attack);
+
+    updateAI(0.0f, Vector2D(600.0f, 200.0f));
+    std::vector<EventManager::DeferredEvent> damageEvents;
+    Behaviors::collectDeferredDamageEvents(damageEvents);
+    damageEvents.clear();
+
+    auto attackConfig = VoidLight::AttackBehaviorConfig::createMeleeConfig(60.0f);
+    attackConfig.specialAttackChance = 1.0f;
+    attackConfig.aoeRadius = 60.0f;
+    attackConfig.avoidFriendlyFire = true;
+
+    auto& attackState = edm.getAttackState(ref.index);
+    attackState.currentState = 3; // ATTACKING
+    attackState.stateChangeTimer = 0.0f;
+    attackState.specialAttackReady = true;
+    attackState.hasExplicitTarget = true;
+    attackState.explicitTarget = targetHandle;
+
+    auto& hotData = edm.getHotDataByIndex(attackerIdx);
+    auto& memoryData = edm.getMemoryData(attackerIdx);
+    memoryData.setValid(true);
+    memoryData.lastTarget = targetHandle;
+
+    BehaviorContext ctx(hotData.transform, hotData, attackerHandle.getId(),
+        attackerIdx, 0.016f, playerHandle, player->getPosition(),
+        Vector2D(0, 0), true, edm.getBehaviorData(attackerIdx),
+        &edm.getPathData(attackerIdx), memoryData,
+        edm.getCharacterDataByIndex(attackerIdx),
+        0.0f, 0.0f, 1280.0f, 1280.0f, true, 0.0f,
+        kNeutralFactionStanceRow, false, false,
+        edm.knockbackSidecar(), edm.npcNeedSidecar());
+
+    Behaviors::executeAttack(ctx, attackConfig, attackState);
+    Behaviors::collectDeferredDamageEvents(damageEvents);
+
+    const auto damaged = [&damageEvents](EntityHandle handle) {
+        return std::any_of(damageEvents.begin(), damageEvents.end(),
+            [handle](const EventManager::DeferredEvent& deferred) {
+                auto damage = std::dynamic_pointer_cast<DamageEvent>(deferred.data.event);
+                return damage && damage->getTarget() == handle;
+            });
+    };
+    BOOST_REQUIRE(damaged(targetHandle));
+    BOOST_CHECK(!damaged(playerHandle));
+    aiMgr.unassignBehavior(attackerHandle);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// ============================================================================
+// SLICE 14: EMOTION POLICY
+// ============================================================================
+
+BOOST_FIXTURE_TEST_SUITE(EmotionPolicyTests, BehaviorTestFixture)
+
+namespace {
+
+void pinEmotionPersonality(EntityDataManager& edm, size_t index, float bravery) {
+    auto& memory = edm.getMemoryData(index);
+    memory.personality.bravery = bravery;
+    memory.personality.composure = 0.5f;
+    memory.personality.aggression = 0.5f;
+    memory.personality.loyalty = 0.5f;
+    edm.getCharacterDataByIndex(index).emotionalResilience = 0.5f;
+    memory.emotions.clear();
+}
+
+float expectedEmotionScale(const PersonalityTraits& personality, float classResilience) {
+    return 1.5f - personality.getEffectiveResilience(classResilience);
+}
+
+void pinNpcPose(EntityDataManager& edm, size_t index, const Vector2D& position) {
+    auto& transform = edm.getTransformByIndex(index);
+    transform.position = position;
+    transform.velocity = Vector2D(0.0f, 0.0f);
+    edm.getCharacterDataByIndex(index).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(index)) {
+        edm.getBehaviorData(index).moveSpeed = 0.0f;
+    }
+}
+
+void destroyNpc(EntityDataManager& edm, EntityHandle handle) {
+    edm.destroyEntity(handle);
+    edm.processDestructionQueue();
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(TestPersonalityScalesFearAfterSameSocialStimulus) {
+    auto& edm = EntityDataManager::Instance();
+    EntityHandle coward = edm.createNPCWithRaceClass(Vector2D(200.0f, 700.0f), "Human", "Guard");
+    EntityHandle brave = edm.createNPCWithRaceClass(Vector2D(300.0f, 700.0f), "Human", "Guard");
+    BOOST_REQUIRE(coward.isValid());
+    BOOST_REQUIRE(brave.isValid());
+
+    const size_t cowardIdx = edm.getIndex(coward);
+    const size_t braveIdx = edm.getIndex(brave);
+    BOOST_REQUIRE(cowardIdx != SIZE_MAX);
+    BOOST_REQUIRE(braveIdx != SIZE_MAX);
+
+    pinEmotionPersonality(edm, cowardIdx, 0.1f);
+    pinEmotionPersonality(edm, braveIdx, 0.9f);
+
+    AIManager::Instance().applySocialInteraction(
+        coward, EntityHandle{}, AIManager::SocialInteractionType::Theft, -1.0f);
+    AIManager::Instance().applySocialInteraction(
+        brave, EntityHandle{}, AIManager::SocialInteractionType::Theft, -1.0f);
+
+    const float cowardFear = edm.getMemoryData(cowardIdx).emotions.fear;
+    const float braveFear = edm.getMemoryData(braveIdx).emotions.fear;
+    const float cowardScale =
+        expectedEmotionScale(edm.getMemoryData(cowardIdx).personality, 0.5f);
+    const float braveScale =
+        expectedEmotionScale(edm.getMemoryData(braveIdx).personality, 0.5f);
+
+    BOOST_CHECK_GT(cowardFear, 0.0f);
+    BOOST_CHECK_GT(braveFear, 0.0f);
+    BOOST_CHECK_GT(cowardFear, braveFear);
+    BOOST_CHECK_SMALL(cowardFear - std::clamp(0.1f * cowardScale, 0.0f, 1.0f), 0.001f);
+    BOOST_CHECK_SMALL(braveFear - std::clamp(0.1f * braveScale, 0.0f, 1.0f), 0.001f);
+
+    destroyNpc(edm, coward);
+    destroyNpc(edm, brave);
+}
+
+BOOST_AUTO_TEST_CASE(TestFearContagionInsideRadiusRaisesFear) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D sourcePos(700.0f, 700.0f);
+    const Vector2D witnessPos(800.0f, 700.0f);
+    EntityHandle source = edm.createNPCWithRaceClass(sourcePos, "Human", "Guard");
+    EntityHandle witness = edm.createNPCWithRaceClass(witnessPos, "Human", "Guard");
+    BOOST_REQUIRE(source.isValid());
+    BOOST_REQUIRE(witness.isValid());
+
+    const size_t sourceIdx = edm.getIndex(source);
+    const size_t witnessIdx = edm.getIndex(witness);
+    pinEmotionPersonality(edm, sourceIdx, 0.5f);
+    pinEmotionPersonality(edm, witnessIdx, 0.5f);
+    pinNpcPose(edm, sourceIdx, sourcePos);
+    pinNpcPose(edm, witnessIdx, witnessPos);
+    edm.modifyEmotions(sourceIdx, 0.0f, 0.8f, 0.0f, 0.0f);
+
+    const float gap = Vector2D::distance(
+        edm.getTransformByIndex(sourceIdx).position,
+        edm.getTransformByIndex(witnessIdx).position);
+    BOOST_REQUIRE_LE(gap, Behaviors::HOSTILE_ENGAGE_RANGE);
+
+    for (int frame = 0; frame < 8; ++frame) {
+        pinNpcPose(edm, sourceIdx, sourcePos);
+        pinNpcPose(edm, witnessIdx, witnessPos);
+        edm.modifyEmotions(sourceIdx, 0.0f, 0.8f - edm.getMemoryData(sourceIdx).emotions.fear, 0.0f, 0.0f);
+        AIManager::Instance().update(0.016f);
+        if (edm.getMemoryData(witnessIdx).emotions.fear > 0.0f) {
+            break;
+        }
+    }
+
+    BOOST_CHECK_GT(edm.getMemoryData(witnessIdx).emotions.fear, 0.0f);
+
+    destroyNpc(edm, source);
+    destroyNpc(edm, witness);
+}
+
+BOOST_AUTO_TEST_CASE(TestFearContagionSurvivesLowerSlotFree) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D doomedPos(120.0f, 820.0f);
+    const Vector2D sourcePos(700.0f, 700.0f);
+    const Vector2D witnessPos(800.0f, 700.0f);
+
+    // Live count includes statics, so free enough lower slots that a surviving
+    // high index sits at or above getEntityCount() after the drain.
+    size_t lowerCount = 1;
+    if (edm.getEntityCount() + 1 > edm.getHotDataArray().size()) {
+        lowerCount = edm.getEntityCount() - edm.getHotDataArray().size() + 1;
+    }
+
+    std::vector<EntityHandle> lowerSlots;
+    lowerSlots.reserve(lowerCount);
+    for (size_t i = 0; i < lowerCount; ++i) {
+        EntityHandle doomed = edm.createNPCWithRaceClass(doomedPos, "Human", "Guard");
+        BOOST_REQUIRE(doomed.isValid());
+        lowerSlots.push_back(doomed);
+    }
+
+    EntityHandle source = edm.createNPCWithRaceClass(sourcePos, "Human", "Guard");
+    EntityHandle witness = edm.createNPCWithRaceClass(witnessPos, "Human", "Guard");
+    BOOST_REQUIRE(source.isValid());
+    BOOST_REQUIRE(witness.isValid());
+
+    const size_t sourceIdx = edm.getIndex(source);
+    const size_t witnessIdx = edm.getIndex(witness);
+    BOOST_REQUIRE(sourceIdx != SIZE_MAX);
+    BOOST_REQUIRE(witnessIdx != SIZE_MAX);
+    for (EntityHandle doomed : lowerSlots) {
+        const size_t doomedIdx = edm.getIndex(doomed);
+        BOOST_REQUIRE(doomedIdx != SIZE_MAX);
+        BOOST_REQUIRE_LT(doomedIdx, sourceIdx);
+        BOOST_REQUIRE_LT(doomedIdx, witnessIdx);
+        edm.destroyEntity(doomed);
+    }
+    edm.processDestructionQueue();
+
+    BOOST_REQUIRE_EQUAL(edm.getIndex(source), sourceIdx);
+    BOOST_REQUIRE_EQUAL(edm.getIndex(witness), witnessIdx);
+    BOOST_REQUIRE(edm.getHotDataByIndex(sourceIdx).isAlive());
+    BOOST_REQUIRE(edm.getHotDataByIndex(witnessIdx).isAlive());
+    BOOST_REQUIRE_GE(std::max(sourceIdx, witnessIdx), edm.getEntityCount());
+    BOOST_REQUIRE_LT(std::max(sourceIdx, witnessIdx), edm.getHotDataArray().size());
+
+    pinEmotionPersonality(edm, sourceIdx, 0.5f);
+    pinEmotionPersonality(edm, witnessIdx, 0.5f);
+    pinNpcPose(edm, sourceIdx, sourcePos);
+    pinNpcPose(edm, witnessIdx, witnessPos);
+    edm.modifyEmotions(sourceIdx, 0.0f, 0.8f, 0.0f, 0.0f);
+
+    const float gap = Vector2D::distance(
+        edm.getTransformByIndex(sourceIdx).position,
+        edm.getTransformByIndex(witnessIdx).position);
+    BOOST_REQUIRE_LE(gap, Behaviors::HOSTILE_ENGAGE_RANGE);
+
+    for (int frame = 0; frame < 8; ++frame) {
+        pinNpcPose(edm, sourceIdx, sourcePos);
+        pinNpcPose(edm, witnessIdx, witnessPos);
+        edm.modifyEmotions(sourceIdx, 0.0f, 0.8f - edm.getMemoryData(sourceIdx).emotions.fear, 0.0f, 0.0f);
+        AIManager::Instance().update(0.016f);
+        if (edm.getMemoryData(witnessIdx).emotions.fear > 0.0f) {
+            break;
+        }
+    }
+
+    BOOST_CHECK_GT(edm.getMemoryData(witnessIdx).emotions.fear, 0.0f);
+
+    destroyNpc(edm, source);
+    destroyNpc(edm, witness);
+}
+
+BOOST_AUTO_TEST_CASE(TestFearContagionOutsideRadiusDoesNotRaiseFear) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D sourcePos(200.0f, 700.0f);
+    const Vector2D witnessPos(500.0f, 700.0f);
+    EntityHandle source = edm.createNPCWithRaceClass(sourcePos, "Human", "Guard");
+    EntityHandle witness = edm.createNPCWithRaceClass(witnessPos, "Human", "Guard");
+    BOOST_REQUIRE(source.isValid());
+    BOOST_REQUIRE(witness.isValid());
+
+    const size_t sourceIdx = edm.getIndex(source);
+    const size_t witnessIdx = edm.getIndex(witness);
+    pinEmotionPersonality(edm, sourceIdx, 0.5f);
+    pinEmotionPersonality(edm, witnessIdx, 0.5f);
+    pinNpcPose(edm, sourceIdx, sourcePos);
+    pinNpcPose(edm, witnessIdx, witnessPos);
+    edm.modifyEmotions(sourceIdx, 0.0f, 0.8f, 0.0f, 0.0f);
+
+    const float gap = Vector2D::distance(
+        edm.getTransformByIndex(sourceIdx).position,
+        edm.getTransformByIndex(witnessIdx).position);
+    BOOST_REQUIRE_GT(gap, Behaviors::HOSTILE_ENGAGE_RANGE);
+
+    for (int frame = 0; frame < 8; ++frame) {
+        pinNpcPose(edm, sourceIdx, sourcePos);
+        pinNpcPose(edm, witnessIdx, witnessPos);
+        AIManager::Instance().update(0.016f);
+    }
+
+    BOOST_CHECK_SMALL(edm.getMemoryData(witnessIdx).emotions.fear, 0.001f);
+
+    destroyNpc(edm, source);
+    destroyNpc(edm, witness);
+}
+
+BOOST_AUTO_TEST_CASE(TestHibernatedNeighborReceivesFearAndStaysHibernated) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D sourcePos(700.0f, 600.0f);
+    const Vector2D receiverPos(800.0f, 600.0f);
+    EntityHandle source = edm.createNPCWithRaceClass(sourcePos, "Human", "Guard");
+    EntityHandle receiver = edm.createNPCWithRaceClass(receiverPos, "Human", "Guard");
+    BOOST_REQUIRE(source.isValid());
+    BOOST_REQUIRE(receiver.isValid());
+
+    const size_t sourceIdx = edm.getIndex(source);
+    const size_t receiverIdx = edm.getIndex(receiver);
+    pinEmotionPersonality(edm, sourceIdx, 0.5f);
+    pinEmotionPersonality(edm, receiverIdx, 0.5f);
+    pinNpcPose(edm, sourceIdx, sourcePos);
+    pinNpcPose(edm, receiverIdx, receiverPos);
+    edm.modifyEmotions(sourceIdx, 0.0f, 0.8f, 0.0f, 0.0f);
+
+    edm.setSimulationTier(source, SimulationTier::Active);
+    edm.setSimulationTier(receiver, SimulationTier::Hibernated);
+
+    for (int frame = 0; frame < 8; ++frame) {
+        pinNpcPose(edm, sourceIdx, sourcePos);
+        pinNpcPose(edm, receiverIdx, receiverPos);
+        edm.modifyEmotions(sourceIdx, 0.0f, 0.8f - edm.getMemoryData(sourceIdx).emotions.fear, 0.0f, 0.0f);
+        AIManager::Instance().update(0.016f);
+        if (edm.getMemoryData(receiverIdx).emotions.fear > 0.0f) {
+            break;
+        }
+    }
+
+    BOOST_CHECK_GT(edm.getMemoryData(receiverIdx).emotions.fear, 0.0f);
+    BOOST_CHECK_EQUAL(static_cast<int>(edm.getHotDataByIndex(receiverIdx).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    const auto active = edm.getActiveIndices();
+    const auto background = edm.getBackgroundIndices();
+    BOOST_CHECK(std::find(active.begin(), active.end(), receiverIdx) == active.end());
+    BOOST_CHECK(std::find(background.begin(), background.end(), receiverIdx) == background.end());
+
+    destroyNpc(edm, source);
+    destroyNpc(edm, receiver);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

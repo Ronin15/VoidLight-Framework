@@ -6,17 +6,13 @@ setlocal EnableDelayedExpansion
 
 set "SCRIPT_DIR=%~dp0"
 set "PROJECT_DIR=%SCRIPT_DIR%..\.."
-set "BUILD_TYPE=debug"
 set "VERBOSE=false"
 
 :parse_args
 if "%~1"=="" goto :done_parsing
-if /i "%~1"=="--debug" set "BUILD_TYPE=debug"& shift& goto :parse_args
-if /i "%~1"=="--release" set "BUILD_TYPE=release"& shift& goto :parse_args
 if /i "%~1"=="--verbose" set "VERBOSE=true"& shift& goto :parse_args
 if /i "%~1"=="--help" (
     echo AI Scaling Benchmark
-    echo Usage: run_ai_benchmark.bat [--debug] [--release] [--verbose] [--help]
     exit /b 0
 )
 shift
@@ -26,7 +22,9 @@ goto :parse_args
 
 cd /d "%SCRIPT_DIR%" 2>nul
 
-set "BENCHMARK_EXEC=%PROJECT_DIR%\bin\%BUILD_TYPE%\ai_scaling_benchmark.exe"
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "ai_scaling_benchmark"
+if errorlevel 1 exit /b 1
+set "BENCHMARK_EXEC=%FOUND_BINARY%"
 
 if not exist "!BENCHMARK_EXEC!" (
     echo Error: Benchmark executable not found: !BENCHMARK_EXEC!

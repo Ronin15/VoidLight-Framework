@@ -6,9 +6,9 @@
 set -u
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "${PROJECT_ROOT}/tests/test_scripts/find_built_binary.sh"
 source "${PROJECT_ROOT}/tests/valgrind/valgrind_targets.sh"
 
-BUILD_TYPE="debug"
 TIMEOUT_SECONDS=180
 RUN_EXTENDED=false
 TARGET_REQUESTS=()
@@ -26,8 +26,6 @@ show_help() {
 Usage: $0 [options]
 
 Options:
-  --debug              Use bin/debug test executables (default)
-  --profile            Use bin/profile test executables
   --extended           Include lower-frequency lifecycle/IO targets
   --target <name>      Run one target, EDM slice, or EDM slice set
   --timeout <seconds>  Per-target timeout (default: ${TIMEOUT_SECONDS})
@@ -38,20 +36,11 @@ Examples:
   $0 --extended
   $0 --target entity_data_manager_tests
   $0 --target edm_lifecycle
-  $0 --profile --target manager_runtime_tests
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --debug)
-            BUILD_TYPE="debug"
-            shift
-            ;;
-        --profile)
-            BUILD_TYPE="profile"
-            shift
-            ;;
         --extended)
             RUN_EXTENDED=true
             shift
@@ -144,11 +133,10 @@ else
     done
 fi
 
-BIN_DIR="${PROJECT_ROOT}/bin/${BUILD_TYPE}"
 RESULTS_DIR="${PROJECT_ROOT}/test_results/valgrind/memcheck"
 SUPPRESSIONS_FILE="${PROJECT_ROOT}/tests/valgrind/valgrind_suppressions.supp"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S_%N")
-REPORT_FILE="${RESULTS_DIR}/memcheck_report_${BUILD_TYPE}_${TIMESTAMP}.md"
+REPORT_FILE="${RESULTS_DIR}/memcheck_report_current_${TIMESTAMP}.md"
 mkdir -p "${RESULTS_DIR}"
 
 if ! command -v valgrind >/dev/null 2>&1; then
@@ -156,13 +144,8 @@ if ! command -v valgrind >/dev/null 2>&1; then
     exit 2
 fi
 
-if [[ ! -d "${BIN_DIR}" ]]; then
-    echo -e "${RED}ERROR: build output directory not found: ${BIN_DIR}${NC}" >&2
-    exit 2
-fi
-
 echo -e "${BOLD}VoidLight targeted Memcheck${NC}"
-echo -e "Build: ${CYAN}${BUILD_TYPE}${NC}"
+echo -e "Build: ${CYAN}current${NC}"
 echo -e "Targets: ${CYAN}${#TARGET_SPECS[@]}${NC}"
 echo -e "Results: ${CYAN}${RESULTS_DIR}${NC}"
 echo -e "Report: ${CYAN}${REPORT_FILE}${NC}"
@@ -172,7 +155,7 @@ echo ""
     echo "# Memcheck Report"
     echo ""
     echo "- Generated: $(date)"
-    echo "- Build: ${BUILD_TYPE}"
+    echo "- Build: current"
     echo "- Tool: $(valgrind --version 2>/dev/null || echo unknown)"
     echo "- Timeout: ${TIMEOUT_SECONDS}s per target"
     echo ""
@@ -220,7 +203,8 @@ run_target() {
     local label="$1"
     local executable="$2"
     local boost_filter="$3"
-    local exe_path="${BIN_DIR}/${executable}"
+    local exe_path
+    exe_path="$(find_built_binary "${PROJECT_ROOT}" "${executable}")" || exe_path=""
     local log_file="${RESULTS_DIR}/${label}.memcheck.log"
     local filter_display="${boost_filter:-full}"
     local context="exe=${executable}"

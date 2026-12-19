@@ -1,0 +1,15 @@
+---
+description: UI controller ownership, UIManager boundary, input, and render lifecycle
+globs: include/controllers/ui/**,src/controllers/ui/**
+alwaysApply: false
+---
+
+# UI controllers
+
+`AGENTS.md` still applies, including layout helpers and the single present.
+
+Controllers own state-scoped gameplay UI: HUD, inventory presentation, drag/drop, visibility, input orchestration, and event-driven refresh. `UIManager` owns component storage, theme, layout, hit testing, tooltips, render batching, and transition cleanup. Gameplay facts stay in their owners. Controllers read them and emit existing events. Reusable UI flow belongs in a controller. One-off status text stays on the state.
+
+Headers expose ownership, state access, component IDs, and the methods states need. Construction, events, queries, and input stay in `.cpp`. No generic UI extension layer. Stable IDs and slot counts may be public. Shared fonts, sizing, z-order, and layout live in `UIConstants.hpp`. Controller geometry stays private in the `.cpp`. Do not expose helpers so tests can reach private widgets; test through the controller and `UIManager`.
+
+SDL polling and hit testing stay in the managers. Controllers use `InputManager` or `UIManager` state. Subscribe through `ControllerBase` tokens. States call setup, update, and input. Controllers do not transition states or touch the frame, command buffers, or present. Hover and tooltips come from `UIStyle` / `UIManager`. Skip UI writes when values are unchanged. Behavior changes update the focused controller or `UIManager` test in the same change.

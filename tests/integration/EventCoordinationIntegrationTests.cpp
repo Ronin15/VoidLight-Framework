@@ -235,7 +235,7 @@ BOOST_AUTO_TEST_CASE(TestWeatherEventCoordination) {
     // Action: Trigger weather change to rain
     TEST_LOG("Triggering weather change to rain");
     BOOST_CHECK(EventManager::Instance().changeWeather(
-        "rainy", 1.0f, EventManager::DispatchMode::Immediate));
+        "Rainy", 1.0f, EventManager::DispatchMode::Immediate));
 
     // Trigger rain particle effect
     BOOST_CHECK(EventManager::Instance().triggerParticleEffect(

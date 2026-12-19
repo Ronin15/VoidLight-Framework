@@ -9,16 +9,13 @@ NC='\033[0m'
 
 echo -e "${YELLOW}Running Buffer Reuse Tests...${NC}"
 
-BUILD_TYPE="Debug"
 VERBOSE=false
 
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --debug) BUILD_TYPE="Debug"; shift ;;
-    --release) BUILD_TYPE="Release"; shift ;;
     --verbose) VERBOSE=true; shift ;;
     --help)
-      echo "Usage: $0 [--debug] [--release] [--verbose] [--help]"
+      echo "Usage: $0 [--verbose] [--help]"
       exit 0
       ;;
     *) echo "Unknown option: $1"; exit 1 ;;
@@ -27,17 +24,9 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
-if [ "$BUILD_TYPE" = "Debug" ]; then
-  TEST_EXECUTABLE="$PROJECT_ROOT/bin/debug/buffer_reuse_tests"
-else
-  TEST_EXECUTABLE="$PROJECT_ROOT/bin/release/buffer_reuse_tests"
-fi
-
-if [ ! -f "$TEST_EXECUTABLE" ]; then
-  echo -e "${RED}Error: Test executable not found at '$TEST_EXECUTABLE'${NC}"
-  exit 1
-fi
+  TEST_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "buffer_reuse_tests")" || exit 1
 
 mkdir -p "$PROJECT_ROOT/test_results"
 OUTPUT_FILE="$PROJECT_ROOT/test_results/buffer_reuse_tests_output.txt"

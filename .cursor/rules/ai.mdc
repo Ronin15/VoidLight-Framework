@@ -1,0 +1,23 @@
+---
+description: AI behavior ownership, command bus, threading, and executor contracts
+globs: include/ai/**,src/ai/**,**/Behavior*,**/AIManager*
+alwaysApply: false
+---
+
+# AI
+
+`AGENTS.md` still applies. EDM storage is `.cursor/rules/managers.mdc`.
+
+Decision logic lives in `Behaviors::` and executors (`BehaviorExecutors.hpp`, `src/ai/behaviors/`). EDM stores behavior, path, character, and memory data. Do not move tuning into EDM to make it reachable.
+
+Config is authored intent. State is runtime progress. Shared behavior data is only state that behaviors actually share. Configs live in per-variant dense pools: `getBehaviorConfigRef(idx)` then `get<Variant>Config(ref.index)`.
+
+`BehaviorContext` is the batch contract: `sharedState`, optional `pathData`, `memoryData`, `characterData`, and by-value `envSnapshot` filled on the main thread. Executors use that context. They do not call `GameTimeManager` or `WeatherController`, and they do not query world or player state from a worker unless the subsystem already does.
+
+`switchBehavior()` enqueues. `commitQueuedBehaviorTransitions()` runs `clearBehaviorData()` → `reassignBehaviorConfig()` → `init()`. State set before that commit is wiped.
+
+Damage, ranged attacks, equipment fallback, faction changes, and behavior messages go through the queued or deferred command path. `AIManager` commits them on the main thread. Never write another entity's behavior state from an executor. Command payloads carry enough identity to reject stale commands after slot reuse, and keep deterministic arbitration. A new command documents who enqueues it, who commits it, and whether a worker may enqueue it.
+
+Execution must be correct for both serial and threaded `AIManager::update()`. No repeated singleton lookups or map/string churn on the batch path. Paths go through `PathfinderManager` and EDM path data. Crowd and spatial helpers are frame-cached: keep their invalidation, read-only batch window, and reusable buffers.
+
+Prefer compact config, state, command, and context structs. Headers hold contracts; non-trivial logic stays in `.cpp`. A new behavior updates config, state, dispatch, `init()`, `registerDefaultBehaviors()`, and a focused test together. Tuning stays next to the policy that owns it.

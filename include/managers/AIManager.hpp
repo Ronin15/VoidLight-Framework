@@ -24,6 +24,7 @@
 #include "ai/BehaviorExecutors.hpp" // HarvestableSnapshotEntry
 #include "ai/EnvironmentModifiers.hpp"
 #include "ai/FactionStance.hpp"
+#include "ai/internal/AISpatialGrid.hpp"
 #include "core/Logger.hpp"
 #include "entities/EntityHandle.hpp"
 #include "managers/EntityDataManager.hpp"
@@ -35,6 +36,7 @@
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -143,6 +145,17 @@ public:
     void unassignBehavior(EntityHandle handle);
 
     /**
+   * @brief Assign-time home config snapshot for edmIndex (Slice 7 restore).
+   *        Returns Idle default when the entity has no AI storage slot.
+   */
+    [[nodiscard]] VoidLight::BehaviorConfigData getHomeConfig(size_t edmIndex) const;
+
+    /**
+   * @brief True when assign used the base-name default-config path (need-eligible).
+   */
+    [[nodiscard]] bool homeWasDefaultConfig(size_t edmIndex) const;
+
+    /**
    * @brief Checks if an entity has an assigned behavior
    */
     bool hasBehavior(EntityHandle handle) const;
@@ -202,12 +215,18 @@ public:
     [[nodiscard]] bool isAlliedTo(uint8_t fromFaction, uint8_t towardFaction) const;
     /** Allied → Neutral → Hostile. Out-of-range or diagonal is a no-op. */
     void worsenStance(uint8_t fromFaction, uint8_t towardFaction);
-    /** Fill Neutral, then set the diagonal to Allied. Main-thread lifecycle reset. */
+    /**
+     * @brief Allied diagonal, Neutral elsewhere, then Hostile from
+     *        kMonsterFactionId toward every other faction except
+     *        kAnimalFactionId. Direct cell writes; emits nothing.
+     *        Main-thread lifecycle reset.
+     */
     void resetFactionStances();
 
-    // Player relations. The player has no faction (CharacterData::NO_FACTION);
-    // per-faction standing (EDM PlayerFactionStanding sidecar) is the single
-    // source of truth. The stance table above stays NPC-faction only.
+    // Player relations. The player has no faction (CharacterData::NO_FACTION).
+    // Humanoid standing is the EDM PlayerFactionStanding sidecar. Monster and
+    // Animal player relation is the EDM PlayerCreatureRelation sidecar.
+    // The stance table above stays NPC-faction only.
     static constexpr int8_t PLAYER_STANDING_MIN = -100;
     static constexpr int8_t PLAYER_STANDING_MAX = 100;
     static constexpr int8_t PLAYER_STANDING_ASSAULT_DELTA = -10;
@@ -226,13 +245,17 @@ public:
     };
 
     /**
-   * @brief Apply a player incident against an NPC to the player's standing
-   *        with that NPC's faction. Main thread only.
+   * @brief Apply a player incident against an NPC. Main thread only.
    * @details No-op for an invalid or non-EntityKind::Player player, a target
-   *          that is not EntityKind::NPC, or a faction >= MAX_FACTIONS.
-   *          Never writes the stance table. A derived relation change emits
-   *          StanceChangedEvent (towardPlayer, settlement at the NPC) and, for
-   *          the current player handle, resyncs that faction's collision.
+   *          that is not EntityKind::NPC, or a humanoid faction >= MAX_FACTIONS.
+   *          Humanoids write the player faction sidecar. Monster and Animal
+   *          write that creature's score (category gate, not faction id) and
+   *          never write PlayerFactionStanding. Wildlife Assault lands on
+   *          PLAYER_STANDING_HOSTILE_AT while the creature is not already
+   *          Hostile. Never writes the stance table. A derived relation change
+   *          emits StanceChangedEvent (towardPlayer, settlement at the NPC)
+   *          and, for the current player handle, resyncs collision: the
+   *          faction for a humanoid, that creature only for wildlife.
    */
     void recordPlayerIncident(PlayerIncident incident, EntityHandle player, EntityHandle npc);
     /**
@@ -243,6 +266,20 @@ public:
     void adjustPlayerStanding(EntityHandle playerHandle, uint8_t towardFaction, int8_t delta);
     [[nodiscard]] int8_t getPlayerStanding(EntityHandle playerHandle, uint8_t faction) const;
     /**
+     * @brief Replace player faction standing from a saved blob. Main thread only.
+     * @details No-op unless player is a live EntityKind::Player and scores.size()
+     *          is 16. Empty savedWorldId or a mismatch with currentWorldId
+     *          replaces all 16 scores with 0. Otherwise each score is clamped to
+     *          [PLAYER_STANDING_MIN, PLAYER_STANDING_MAX] and the sidecar row is
+     *          replaced. If player is the current handle, resyncs all 16 humanoid
+     *          factions. Does not write PlayerCreatureRelation and does not emit
+     *          StanceChangedEvent.
+     */
+    void restorePlayerFactionStanding(EntityHandle player,
+        std::string_view savedWorldId,
+        std::span<const int8_t> scores,
+        std::string_view currentWorldId);
+    /**
    * @brief Relation of an NPC faction toward the current player handle, derived
    *        from standing. Neutral without a player or for an out-of-range
    *        faction. Reads the player handle unlocked: call on the main thread,
@@ -250,6 +287,16 @@ public:
    *        LoadingState worker populate path).
    */
     [[nodiscard]] FactionStance getPlayerRelation(uint8_t faction) const;
+    /**
+   * @brief Live player score for a Monster or Animal. 0 when the sidecar is
+   *        absent. Main thread, or the load worker inside the exclusive window.
+   */
+    [[nodiscard]] int8_t getPlayerCreatureScore(size_t edmIndex) const;
+    /**
+   * @brief Derived player relation from the creature score. Neutral when the
+   *        sidecar is absent.
+   */
+    [[nodiscard]] FactionStance getPlayerCreatureRelation(size_t edmIndex) const;
 
     /**
    * @brief True if fromFaction's row contains any Hostile cell.
@@ -258,32 +305,98 @@ public:
     [[nodiscard]] bool factionRowHasHostile(uint8_t faction) const;
     /**
    * @brief Scan entities whose faction is Allied from fromFaction's row.
-   * Uses incrementally maintained faction indices. Safe for worker reads.
+   * Uses the published AISpatialGrid when it is live; otherwise walks the
+   * incrementally maintained faction indices. Membership and emit order stay
+   * the faction-index contract. Safe for worker reads.
    */
     void scanAlliedInRadius(uint8_t fromFaction, const Vector2D& center, float radius,
         std::vector<size_t>& outEdmIndices,
         bool excludePlayer = true) const;
     /**
    * @brief Scan entities whose faction is Hostile from fromFaction's row.
-   * Returns immediately (empty) when the row has no Hostile cell, so the cost
-   * is O(members of Hostile factions) only when hostility exists. Uses the
-   * incrementally maintained faction indices. Safe for worker reads.
+   * Returns immediately (empty) when the row has no Hostile cell. Uses the
+   * published AISpatialGrid when it is live; otherwise walks Hostile-faction
+   * membership. Emit order stays faction-index order. Safe for worker reads.
    */
     void scanHostileInRadius(uint8_t fromFaction, const Vector2D& center, float radius,
         std::vector<size_t>& outEdmIndices,
         bool excludePlayer = true) const;
+    /**
+     * @brief Visit allied entities in radius without a sorted hit list.
+     * Same membership as scanAlliedInRadius. Visitor receives the published
+     * grid entry, or an equivalent fill when the grid is empty. Safe for
+     * worker reads after publish.
+     */
+    template <typename Visitor>
+    void walkAlliedInRadius(uint8_t fromFaction, const Vector2D& center, float radius,
+        Visitor&& visitor, bool excludePlayer = true) const;
 
     // Global controls
     void setGlobalPause(bool paused);
     bool isGloballyPaused() const;
 
     /**
-   * @brief Per-frame environment scales filled on the main thread in update().
-   * @details Main thread only. Workers read the by-value copy on BehaviorContext.
+   * @brief Per-frame environment scales filled on the main thread in update()
+   *        and publishCoarseFrameCaches().
+   * @details Workers may read the snapshot after the main thread has published
+   *          it via publishCoarseFrameCaches().
    */
     [[nodiscard]] const EnvironmentSnapshot& getEnvironmentSnapshot() const {
         return m_environmentSnapshot;
     }
+
+    /**
+     * @brief Fill player, stance-hostility, environment, and harvestable caches
+     *        for a coarse BSM step. Main thread only.
+     */
+    void publishCoarseFrameCaches();
+
+    /**
+     * @brief Publish allied fear for contagion pull. Main thread only.
+     *
+     * Copies current fear, then applies this step's decay to indices that
+     * will decay in the upcoming batches. Workers read the snapshot and
+     * write only their own live fear. Call before Active or coarse batches.
+     */
+    void publishFearContagionSnapshot(std::span<const size_t> decayingIndices, float decayDt);
+
+    /**
+     * @brief Fear published for contagion pull. Worker-safe after publish.
+     */
+    [[nodiscard]] float getFearContagionSnapshot(size_t edmIndex) const;
+
+    /**
+     * @brief Stamp this visit's source indices. Main thread only, before the
+     *        producing batch. Workers and the post-join Hibernated write read it.
+     */
+    void publishCoarseVisitSources(std::span<const size_t> sources);
+
+    /**
+     * @brief True when edmIndex stepped in the visit published by
+     *        publishCoarseVisitSources. Worker-safe after publish.
+     */
+    [[nodiscard]] bool isCoarseVisitSource(size_t edmIndex) const;
+
+    /**
+     * @brief True when faction is Hostile toward the player from the last
+     *        publishCoarseFrameCaches / update fill. Worker-safe after publish.
+     */
+    [[nodiscard]] bool isFactionHostileTowardPlayer(uint8_t faction) const;
+
+    /**
+     * @brief True when the published creature-score bit is Hostile toward the
+     *        player. Worker-safe after publish. False when edmIndex is oob.
+     */
+    [[nodiscard]] bool isCreatureHostileTowardPlayer(size_t edmIndex) const;
+
+    [[nodiscard]] EntityHandle getCoarsePlayerHandle() const noexcept { return m_coarsePlayerHandle; }
+    [[nodiscard]] Vector2D getCoarsePlayerPosition() const noexcept { return m_coarsePlayerPosition; }
+    [[nodiscard]] Vector2D getCoarsePlayerVelocity() const noexcept { return m_coarsePlayerVelocity; }
+    [[nodiscard]] bool isCoarsePlayerValid() const noexcept { return m_coarsePlayerValid; }
+    [[nodiscard]] float getCoarseGameTime() const noexcept { return m_coarseGameTime; }
+    [[nodiscard]] HarvestableSnapshotView getHarvestableSnapshotView() const;
+    [[nodiscard]] const std::array<FactionStance, MAX_FACTIONS>& getFactionStanceRow(
+        uint8_t faction) const;
 
     /**
    * @brief Current-world settlement at a world-space pixel. Main thread only.
@@ -322,6 +435,9 @@ public:
     static constexpr int DEFAULT_PRIORITY = 5;
     void resetBehaviors();
 
+    void commitQueuedBehaviorTransitions();
+    void commitQueuedHarvests();
+
     VOIDLIGHT_DEBUG_ONLY(
         // Threading configuration (benchmarking only - compiles out in release)
         void enableThreading(bool enable);)
@@ -339,6 +455,9 @@ private:
     AIManager(const AIManager&) = delete;
     AIManager& operator=(const AIManager&) = delete;
 
+    friend void Behaviors::pushFearContagionToHibernated(std::span<const size_t> sources,
+        float effectiveDt, uint64_t frameCounter, bool staggerActive);
+
     // Cache-efficient storage using Structure of Arrays (SoA)
     // Position/size data lives in EntityDataManager (single source of truth)
     // AIManager stores AI-specific data (behaviors, priorities) + cached EDM indices
@@ -347,12 +466,17 @@ private:
         std::vector<EntityHandle> handles; // 8 bytes each
         std::vector<float> lastUpdateTimes;
         std::vector<size_t> edmIndices; // Cached for O(1) batch access
+        // Assign-time home config snapshot (Slice 7 restore). Parallel to handles.
+        std::vector<VoidLight::BehaviorConfigData> homeConfigs;
+        std::vector<uint8_t> homeDefaultConfig; // 1 = assign used default-config path
 
         size_t size() const { return handles.size(); }
         void reserve(size_t capacity) {
             handles.reserve(capacity);
             lastUpdateTimes.reserve(capacity);
             edmIndices.reserve(capacity);
+            homeConfigs.reserve(capacity);
+            homeDefaultConfig.reserve(capacity);
         }
     };
 
@@ -415,11 +539,35 @@ private:
     // Reusable buffer for Active tier EDM indices (avoids per-frame allocation)
     std::vector<size_t> m_activeIndicesBuffer;
 
+    // Per-source Hibernated receiver lists for the post-join contagion write.
+    // Gather workers write their own source slots; main thread applies in
+    // source order after join. clear() keeps capacity.
+    std::vector<std::vector<size_t>> m_hibernatedContagionReceivers;
+    std::vector<std::future<void>> m_hibernatedContagionFutures;
+
+    // Pre-batch fear snapshot for worker pull. Index is EDM slot. Sized to the
+    // hot-data span so a surviving high index stays in range after a free.
+    // Main thread publishes; workers only read. resize keeps capacity after warmup.
+    std::vector<float> m_fearContagionSnapshot;
+
+    // Generation stamp of sources that stepped this visit. Main thread publishes
+    // before the batch; Hibernated writes skip stamped slots. Cleared with the grid.
+    std::vector<uint32_t> m_coarseVisitSourceStamp;
+    uint32_t m_coarseVisitSourceGeneration{0};
+
     // Cached player edmIndex (updated once per frame during update(), SIZE_MAX = no player)
     size_t m_cachedPlayerEdmIdx{SIZE_MAX};
+    EntityHandle m_coarsePlayerHandle{};
+    Vector2D m_coarsePlayerPosition{};
+    Vector2D m_coarsePlayerVelocity{};
+    bool m_coarsePlayerValid{false};
+    float m_coarseGameTime{0.0f};
     // Per-frame "faction is Hostile toward the player" from standing, rebuilt in
     // update() before batches; workers read it by value via BehaviorContext.
     std::array<bool, MAX_FACTIONS> m_playerHostileByFaction{};
+    // Per-slot Hostile bit from the creature-score sidecar. assign() keeps
+    // capacity. Workers read by edm index after publish.
+    std::vector<uint8_t> m_creatureHostileTowardPlayer;
 
     // Directed 16×16 Allied/Neutral/Hostile table. Main-thread writes only;
     // workers bind a const-ref to the matching row (or kNeutralFactionStanceRow)
@@ -438,6 +586,11 @@ private:
     // read-only during batch processing — thread-safe by construction.
     std::vector<size_t> m_guardEdmIndices; // EDM indices of Guard-assigned entities
     std::array<std::vector<size_t>, MAX_FACTIONS> m_factionEdmIndices; // Per-faction EDM indices
+    // Main-thread rebuild from live AI-registered indices; workers query after publish.
+    AISpatialGrid m_npcSpatialGrid;
+    std::vector<size_t> m_spatialIndexBuffer;
+    // Faction-index walk rank for each EDM slot. UINT32_MAX = not in a faction list.
+    std::vector<uint32_t> m_spatialScanRank;
     std::vector<VoidLight::AICommandBus::BehaviorMessageCommand> m_pendingBehaviorMessages;
     std::vector<VoidLight::AICommandBus::BehaviorTransitionCommand> m_pendingBehaviorTransitions;
     std::vector<VoidLight::AICommandBus::BehaviorTransitionCommand> m_selectedTransitions;
@@ -446,6 +599,8 @@ private:
     std::vector<VoidLight::AICommandBus::EquipmentSwapCommand> m_pendingMeleeFallbackEquips;
     std::vector<VoidLight::AICommandBus::RangedAttackCommand> m_pendingRangedAttacks;
     std::vector<VoidLight::AICommandBus::HarvestCommand> m_pendingHarvests;
+    // Material shed deltas for one harvest command. clear() keeps capacity.
+    std::vector<InventoryResourceChange> m_consumptionChanges;
 
     // Harvestable snapshot for Forage workers. Main-thread rebuild only (before
     // batches, gated on WRM getHarvestableVersion()); read-only while batches run.
@@ -470,19 +625,28 @@ private:
         uint32_t settlementId, bool towardPlayer);
     void applyPlayerStandingDelta(EntityHandle player, size_t playerIdx,
         uint8_t faction, int8_t delta, uint32_t settlementId);
+    void seedPlayerCreatureRelationIfAbsent(size_t edmIndex);
+    void applyPlayerCreatureIncident(EntityHandle player, size_t npcIdx,
+        PlayerIncident incident);
     void syncNpcCollisionTowardPlayer(size_t edmIndex);
     void syncFactionCollisionTowardPlayer(uint8_t faction);
     void commitQueuedFactionChanges();
     void commitQueuedRangedAttacks();
     void commitQueuedMeleeFallbackEquips();
     void commitQueuedBehaviorMessages();
-    void commitQueuedBehaviorTransitions();
-    void commitQueuedHarvests();
     void refreshHarvestableSnapshot();
     void bucketHarvestableSnapshot();
     [[nodiscard]] HarvestableSnapshotView harvestableSnapshotView() const;
     void clearHarvestableSnapshot();
     void syncNeedForRole(size_t edmIndex, BehaviorType behaviorType, bool defaultConfig);
+    void rebuildNpcSpatialGrid();
+    void emitFactionScanHits(uint8_t fromFaction, FactionStance requiredStance,
+        const Vector2D& center, float radius, std::vector<size_t>& outEdmIndices,
+        bool excludePlayer) const;
+    void clearCoarseVisitSources();
+    [[nodiscard]] bool alliedWalkAccepts(uint8_t fromFaction, size_t edmIdx,
+        uint8_t faction, bool excludePlayer) const;
+    [[nodiscard]] AISpatialGrid::Entry fillAlliedWalkEntry(size_t edmIdx) const;
 
     // Process batch of Active tier entities using EDM indices directly.
     // Runs emotional decay and behavior dispatch in a single fused pass.
@@ -497,6 +661,7 @@ private:
         float gameTime,
         EnvironmentSnapshot envSnapshot,
         const HarvestableSnapshotView& harvestables,
+        uint64_t frameCounter,
         std::vector<EventManager::DeferredEvent>& outEvents,
         std::vector<uint32_t>& outKnockbackClears,
         std::vector<VoidLight::AICommandBus::BehaviorMessageCommand>& outMessages);
@@ -504,5 +669,56 @@ private:
     // Shutdown state
     bool m_isShutdown{false};
 };
+
+template <typename Visitor>
+void AIManager::walkAlliedInRadius(uint8_t fromFaction, const Vector2D& center,
+    float radius, Visitor&& visitor, bool excludePlayer) const {
+    if (fromFaction >= MAX_FACTIONS) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    if (m_npcSpatialGrid.empty()) {
+        const float radiusSq = radius * radius;
+        for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+            if (m_factionStances[fromFaction][faction] != FactionStance::Allied) {
+                continue;
+            }
+            for (size_t edmIdx : m_factionEdmIndices[faction]) {
+                if (edmIdx >= m_edmToStorageIndex.size()) {
+                    continue;
+                }
+                const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+                if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                    continue;
+                }
+                const auto& hotData = edm.getHotDataByIndex(edmIdx);
+                if (!hotData.isAlive()) {
+                    continue;
+                }
+                const float distSq =
+                    Vector2D::distanceSquared(center, hotData.transform.position);
+                if (distSq > radiusSq) {
+                    continue;
+                }
+                if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX &&
+                    edmIdx == m_cachedPlayerEdmIdx) {
+                    continue;
+                }
+                visitor(fillAlliedWalkEntry(edmIdx));
+            }
+        }
+        return;
+    }
+
+    m_npcSpatialGrid.queryRadius(center, radius,
+        [&](const AISpatialGrid::Entry& entry) {
+            if (!alliedWalkAccepts(fromFaction, entry.edmIndex, entry.faction,
+                    excludePlayer)) {
+                return;
+            }
+            visitor(entry);
+        });
+}
 
 #endif // AI_MANAGER_HPP

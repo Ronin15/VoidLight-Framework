@@ -321,6 +321,14 @@ BOOST_FIXTURE_TEST_CASE(TestEffectTypeConversion, ParticleManagerCoreFixture) {
         static_cast<int>(ParticleEffectType::Rain));
     BOOST_CHECK_EQUAL(static_cast<int>(ParticleEffectEvent::stringToEffectType("Snow")),
         static_cast<int>(ParticleEffectType::Snow));
+    BOOST_CHECK_EQUAL(static_cast<int>(ParticleEffectEvent::stringToEffectType("Windy")),
+        static_cast<int>(ParticleEffectType::Windy));
+    BOOST_CHECK_EQUAL(static_cast<int>(ParticleEffectEvent::stringToEffectType("WindyDust")),
+        static_cast<int>(ParticleEffectType::WindyDust));
+    BOOST_CHECK_EQUAL(static_cast<int>(ParticleEffectEvent::stringToEffectType("WindyStorm")),
+        static_cast<int>(ParticleEffectType::WindyStorm));
+    BOOST_CHECK_EQUAL(static_cast<int>(ParticleEffectEvent::stringToEffectType("windy")),
+        static_cast<int>(ParticleEffectType::Fire));
     BOOST_CHECK_EQUAL(static_cast<int>(ParticleEffectEvent::stringToEffectType("Invalid")),
         static_cast<int>(ParticleEffectType::Fire)); // Default fallback
 }

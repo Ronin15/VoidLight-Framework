@@ -56,11 +56,27 @@ class SaveGameManager {
     
     // Core save/load operations
     bool save(const std::string& saveFileName, const Player& player);
+    bool save(const std::string& saveFileName, const Player& player,
+        const DiscoverySaveBlob& discovery);
+    bool save(const std::string& saveFileName, const Player& player,
+        const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing);
     bool load(const std::string& saveFileName, Player& player) const;
+    bool load(const std::string& saveFileName, Player& player,
+        DiscoverySaveBlob& discovery) const;
+    bool load(const std::string& saveFileName, Player& player,
+        DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing) const;
     
     // Slot-based operations  
     bool saveToSlot(int slotNumber, const Player& player);
+    bool saveToSlot(int slotNumber, const Player& player,
+        const DiscoverySaveBlob& discovery);
+    bool saveToSlot(int slotNumber, const Player& player,
+        const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing);
     bool loadFromSlot(int slotNumber, Player& player) const;
+    bool loadFromSlot(int slotNumber, Player& player,
+        DiscoverySaveBlob& discovery) const;
+    bool loadFromSlot(int slotNumber, Player& player,
+        DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing) const;
     
     // File management
     bool deleteSave(const std::string& saveFileName) const;
@@ -86,9 +102,27 @@ class SaveGameManager {
 // Save file header - written at the beginning of each save file
 struct SaveGameHeader {
     char signature[9]{'F', 'O', 'R', 'G', 'E', 'S', 'A', 'V', 'E'}; // "FORGESAVE"
-    uint32_t version{1};                                              // Save format version
+    uint32_t version{3};                                              // Writer version; versions 1 and 2 still load
     time_t timestamp{0};                                              // Save timestamp
     uint32_t dataSize{0};                                            // Size of data section
+};
+
+// Discovery tail after the player fields. An empty worldId is what the
+// two-argument save writes. SaveGameManager returns this blob; it does not
+// apply it to WorldData.
+struct DiscoverySaveBlob {
+    std::string worldId;
+    uint16_t chunksX{0};
+    uint16_t chunksY{0};
+    std::vector<uint8_t> bytes;
+};
+
+// Version-3 standing tail after discovery. An empty worldId is what a
+// two- or three-argument save writes. SaveGameManager returns this blob;
+// it does not apply it to EDM or AIManager.
+struct PlayerStandingSaveBlob {
+    std::string worldId;
+    std::array<int8_t, 16> scores{};
 };
 
 // Metadata structure for save file information
@@ -109,7 +143,7 @@ struct SaveGameData {
 
 #### `bool save(const std::string& saveFileName, const Player& player)`
 
-Saves player data to a custom-named file.
+Saves player data to a custom-named file. Writes version 3 with an empty discovery blob and an empty standing blob.
 
 **Parameters:**
 - `saveFileName`: Name of the save file (e.g., "my_save.dat")
@@ -129,7 +163,7 @@ if (saveManager.save("checkpoint1.dat", player)) {
 
 #### `bool load(const std::string& saveFileName, Player& player) const`
 
-Loads player data from a save file.
+Loads player data from a save file. A version-2 or version-3 discovery tail is read and discarded. A version-3 standing tail is also read and discarded.
 
 **Parameters:**
 - `saveFileName`: Name of the save file to load
@@ -151,7 +185,7 @@ if (saveManager.load("checkpoint1.dat", player)) {
 
 #### `bool saveToSlot(int slotNumber, const Player& player)`
 
-Saves player data to a numbered slot.
+Saves player data to a numbered slot. Writes version 3 with an empty discovery blob and an empty standing blob.
 
 **Parameters:**
 - `slotNumber`: Slot number (must be >= 1)
@@ -174,7 +208,7 @@ if (saveManager.saveToSlot(5, player)) {
 
 #### `bool loadFromSlot(int slotNumber, Player& player)`
 
-Loads player data from a numbered slot.
+Loads player data from a numbered slot. A version-2 or version-3 discovery tail is read and discarded. A version-3 standing tail is also read and discarded.
 
 **Parameters:**
 - `slotNumber`: Slot number to load from (must be >= 1)
@@ -459,17 +493,39 @@ Each save file follows this format:
 ├── Current State: String (length-prefixed)
 │   ├── Length: uint32_t (4 bytes)
 │   └── Data: char[] (variable)
-└── Level ID: String (length-prefixed)
-    ├── Length: uint32_t (4 bytes)
-    └── Data: char[] (variable)
+├── Level ID: String (length-prefixed)
+│   ├── Length: uint32_t (4 bytes)
+│   └── Data: char[] (variable)
+├── Discovery tail (versions 2 and 3; absent in version 1)
+│   ├── World id: length-prefixed string
+│   ├── chunksX, chunksY: uint16_t each
+│   └── byteCount: uint32_t, then that many packed discovery bytes
+└── Standing tail (version 3 only)
+    ├── World id: length-prefixed string
+    ├── scoreCount: uint8_t (must be 16)
+    └── scores: int8_t[16]
 ```
+
+A discovery blob larger than 65536 bytes fails `save`. `byteCount` above 65536 fails the load. Writers emit `scoreCount` 16. A version-3 load with `scoreCount != 16`, or a truncated standing tail, fails. Versions 1, 2, and 3 load. Any other version, including 4, fails before the player fields are applied. Load applies player fields only after the full slot is read, so a failed load leaves the pre-load player position. Callers honor the `false` return; a failed load may leave discovery or standing out-parameters partially filled.
+
+| Version | Player | Discovery blob | Standing blob |
+| --- | --- | --- | --- |
+| 1 | loads | empty | empty (`worldId` empty, scores 0) |
+| 2 | loads | required complete tail | empty |
+| 3 | loads | required complete tail | required complete tail |
+
+The two-argument `save` and `saveToSlot` write version 3 with empty discovery and standing blobs. The three-argument overloads write the discovery blob and an empty standing blob. The four-argument overloads pass `PlayerStandingSaveBlob` through. The two-argument `load` and `loadFromSlot` read a present discovery or standing tail and discard it. The three-argument load overloads return discovery and discard version-3 standing. The four-argument load overloads return both blobs. No production caller uses the blob overloads. `GamePlayState` save/load stays unwired.
+
+`SaveGameManager` returns blobs. It does not call `WorldManager`, `AIManager`, or `EntityDataManager`. Applying discovery is `WorldData::restoreDiscovery` ([Minimap](../ui/Minimap.md)). Applying standing is `AIManager::restorePlayerFactionStanding` ([AIManager](../ai/AIManager.md)). Wildlife `PlayerCreatureRelation` is not in the slot. `extractSaveInfo` stops after the level id.
 
 ### Version Control
 
 The save format includes version control for backward compatibility:
 
-- **Version 1**: Current format with position, texture ID, state, and level ID
-- **Future versions**: Can add new fields while maintaining backward compatibility
+- **Version 1**: Player position, texture ID, state, and level ID. Still loads. No discovery tail and no standing tail.
+- **Version 2**: Same player prefix, then the discovery tail. Still loads. No standing tail.
+- **Version 3**: Current writer. Same player prefix and discovery tail, then the standing tail above.
+- **Any other version**: Load fails before the player fields are applied. The header layout itself is unchanged.
 
 ### Data Serialization
 

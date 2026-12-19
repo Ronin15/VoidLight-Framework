@@ -34,17 +34,12 @@ echo -e "${BLUE}Running AIManager EDM Integration Tests${NC}"
 # Get the directory where this script is located and find project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
 # Track overall result
 OVERALL_RESULT=0
 
-# Check if test executable exists
-TEST_EXECUTABLE="$PROJECT_ROOT/bin/debug/ai_manager_edm_integration_tests"
-if [ ! -f "$TEST_EXECUTABLE" ]; then
-    echo -e "${RED}Error: Test executable not found: ai_manager_edm_integration_tests${NC}"
-    echo -e "${YELLOW}Please build the project first with: cmake -B build -G Ninja && ninja -C build${NC}"
-    exit 1
-fi
+TEST_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "ai_manager_edm_integration_tests")" || exit 1
 
 # Set test options
 TEST_OPTS="--log_level=test_suite --catch_system_errors=no"

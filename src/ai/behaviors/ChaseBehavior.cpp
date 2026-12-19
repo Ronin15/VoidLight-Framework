@@ -152,7 +152,10 @@ void executeChase(BehaviorContext& ctx, const VoidLight::ChaseBehaviorConfig& co
         }
     }
 
-    if (!targetValid && ctx.memoryData.lastAttacker.isValid()) {
+    // lastAttacker re-acquire uses the same retaliation time bound as
+    // shouldKeepCombatTarget / Attack (Slice 7); controllers never clear EDM memory.
+    if (!targetValid && ctx.memoryData.lastAttacker.isValid() &&
+        isUnderRecentAttack(ctx, RETALIATION_KEEP_SECONDS)) {
         size_t attackerIdx = edm.getIndex(ctx.memoryData.lastAttacker);
         if (attackerIdx != SIZE_MAX) {
             const auto& attackerHot = edm.getHotDataByIndex(attackerIdx);
@@ -160,6 +163,7 @@ void executeChase(BehaviorContext& ctx, const VoidLight::ChaseBehaviorConfig& co
                 targetPos = attackerHot.transform.position;
                 targetHandle = ctx.memoryData.lastAttacker;
                 targetValid = true;
+                ctx.memoryData.lastTarget = ctx.memoryData.lastAttacker;
             }
         }
     }

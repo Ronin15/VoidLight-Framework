@@ -182,7 +182,7 @@ std::vector<std::string> FontManager::wrapTextToLines(const std::string& text,
         while (words >> word) {
             std::string testLine = workingLine;
             if (!testLine.empty()) {
-                testLine += " ";
+                testLine += ' ';
             }
             testLine += word;
             int testWidth = 0;

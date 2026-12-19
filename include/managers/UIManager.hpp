@@ -358,6 +358,8 @@ public:
     void removeComponent(const std::string& id);
     void clearAllComponents();
     bool hasComponent(const std::string& id) const;
+    // This component's m_visible only. Missing ids are not visible. Does not walk parents.
+    bool isComponentVisible(const std::string& id) const;
     void setComponentVisible(const std::string& id, bool visible);
     void setComponentEnabled(const std::string& id, bool enabled);
     void setComponentBounds(const std::string& id, const UIRect& bounds);
@@ -382,6 +384,7 @@ public:
 
     // Component property getters
     std::string getText(const std::string& id) const;
+    UIStyle getComponentStyle(const std::string& id) const;
     std::string getTexture(const std::string& id) const;
     UIRect getImageSourceRect(const std::string& id) const;
     float getValue(const std::string& id) const;

@@ -1,0 +1,41 @@
+---
+description: Manager, world, and EntityDataManager ownership, threading, and lifecycle contracts
+globs: include/managers/**,src/managers/**,include/world/**,src/world/**
+alwaysApply: false
+---
+
+# Managers and EDM
+
+`AGENTS.md` still applies. AI behavior policy is `.cursor/rules/ai.mdc`.
+
+Headers declare contracts and trivial accessors. Orchestration, caches, and policy stay in `.cpp`. Generation-check handles that can outlive slot reuse. No new nullable pointer-return accessors unless that subsystem already uses them as optional lookup.
+
+EDM stores slots, pools, tiers, render metadata, paths, behavior storage, memory, inventory, and sparse sidecars. It records facts. It does not decide behavior, own controller flow, own GPU textures, run collision policy, or replace another manager's index.
+
+`recordCombatEvent()` stores combat facts and memory records. Emotion and response stay in AI. The only AI policy in EDM is factory auto-registration: `createNPCWithRaceClass` (`classes.json`, fallback `Wander`), `createMonster` (`monster_variants.json`, fallback `Chase`), and `createAnimal` (`animal_roles.json`, fallback `Wander`) call `AIManager::registerEntity` with JSON `suggestedBehavior`.
+
+Every-frame fields belong on the hot/character line in `EntityDataTypes.hpp`. Occasional per-NPC data belongs in a `SparseSidecar`. Keep alignment, slot reuse, cleanup, and batch access. New storage defines default init, slot reuse, direct destruction, `prepareForStateTransition()`, `clean()`, and sidecar reset together. Keep static bodies off the tiered dynamic path unless the runtime requires one representation. Render data is metadata. Behavior-config reassignment keeps refs, variant pools, owner arrays, state arrays, and stale-slot cleanup in sync.
+
+One structural owner at a time. Gameplay: main thread. Load: the load worker only inside LoadingState's exclusive window (`setGlobalPause(true)`; EventManager stays unpaused so `WorldLoaded` drains). A test that calls `loadNewWorld` on the test thread is the owner. `create*` and `processDestructionQueue` share `m_structuralMutex`.
+
+Dynamic `destroyEntity()` enqueues. Static harvestable destroy on unload is immediate. Legal `processDestructionQueue()` callers: `GameEngine` frame-end (skipped while globally paused), `prepareForStateTransition()`, and public `WorldManager::unloadWorld()` after locks drop. Never drain from `unloadWorldLocked`, `clearPopulatedNpcs`, `destroyAllNPCsForStateTransition`, or other load-worker code.
+
+## Threading
+
+`WorkerBudget` decides shape; `ThreadSystem` runs it; report through `WorkerBudget`. An index is valid only inside the batch that proved it current. Invalidate cached indices on destruction, transition, unload, and tier or kind changes.
+
+## Lifecycle
+
+Cleanup clears caches, reverse lookups, subscriptions, sidecars, and reusable buffers itself. Controllers use public manager APIs.
+
+## Subsystem contracts
+
+- **Environment:** `AIManager` owns `EnvironmentSnapshot` and a persistent `Weather` handler registered in `init()`. Time of day is `hourToTimePeriod(GameTimeManager::getGameHour())`. Reset weather and the snapshot on transition/`clean()`; keep the handler. `getEnvironmentSnapshot()` is main-thread only.
+- **Territory:** `queryTerritoryAtPixel` / `AtTile` are main-thread only and call `WorldManager::findSettlementAt*`. Workers never call WorldManager. Territory is not on `BehaviorContext`.
+- **Player faction standing:** the player has no faction (`NO_FACTION`; `setFaction` rejects the player). `SparseSidecar<PlayerFactionStanding>` is the only NPC-to-player relation store. Policy (`recordPlayerIncident`, `adjustPlayerStanding`, clamp, derived relation) is main-thread `AIManager`. Workers read only `BehaviorContext::hostileTowardPlayer`. Not part of `getRelationshipLevel`. Not cleared by `resetFactionStances()`.
+- **Collision grouping:** NPC `Layer_Enemy` follows `getPlayerRelation(npcFaction) == Hostile` (`syncNpcCollisionTowardPlayer` / `syncFactionCollisionTowardPlayer`; `setPlayerHandle` resyncs). The stance table does not drive it. `setNpcCollisionAsEnemy` is storage only.
+- **Populate:** settlement queries are current-world. The registry is `worldId`-keyed. Remove populated NPCs with `clearPopulatedNpcs`. Harvest spawn policy is `WorldHarvestInit`. NPC spawn policy is `WorldPopulation` / `spawnNpc`. Settlement NPCs use `settlement.faction`. Wilderness Warriors keep faction override 1.
+- **Need:** `SparseSidecar<NpcNeedData>` is storage. Growth, threshold, and backoff are `Behaviors::` policy. Seeded on the main thread by `syncNeedForRole` (civilian Idle/Wander) and by `initForage` when missing. Leash is 384 px for merchants and 0 otherwise. Removed when reassigned to any other non-Forage role.
+- **Harvest:** `HarvestCommit::commit` (main thread) is the only depletion path. WRM versions and counts. `WorldResourceManager::update` schedules `HarvestRespawn::tick` and stores no availability. `commitQueuedHarvests` picks the lowest harvester index and checks `canAddToInventory`. A forager who cannot hold the yield abandons without depleting the node. Workers read AIManager's harvestable snapshot, never WRM.
+- **Grid:** obstacle and tile events only mark dirty cells and drop cached paths. `PathfinderManager::update()` rebuilds dirty rows on a copy in joined batches, then publishes. Do not mutate a published grid. Diagonal movement and the iteration cap are stamped only inside `rebuildGrid`; PathfinderManager has no setters for them. Detached `rebuildGrid()` is load-time only.
+- **WorldManager** loads, unloads, registers, and answers settlement queries. Tile restore is `restoreHarvestObstacle` only. Do not add environment, stance, forage, decision, discovery, respawn-timer, or background-tick policy to it.

@@ -515,12 +515,13 @@ bool ParticleManager::LockFreeParticleStorage::submitNewParticle(
     const uint8_t blendFlag = request.blendMode == ParticleBlendMode::Additive
         ? UnifiedParticle::FLAG_ADDITIVE
         : 0;
+    // request.flags carries FLAG_WEATHER from createParticleForEffect.
+    // Dropping it leaves weather particles invisible to stopWeatherEffects.
     return tryCreateParticle(request.position, request.velocity,
         request.acceleration, request.color, request.life,
         request.size, /*textureIndex*/
-        static_cast<uint8_t>(UnifiedParticle::FLAG_ACTIVE |
-            UnifiedParticle::FLAG_VISIBLE |
-            blendFlag),
+        static_cast<uint8_t>(request.flags | UnifiedParticle::FLAG_ACTIVE |
+            UnifiedParticle::FLAG_VISIBLE | blendFlag),
         0, request.effectType);
 }
 
@@ -1167,8 +1168,6 @@ uint32_t ParticleManager::playEffect(ParticleEffectType effectType,
     instance.effectType = effectType;
     instance.position = position;
     instance.intensity = intensity;
-    instance.currentIntensity = intensity;
-    instance.targetIntensity = intensity;
     instance.active = true;
 
     // Register effect
@@ -1385,14 +1384,9 @@ void ParticleManager::triggerWeatherEffect(const std::string& weatherType,
 }
 
 void ParticleManager::triggerWeatherEffect(ParticleEffectType effectType,
-    float intensity,
-    float transitionTime) {
+    float intensity, float) {
     PARTICLE_INFO(std::format("*** WEATHER EFFECT TRIGGERED: {} intensity={:.2f}",
         effectTypeToString(effectType), intensity));
-
-    // Use smooth transitions for better visual quality
-    float const actualTransitionTime =
-        (transitionTime > 0.0f) ? transitionTime : 1.5f;
 
     // PERFORMANCE: Validate effect type BEFORE acquiring any locks
     if (effectType >= ParticleEffectType::COUNT) {
@@ -1440,8 +1434,6 @@ void ParticleManager::triggerWeatherEffect(ParticleEffectType effectType,
     instance.effectType = effectType;
     instance.position = weatherPosition;
     instance.intensity = intensity;
-    instance.currentIntensity = intensity;
-    instance.targetIntensity = intensity;
     instance.active = true;
     instance.isWeatherEffect = true;
     const uint32_t effectId = instance.id;
@@ -1485,28 +1477,6 @@ void ParticleManager::triggerWeatherEffect(ParticleEffectType effectType,
 
         PARTICLE_INFO(std::format("Stopped {} weather effects", stoppedCount));
     } // Release lock before particle operations
-
-    // Clear weather particles (lock-free operation on atomic buffer)
-    if (actualTransitionTime <= 0.0f) {
-        int affectedCount = 0;
-        size_t activeIdx = m_storage.activeBuffer.load(std::memory_order_acquire);
-        auto& particles = m_storage.particles[activeIdx];
-        const size_t particleCount = particles.size();
-
-        for (size_t i = 0; i < particleCount; ++i) {
-            if ((particles.flags[i] & UnifiedParticle::FLAG_ACTIVE) &&
-                (particles.flags[i] & UnifiedParticle::FLAG_WEATHER)) {
-                particles.flags[i] &= ~UnifiedParticle::FLAG_ACTIVE;
-                particles.flags[i] |= UnifiedParticle::FLAG_RECENTLY_DEACTIVATED;
-                // Immediate clear bypasses updateParticleRange's death path, so
-                // decrement here to mirror the fetch_sub at natural death.
-                m_activeCount.fetch_sub(1, std::memory_order_relaxed);
-                affectedCount++;
-            }
-        }
-        PARTICLE_INFO(
-            std::format("Cleared {} weather particles immediately", affectedCount));
-    }
 
     PARTICLE_INFO(std::format(
         "Weather effect created: {} (ID: {}) at position ({:.0f}, {:.0f})",
@@ -1595,8 +1565,6 @@ uint32_t ParticleManager::playIndependentEffect(
     instance.effectType = effectType;
     instance.position = position;
     instance.intensity = intensity;
-    instance.currentIntensity = intensity;
-    instance.targetIntensity = intensity;
     instance.active = true;
     instance.isIndependentEffect = true;
     instance.isWeatherEffect = false;
@@ -1838,8 +1806,6 @@ ParticleEffectDefinition ParticleManager::createRainEffect() {
     rain.emitterConfig.useWorldSpace = false;
     rain.emitterConfig.fullScreenSpawn = true;
     rain.emitterConfig.position.setY(0);
-    rain.intensityMultiplier =
-        1.4f; // Higher multiplier for better intensity scaling
     return rain;
 }
 
@@ -1871,7 +1837,6 @@ ParticleEffectDefinition ParticleManager::createHeavyRainEffect() {
     heavyRain.emitterConfig.useWorldSpace = false;
     heavyRain.emitterConfig.fullScreenSpawn = true;
     heavyRain.emitterConfig.position.setY(0);
-    heavyRain.intensityMultiplier = 1.8f; // High intensity for storms
     return heavyRain;
 }
 
@@ -1902,7 +1867,6 @@ ParticleEffectDefinition ParticleManager::createSnowEffect() {
     snow.emitterConfig.useWorldSpace = false;
     snow.emitterConfig.fullScreenSpawn = true;
     snow.emitterConfig.position.setY(0);
-    snow.intensityMultiplier = 1.1f; // Slightly enhanced for visibility
     return snow;
 }
 
@@ -1934,7 +1898,6 @@ ParticleEffectDefinition ParticleManager::createHeavySnowEffect() {
     heavySnow.emitterConfig.useWorldSpace = false;
     heavySnow.emitterConfig.fullScreenSpawn = true;
     heavySnow.emitterConfig.position.setY(0);
-    heavySnow.intensityMultiplier = 1.6f; // High intensity for blizzard
     return heavySnow;
 }
 
@@ -1961,7 +1924,6 @@ ParticleEffectDefinition ParticleManager::createFogEffect() {
     fog.emitterConfig.blendMode = ParticleBlendMode::Alpha;
     fog.emitterConfig.useWorldSpace = false;
     fog.emitterConfig.fullScreenSpawn = true;
-    fog.intensityMultiplier = 0.9f; // Balanced intensity for fog
     return fog;
 }
 
@@ -1995,7 +1957,6 @@ ParticleEffectDefinition ParticleManager::createCloudyEffect() {
         ParticleBlendMode::Alpha; // Standard alpha blending
     cloudy.emitterConfig.useWorldSpace = false;
     cloudy.emitterConfig.fullScreenSpawn = true;
-    cloudy.intensityMultiplier = 1.2f; // Slightly enhanced intensity
     return cloudy;
 }
 
@@ -2020,7 +1981,6 @@ ParticleEffectDefinition ParticleManager::createWindyEffect() {
     windy.emitterConfig.useWorldSpace = false;
     windy.emitterConfig.fullScreenSpawn = true;
     windy.emitterConfig.direction = Vector2D(1.0f, 0.05f); // Nearly horizontal
-    windy.intensityMultiplier = 1.2f;
     return windy;
 }
 
@@ -2045,7 +2005,6 @@ ParticleEffectDefinition ParticleManager::createWindyDustEffect() {
     dust.emitterConfig.useWorldSpace = false;
     dust.emitterConfig.fullScreenSpawn = true;
     dust.emitterConfig.direction = Vector2D(1.0f, 0.1f);
-    dust.intensityMultiplier = 1.4f;
     return dust;
 }
 
@@ -2070,7 +2029,6 @@ ParticleEffectDefinition ParticleManager::createWindyStormEffect() {
     storm.emitterConfig.useWorldSpace = false;
     storm.emitterConfig.fullScreenSpawn = true;
     storm.emitterConfig.direction = Vector2D(1.0f, 0.3f); // Angled for tumbling
-    storm.intensityMultiplier = 1.6f;
     return storm;
 }
 
@@ -2100,7 +2058,6 @@ ParticleEffectDefinition ParticleManager::createAmbientDustEffect() {
     dust.emitterConfig.fullScreenSpawn = true;
     dust.emitterConfig.direction =
         Vector2D(0.3f, -1.0f); // Mostly upward with slight horizontal
-    dust.intensityMultiplier = 0.6f; // Subtle effect
     return dust;
 }
 
@@ -2134,7 +2091,6 @@ ParticleEffectDefinition ParticleManager::createAmbientFireflyEffect() {
     firefly.emitterConfig.useWorldSpace = false;
     firefly.emitterConfig.fullScreenSpawn = true;
     firefly.emitterConfig.direction = Vector2D(0.5f, -0.5f); // Diagonal wandering
-    firefly.intensityMultiplier = 0.8f;
     return firefly;
 }
 
@@ -2173,7 +2129,6 @@ ParticleEffectDefinition ParticleManager::createFireEffect() {
     // Burst configuration for more natural fire
     fire.emitterConfig.burstCount = 15; // More particles per burst
     fire.emitterConfig.burstInterval = 0.08f; // More frequent bursts
-    fire.intensityMultiplier = 1.2f; // Slightly reduced intensity
     return fire;
 }
 
@@ -2207,7 +2162,6 @@ ParticleEffectDefinition ParticleManager::createSmokeEffect() {
     // Burst configuration for more natural smoke puffs
     smoke.emitterConfig.burstCount = 5; // Fewer particles per burst
     smoke.emitterConfig.burstInterval = 0.25f; // Less frequent bursts
-    smoke.intensityMultiplier = 1.2f; // Reduced intensity
     return smoke;
 }
 
@@ -2238,7 +2192,6 @@ ParticleEffectDefinition ParticleManager::createSparksEffect() {
     sparks.emitterConfig.burstCount = 38; // Burst of sparks
     sparks.emitterConfig.enableCollision = true; // Sparks bounce off surfaces
     sparks.emitterConfig.bounceDamping = 0.6f; // Medium bounce damping
-    sparks.intensityMultiplier = 1.0f;
     return sparks;
 }
 
@@ -2327,10 +2280,11 @@ void ParticleManager::updateEffectInstances(float deltaTime) {
         if (defIt != m_effectDefinitions.end()) {
             const auto& config = defIt->second.emitterConfig;
 
-            if (config.emissionRate > 0.0f) {
-                float emissionInterval = 1.0f / config.emissionRate;
+            const float intensity = std::clamp(instance.intensity, 0.0f, 2.0f);
+            const float scaledRate = config.emissionRate * intensity;
+            if (scaledRate > 0.0f) {
+                const float emissionInterval = 1.0f / scaledRate;
                 while (instance.emissionTimer >= emissionInterval) {
-                    // Create particle via lock-free system
                     createParticleForEffect(defIt->second, instance.position,
                         instance.isWeatherEffect);
                     instance.emissionTimer -= emissionInterval;

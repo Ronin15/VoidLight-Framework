@@ -16,8 +16,10 @@
 #include "core/ThreadSystem.hpp"
 #include "entities/Resource.hpp"
 #include "managers/EntityDataManager.hpp"
+#include "managers/EventManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
 #include "managers/WorldResourceManager.hpp"
+#include "world/HarvestCommit.hpp"
 
 // Helper function to find resource handle by name
 VoidLight::ResourceHandle
@@ -568,13 +570,18 @@ BOOST_AUTO_TEST_CASE(TestConcurrentInventoryOperations) {
 
     std::atomic<int> successfulAdds{0};
     std::atomic<int> successfulQueries{0};
+    std::atomic<bool> inventoryStayedValid{true};
     std::vector<std::future<void>> futures;
 
     // Create tasks that perform concurrent operations
     for (int i = 0; i < NUM_THREADS; ++i) {
         auto future = threadSystem->enqueueTaskWithResult(
-            [=, this, &successfulAdds, &successfulQueries]() -> void {
+            [=, this, &successfulAdds, &successfulQueries, &inventoryStayedValid]() -> void {
                 for (int j = 0; j < OPERATIONS_PER_THREAD; ++j) {
+                    if (!entityDataManager->isValidInventoryIndex(invIndex)) {
+                        inventoryStayedValid.store(false, std::memory_order_relaxed);
+                    }
+
                     // Concurrent add to inventory
                     if (entityDataManager->addToInventory(invIndex, goldHandle, 1)) {
                         successfulAdds.fetch_add(1, std::memory_order_relaxed);
@@ -602,6 +609,7 @@ BOOST_AUTO_TEST_CASE(TestConcurrentInventoryOperations) {
     // Verify operations completed
     BOOST_CHECK(successfulAdds.load() > 0);
     BOOST_CHECK_EQUAL(successfulQueries.load(), NUM_THREADS * OPERATIONS_PER_THREAD);
+    BOOST_CHECK(inventoryStayedValid.load());
 
     // Verify supported concurrent inventory adds preserve every successful mutation.
     auto finalQty = worldManager->queryInventoryTotal(worldId, goldHandle);
@@ -609,6 +617,7 @@ BOOST_AUTO_TEST_CASE(TestConcurrentInventoryOperations) {
 
     // Cleanup
     entityDataManager->destroyInventory(invIndex);
+    BOOST_CHECK(!entityDataManager->isValidInventoryIndex(invIndex));
     worldManager->removeWorld(worldId);
 }
 
@@ -928,6 +937,49 @@ BOOST_AUTO_TEST_CASE(CountAvailableExcludesDepleted) {
     BOOST_CHECK_EQUAL(worldManager->countAvailableHarvestablesInRadius(center, 200.0f), 2u);
     BOOST_CHECK_EQUAL(worldManager->countAvailableHarvestablesInRadius(center, 600.0f), 3u);
     BOOST_CHECK_EQUAL(worldManager->countAvailableHarvestablesInRadius(Vector2D(5000.0f, 5000.0f), 200.0f), 0u);
+}
+
+BOOST_AUTO_TEST_CASE(RespawnRestoresNodeAndBumpsVersionOnce) {
+    struct EventScope {
+        EventScope() { BOOST_REQUIRE(EventManager::Instance().init()); }
+        ~EventScope() { EventManager::Instance().clean(); }
+    } events;
+
+    const std::string worldId = "respawn_world";
+    BOOST_REQUIRE(worldManager->createWorld(worldId));
+    worldManager->setActiveWorld(worldId);
+    BOOST_REQUIRE(oreHandle.isValid());
+
+    const Vector2D pos(400.0f, 400.0f);
+    const EntityHandle node = entityDataManager->createHarvestable(
+        pos, oreHandle, 1, 1, 1.0f, worldId);
+    BOOST_REQUIRE(node.isValid());
+    BOOST_CHECK_EQUAL(worldManager->countAvailableHarvestablesInRadius(pos, 200.0f), 1u);
+
+    const uint64_t versionBefore = worldManager->getHarvestableVersion();
+    const auto yield = VoidLight::HarvestCommit::commit(node, EntityHandle{}, 0);
+    BOOST_REQUIRE(yield.has_value());
+    BOOST_CHECK_EQUAL(worldManager->countAvailableHarvestablesInRadius(pos, 200.0f), 0u);
+    const uint64_t versionAfterCommit = worldManager->getHarvestableVersion();
+    BOOST_CHECK_GT(versionAfterCommit, versionBefore);
+
+    const size_t index = entityDataManager->getIndex(node);
+    BOOST_REQUIRE(index != SIZE_MAX);
+    HarvestableData& data = entityDataManager->getHarvestableData(
+        entityDataManager->getStaticHotDataByIndex(index).typeLocalIndex);
+    BOOST_CHECK(data.isDepleted);
+    BOOST_CHECK_EQUAL(data.currentRespawn, 1.0f);
+
+    worldManager->update(0.5f);
+    BOOST_CHECK(data.isDepleted);
+    BOOST_CHECK_EQUAL(data.currentRespawn, 0.5f);
+    BOOST_CHECK_EQUAL(worldManager->getHarvestableVersion(), versionAfterCommit);
+
+    worldManager->update(0.5f);
+    BOOST_CHECK(!data.isDepleted);
+    BOOST_CHECK_EQUAL(data.currentRespawn, 0.0f);
+    BOOST_CHECK_EQUAL(worldManager->getHarvestableVersion(), versionAfterCommit + 1);
+    BOOST_CHECK_EQUAL(worldManager->countAvailableHarvestablesInRadius(pos, 200.0f), 1u);
 }
 
 BOOST_AUTO_TEST_CASE(QueryCountIncrementsOnHarvestableQueries) {

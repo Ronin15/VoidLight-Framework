@@ -17,6 +17,7 @@
 #include "managers/WorldResourceManager.hpp"
 #include "utils/JsonReader.hpp"
 #include "utils/Vector2D.hpp"
+#include "world/HarvestRespawn.hpp"
 #include "world/WorldHarvestInit.hpp"
 #include "world/WorldPopulation.hpp"
 
@@ -99,6 +100,9 @@ void WorldManager::clean() {
 }
 
 void WorldManager::prepareForStateTransition() {
+    // Drop respawn timers with the world. Idempotent; does not bump the WRM version.
+    VoidLight::HarvestRespawn::clear();
+
     if (!m_initialized.load(std::memory_order_acquire) || m_isShutdown) {
         return;
     }
@@ -261,9 +265,11 @@ std::optional<std::string> WorldManager::unloadWorldLocked() {
     }
 
     destroyHarvestablesForWorld(worldId);
+    VoidLight::HarvestRespawn::clear();
     clearPopulatedEntities(worldId);
     WorldResourceManager::Instance().removeWorld(worldId);
 
+    m_currentWorld->clearDiscovery();
     m_currentWorld.reset();
     return worldId;
 }
@@ -361,6 +367,26 @@ bool WorldManager::handleHarvestResource(int entityId, int targetX,
     WORLD_MANAGER_INFO(std::format("Resource harvested at ({}, {}) by entity {}",
         targetX, targetY, entityId));
     return true;
+}
+
+bool WorldManager::restoreHarvestObstacle(int x, int y,
+    VoidLight::ObstacleType obstacle, VoidLight::ResourceHandle resource) {
+    if (!m_initialized.load(std::memory_order_acquire) || !m_currentWorld) {
+        return false;
+    }
+    if (obstacle == VoidLight::ObstacleType::NONE) {
+        return false;
+    }
+
+    std::lock_guard<std::shared_mutex> lock(m_worldMutex);
+    if (!isValidPosition(x, y)) {
+        return false;
+    }
+
+    VoidLight::Tile updatedTile = m_currentWorld->grid[y][x];
+    updatedTile.obstacleType = obstacle;
+    updatedTile.resourceHandle = resource;
+    return applyTileUpdateLocked(x, y, updatedTile);
 }
 
 bool WorldManager::updateTile(int x, int y, const VoidLight::Tile& newTile) {
@@ -609,6 +635,41 @@ std::vector<VoidLight::SettlementRecord> WorldManager::getSettlements() const {
     return m_currentWorld->settlements;
 }
 
+bool WorldManager::markPlayerDiscovery(int tileX, int tileY) {
+    std::lock_guard<std::shared_mutex> lock(m_worldMutex);
+    if (!m_currentWorld) {
+        return false;
+    }
+    return m_currentWorld->markExploredNeighborhood(tileX, tileY);
+}
+
+bool WorldManager::copyDiscovery(std::string& worldId, int& chunksX, int& chunksY,
+    std::vector<uint8_t>& bytes) const {
+    std::shared_lock<std::shared_mutex> lock(m_worldMutex);
+    if (!m_currentWorld) {
+        return false;
+    }
+
+    worldId = m_currentWorld->worldId;
+    chunksX = m_currentWorld->discoveryChunksX;
+    chunksY = m_currentWorld->discoveryChunksY;
+    const auto& src = m_currentWorld->discovery;
+    if (bytes.capacity() < src.size()) {
+        bytes.reserve(src.size());
+    }
+    bytes.assign(src.begin(), src.end());
+    return true;
+}
+
+bool WorldManager::restoreDiscovery(const std::string& worldId, int chunksX, int chunksY,
+    std::span<const uint8_t> bytes) {
+    std::lock_guard<std::shared_mutex> lock(m_worldMutex);
+    if (!m_currentWorld) {
+        return false;
+    }
+    return m_currentWorld->restoreDiscovery(worldId, chunksX, chunksY, bytes);
+}
+
 std::optional<VoidLight::SettlementRecord> WorldManager::findSettlementAtTile(
     int tileX, int tileY) const {
     std::shared_lock<std::shared_mutex> lock(m_worldMutex);
@@ -663,7 +724,7 @@ void WorldManager::populateWorldEntities() {
     m_populatedNpcsByWorldId[worldId] = std::move(handles);
 
     WORLD_MANAGER_INFO(std::format(
-        "Populated {} NPCs for world {}",
+        "Populated {} entities for world {}",
         m_populatedNpcsByWorldId[worldId].size(), worldId));
 }
 

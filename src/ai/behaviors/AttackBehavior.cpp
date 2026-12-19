@@ -868,7 +868,10 @@ void executeAttack(BehaviorContext& ctx, const VoidLight::AttackBehaviorConfig& 
         }
     }
 
-    if (!hasTarget && ctx.memoryData.lastAttacker.isValid()) {
+    // lastAttacker re-acquire uses the same retaliation time bound as
+    // shouldKeepCombatTarget (Slice 7); controllers never clear EDM memory.
+    if (!hasTarget && ctx.memoryData.lastAttacker.isValid() &&
+        Behaviors::isUnderRecentAttack(ctx, Behaviors::RETALIATION_KEEP_SECONDS)) {
         size_t attackerIdx = edm.getIndex(ctx.memoryData.lastAttacker);
         if (attackerIdx != SIZE_MAX && edm.getHotDataByIndex(attackerIdx).isAlive()) {
             targetPos = edm.getHotDataByIndex(attackerIdx).transform.position;
@@ -970,9 +973,14 @@ void executeAttack(BehaviorContext& ctx, const VoidLight::AttackBehaviorConfig& 
                                 aoeHot.kind != EntityKind::Player) continue;
                             EntityHandle aoeTarget = edm.getHandle(aoeIdx);
                             if (aoeTarget == targetHandle) continue;
-                            if (config.avoidFriendlyFire &&
-                                Behaviors::isAlliedTowardFaction(
-                                    ctx, edm.getCharacterDataByIndex(aoeIdx).faction)) continue;
+                            if (config.avoidFriendlyFire) {
+                                if (aoeHot.kind == EntityKind::Player) {
+                                    if (!ctx.hostileTowardPlayer) continue;
+                                } else if (Behaviors::isAlliedTowardFaction(
+                                               ctx, edm.getCharacterDataByIndex(aoeIdx).faction)) {
+                                    continue;
+                                }
+                            }
 
                             float distSq = Vector2D::distanceSquared(targetPos, aoeHot.transform.position);
                             float dist = std::sqrt(distSq);

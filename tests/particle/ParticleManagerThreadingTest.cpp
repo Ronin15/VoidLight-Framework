@@ -407,13 +407,11 @@ BOOST_FIXTURE_TEST_CASE(TestThreadSafeCleanup,
     std::cout << "Particle count after threaded cleanup: " << finalCount
               << " (started with " << initialCount << ")" << std::endl;
 
-    // With lock-free system, particles may persist longer but should eventually
-    // decrease Check that we don't have runaway particle creation (final count
-    // should be reasonable)
+    // stopWeatherEffects(0) removes the emitter and clears weather particles
+    // immediately, so the following updates must not grow the count.
+    BOOST_CHECK_EQUAL(finalCount, 0);
     BOOST_CHECK_LT(finalCount,
         initialCount * 15); // Ensure no runaway particle growth
-    BOOST_CHECK_GT(finalCount,
-        0); // Should still have some particles (system working)
 }
 
 // Test mixed concurrent operations

@@ -129,6 +129,18 @@ bool PathfindingGrid::isWorldBlocked(const Vector2D& pos) const {
     return isBlocked(gx, gy);
 }
 
+float PathfindingGrid::getWeightAtWorld(const Vector2D& worldPosition) const {
+    const auto [gx, gy] = worldToGrid(worldPosition);
+    if (!inBounds(gx, gy)) {
+        return 1.0f;
+    }
+    const size_t index = static_cast<size_t>(gy * m_w + gx);
+    if (index >= m_weight.size()) {
+        return 1.0f;
+    }
+    return m_weight[index];
+}
+
 void PathfindingGrid::rebuildFromWorld() { rebuildFromWorld(0, m_h); }
 
 void PathfindingGrid::initializeArrays() {

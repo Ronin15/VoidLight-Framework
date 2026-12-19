@@ -196,7 +196,6 @@ struct ParticleEffectDefinition {
     ParticleEffectType type;
     ParticleEmitterConfig emitterConfig;
     // Removed textureIDs; particles render as SDL rects
-    float intensityMultiplier{1.0f}; // Effect intensity scaling
     bool autoTriggerOnWeather{false}; // Auto-trigger on weather events
     UnifiedParticle::RenderLayer layer{
         UnifiedParticle::RenderLayer::World}; // Default render layer
@@ -314,7 +313,7 @@ public:
    * @brief Creates and plays a particle effect at specified position
    * @param effectType Type of the effect to play
    * @param position World position to play effect
-   * @param intensity Effect intensity multiplier (0.0 to 2.0)
+   * @param intensity Scales emissionRate, clamped to [0, 2]
    * @return Effect ID for controlling the effect, or 0 if failed
    */
     uint32_t playEffect(ParticleEffectType effectType, const Vector2D& position,
@@ -339,7 +338,7 @@ public:
    * manually stopped
    * @param effectType Type of the effect to play
    * @param position World position to play effect
-   * @param intensity Effect intensity multiplier (0.0 to 2.0)
+   * @param intensity Scales emissionRate, clamped to [0, 2]
    * @param duration Effect duration in seconds (-1 for infinite)
    * @param groupTag Optional group tag for bulk operations
    * @param soundEffect Optional sound effect name for SoundManager
@@ -470,9 +469,10 @@ public:
    * @param weatherType Weather name ("Rainy", "Snowy", or a Custom name such
    *        as "Rain"); resolved via WeatherEvent::weatherTypeFromName and
    *        weatherEffectFor
-   * @param intensity Weather intensity (0.0 to 1.0); stored on the effect,
-   *        does not select the variant
-   * @param transitionTime Time to transition to the new weather
+   * @param intensity Scales emissionRate, clamped to [0, 2]; does not select
+   *        the variant
+   * @param transitionTime Does not ramp emission. Fade time for
+   *        stopWeatherEffects when the name has no particle variant
    * @details The production path is handleWeatherEvent().
    */
     void triggerWeatherEffect(const std::string& weatherType, float intensity,
@@ -481,8 +481,8 @@ public:
     /**
    * @brief Triggers weather particle effects using enum type
    * @param effectType Weather effect type
-   * @param intensity Weather intensity (0.0 to 1.0)
-   * @param transitionTime Time to transition to new intensity
+   * @param intensity Scales emissionRate, clamped to [0, 2]
+   * @param transitionTime Does not ramp emission
    */
     void triggerWeatherEffect(ParticleEffectType effectType, float intensity,
         float transitionTime = 2.0f);
@@ -584,10 +584,7 @@ private:
         uint32_t id;
         ParticleEffectType effectType;
         Vector2D position;
-        float intensity;
-        float currentIntensity; // For transitions
-        float targetIntensity; // Target during transitions
-        float transitionSpeed; // Transition rate
+        float intensity; // Scales emissionRate, clamped to [0, 2]
         float emissionTimer;
         float durationTimer;
         float maxDuration; // Maximum duration (-1 for infinite)
@@ -600,7 +597,7 @@ private:
         uint8_t currentGenerationId; // Current generation for new particles
 
         EffectInstance()
-            : id(0), effectType(ParticleEffectType::Custom), position(0, 0), intensity(1.0f), currentIntensity(0.0f), targetIntensity(1.0f), transitionSpeed(1.0f), emissionTimer(0.0f), durationTimer(0.0f), maxDuration(-1.0f), active(false), paused(false), isWeatherEffect(false), isIndependentEffect(false), groupTag(""), soundEffect(""), currentGenerationId(0) {}
+            : id(0), effectType(ParticleEffectType::Custom), position(0, 0), intensity(1.0f), emissionTimer(0.0f), durationTimer(0.0f), maxDuration(-1.0f), active(false), paused(false), isWeatherEffect(false), isIndependentEffect(false), groupTag(""), soundEffect(""), currentGenerationId(0) {}
     };
 
     // New particle request structure for lock-free creation

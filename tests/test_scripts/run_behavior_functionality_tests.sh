@@ -13,22 +13,12 @@ echo -e "${BLUE}Running Behavior Functionality Tests...${NC}"
 
 # Note: We calculate paths below and don't cd here to avoid path resolution issues
 
-# Set default build type
-BUILD_TYPE="Debug"
 VERBOSE=false
 SPECIFIC_SUITE=""
 
 # Process command-line options
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --debug)
-      BUILD_TYPE="Debug"
-      shift
-      ;;
-    --release)
-      BUILD_TYPE="Release"
-      shift
-      ;;
     --verbose)
       VERBOSE=true
       shift
@@ -38,9 +28,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --help)
-      echo "Usage: $0 [--debug] [--release] [--verbose] [--suite SUITE_NAME] [--help]"
-      echo "  --debug     Run in Debug mode (default)"
-      echo "  --release   Run in Release mode"
+      echo "Usage: $0 [--verbose] [--suite SUITE_NAME] [--help]"
       echo "  --verbose   Show verbose output"
       echo "  --suite     Run specific test suite only"
       echo "              Available suites: BehaviorRegistrationTests, IdleBehaviorTests,"
@@ -53,7 +41,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     *)
       echo "Unknown option: $1"
-      echo "Usage: $0 [--debug] [--release] [--verbose] [--suite SUITE_NAME] [--help]"
+      echo "Usage: $0 [--verbose] [--suite SUITE_NAME] [--help]"
       exit 1
       ;;
   esac
@@ -65,28 +53,9 @@ echo -e "${YELLOW}Preparing to run Behavior Functionality tests...${NC}"
 # Get the directory where this script is located and find project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
-# Determine the correct path to the test executable
-if [ "$BUILD_TYPE" = "Debug" ]; then
-  TEST_EXECUTABLE="$PROJECT_ROOT/bin/debug/behavior_functionality_tests"
-else
-  TEST_EXECUTABLE="$PROJECT_ROOT/bin/release/behavior_functionality_tests"
-fi
-
-# Verify executable exists
-if [ ! -f "$TEST_EXECUTABLE" ]; then
-  echo -e "${RED}Error: Test executable not found at '$TEST_EXECUTABLE'${NC}"
-  # Attempt to find the executable
-  echo -e "${YELLOW}Searching for test executable...${NC}"
-  FOUND_EXECUTABLE=$(find "$PROJECT_ROOT/bin" -name "behavior_functionality_tests" -type f -executable | head -n 1)
-  if [ -n "$FOUND_EXECUTABLE" ]; then
-    echo -e "${GREEN}Found executable at: $FOUND_EXECUTABLE${NC}"
-    TEST_EXECUTABLE="$FOUND_EXECUTABLE"
-  else
-    echo -e "${RED}Could not find the test executable. Build may have failed or placed the executable in an unexpected location.${NC}"
-    exit 1
-  fi
-fi
+  TEST_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "behavior_functionality_tests")" || exit 1
 
 # Run tests and save output
 echo -e "${YELLOW}Running Behavior Functionality tests...${NC}"
@@ -136,7 +105,6 @@ echo -e "${YELLOW}Generating test summary...${NC}"
 {
   echo "=== Behavior Functionality Test Summary ==="
   echo "Generated on: $(date)"
-  echo "Build Type: $BUILD_TYPE"
   echo "Test Command: $TEST_EXECUTABLE $TEST_OPTS"
   echo ""
 

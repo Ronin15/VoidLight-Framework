@@ -6,7 +6,6 @@ REM Copyright (c) 2025 Hammer Forged Games, MIT License
 
 REM Process command line arguments
 set VERBOSE=false
-set BUILD_TYPE=Debug
 set RUN_ALL=true
 set RUN_CORE=false
 set RUN_WEATHER=false
@@ -17,16 +16,6 @@ set RUN_THREADING=false
 if "%~1"=="" goto :done_parsing
 if "%~1"=="--verbose" (
     set VERBOSE=true
-    shift
-    goto :parse_args
-)
-if "%~1"=="--debug" (
-    set BUILD_TYPE=Debug
-    shift
-    goto :parse_args
-)
-if "%~1"=="--release" (
-    set BUILD_TYPE=Release
     shift
     goto :parse_args
 )
@@ -60,8 +49,6 @@ if "%~1"=="--help" (
     echo.
     echo Options:
     echo   --verbose      Run tests with verbose output
-    echo   --debug        Use debug build (default)
-    echo   --release      Use release build
     echo   --core         Run only core functionality tests
     echo   --weather      Run only weather integration tests
     echo   --performance  Run only performance tests
@@ -134,8 +121,6 @@ if "%RUN_ALL%"=="true" (
     echo Execution Plan: Threading tests only
     echo Testing multi-threading safety and concurrency
 )
-
-echo Build type: %BUILD_TYPE%
 
 REM Track overall success
 set OVERALL_SUCCESS=true
@@ -235,11 +220,9 @@ echo Test Suite: %exec_name%
 echo =====================================================
 
 REM Determine the correct path to the test executable
-if "%BUILD_TYPE%"=="Debug" (
-    set TEST_EXECUTABLE=%PROJECT_ROOT%\bin\debug\%exec_name%.exe
-) else (
-    set TEST_EXECUTABLE=%PROJECT_ROOT%\bin\release\%exec_name%.exe
-)
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "%exec_name%"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
 
 REM Check if test executable exists
 if not exist "%TEST_EXECUTABLE%" (

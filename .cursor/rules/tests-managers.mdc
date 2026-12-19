@@ -1,0 +1,11 @@
+---
+description: Manager and EntityDataManager test contracts
+globs: tests/managers/**,tests/**/*Manager*,tests/**/*EDM*
+alwaysApply: false
+---
+
+# Manager and EDM tests
+
+Refines `.cursor/rules/tests.mdc`. Also follow `.cursor/rules/managers.mdc`.
+
+Prove lifecycle, event persistence, cache invalidation, slot reuse, generation safety, and cross-manager handoff. EDM changes cover creation, direct destruction, `processDestructionQueue()`, `prepareForStateTransition()`, reused slots, and stale handles. If the test runs AI, the fixture does not become the behavior-policy owner. Include pathfinding, collision, or resource managers when the path uses them. Initialize `ThreadSystem` and the worker-budget path when the manager uses batches.

@@ -5,35 +5,29 @@
 # Get the directory where this script is located and find project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
 # Create required directories
 mkdir -p "$PROJECT_ROOT/test_results"
 
-# Set default build type
-BUILD_TYPE="Debug"
 VERBOSE=false
 
 # Process command-line options
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --release)
-      BUILD_TYPE="Release"
-      shift
-      ;;
     --verbose)
       VERBOSE=true
       shift
       ;;
     --help)
-      echo "Usage: $0 [--release] [--verbose] [--help]"
-      echo "  --release   Run the release build of the tests"
+      echo "Usage: $0 [--verbose] [--help]"
       echo "  --verbose   Show detailed test output"
       echo "  --help      Show this help message"
       exit 0
       ;;
     *)
       echo "Unknown option: $1"
-      echo "Usage: $0 [--release] [--verbose] [--help]"
+      echo "Usage: $0 [--verbose] [--help]"
       exit 1
       ;;
   esac
@@ -44,18 +38,7 @@ echo "Running Thread-Safe AI Integration tests..."
 
 # Note: SCRIPT_DIR and PROJECT_ROOT already calculated at top of script
 
-# Determine test executable path based on build type
-if [ "$BUILD_TYPE" = "Debug" ]; then
-  TEST_EXECUTABLE="$SCRIPT_DIR/../../bin/debug/thread_safe_ai_integration_tests"
-else
-  TEST_EXECUTABLE="$SCRIPT_DIR/../../bin/release/thread_safe_ai_integration_tests"
-fi
-
-# Verify executable exists
-if [ ! -f "$TEST_EXECUTABLE" ]; then
-  echo "Error: Test executable not found at '$TEST_EXECUTABLE'"
-  exit 1
-fi
+  TEST_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "thread_safe_ai_integration_tests")" || exit 1
 
 # Run tests and save output
 echo "Running Thread-Safe AI Integration tests..."

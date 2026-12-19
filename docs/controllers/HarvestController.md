@@ -49,7 +49,8 @@ arrival. The controller no longer defines its own range.
 
 - WRM provides the spatial query.
 - EDM provides the harvestable payload, depletion state, and dropped-item creation.
-- Depletion goes through the shared main-thread `HarvestCommit::commit`, the same path AI foragers use via `AIManager::commitQueuedHarvests()`. It performs the generation check, yield roll, EDM `markHarvestableDepleted`, WRM `notifyHarvestableStateChanged()`, `HarvestResourceEvent`, and `ScarcityEvent`. The player passes a reserve of 0, so it may take the last node in an area; that depletion emits `ScarcityEvent` with `availableCount == 0`. A node already depleted by an NPC in the same frame is rejected.
+- Depletion goes through the shared main-thread `HarvestCommit::commit`, the same path AI foragers use via `AIManager::commitQueuedHarvests()`. It performs the generation check, yield roll, EDM `markHarvestableDepleted`, WRM `notifyHarvestableStateChanged()`, and `HarvestResourceEvent`. The player passes a reserve of 0 and may take the last node. `ScarcityEvent` follows the cell-edge contract in `docs/events/EventManager.md` (once per 512 px cell until that cell drops). A node already depleted by an NPC in the same frame is rejected.
+- Respawn is not this controller. `HarvestRespawn`, scheduled by `WorldResourceManager::update`, restores depleted nodes and their tiles.
 - Successful inventory inserts emit `ResourceChangeEvent` for UI and inventory synchronization.
 - Harvest completion emits `HarvestResourceEvent` (from `HarvestCommit`) so world/tile systems can react visually.
 - `GamePlayState` feeds `isHarvesting()` / `getProgress()` into `HudController::setHarvestProgress()` each frame; harvest UI is not owned here.

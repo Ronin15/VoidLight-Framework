@@ -14,6 +14,7 @@ NC='\033[0m' # No Color
 # Script directory
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
 # Default options
 VERBOSE=false
@@ -21,7 +22,6 @@ UNIT_ONLY=false
 INTEGRATION_ONLY=false
 SYSTEM_ONLY=false
 SKIP_GPU=false
-BUILD_TYPE="debug"
 ERRORS_ONLY=false
 
 # Parse command line arguments
@@ -47,10 +47,6 @@ while [[ $# -gt 0 ]]; do
             SKIP_GPU=true
             shift
             ;;
-        --release)
-            BUILD_TYPE="release"
-            shift
-            ;;
         --errors-only)
             ERRORS_ONLY=true
             shift
@@ -66,7 +62,6 @@ while [[ $# -gt 0 ]]; do
             echo "  --integration-only Run only GPU integration tests"
             echo "  --system-only      Run only full frame flow tests"
             echo "  --skip-gpu         Skip tests requiring GPU (for CI)"
-            echo "  --release          Run tests in release mode"
             echo "  --errors-only      Show only test failures"
             echo "  --help, -h         Show this help message"
             echo ""
@@ -88,7 +83,6 @@ RESULTS_DIR="${PROJECT_ROOT}/test_results/gpu"
 mkdir -p "${RESULTS_DIR}"
 
 # Binary directory
-BIN_DIR="${PROJECT_ROOT}/bin/${BUILD_TYPE}"
 
 # Test executables
 UNIT_TESTS=(
@@ -111,7 +105,8 @@ SYSTEM_TESTS=(
 # Function to run a test
 run_test() {
     local test_name=$1
-    local test_path="${BIN_DIR}/${test_name}"
+    local test_path
+    test_path="$(find_built_binary "$PROJECT_ROOT" "$test_name")" || return 1
 
     if [[ ! -f "${test_path}" ]]; then
         echo -e "${RED}  [FAIL] ${test_name} (not built)${NC}"
@@ -176,7 +171,6 @@ run_category() {
 echo ""
 echo "=================================="
 echo "  GPU Test Suite"
-echo "  Build: ${BUILD_TYPE}"
 echo "=================================="
 echo ""
 

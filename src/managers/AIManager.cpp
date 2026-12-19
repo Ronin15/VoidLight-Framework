@@ -27,6 +27,7 @@
 #include "utils/SIMDMath.hpp"
 #include <array>
 #include <algorithm>
+#include <cstdint>
 #include <format>
 #include <memory>
 #include <unordered_map>
@@ -183,6 +184,11 @@ bool AIManager::init() {
         m_edmToStorageIndex.reserve(INITIAL_CAPACITY);
 
         m_activeIndicesBuffer.reserve(INITIAL_CAPACITY);
+        m_fearContagionSnapshot.reserve(INITIAL_CAPACITY);
+        m_coarseVisitSourceStamp.reserve(INITIAL_CAPACITY);
+        m_spatialIndexBuffer.reserve(INITIAL_CAPACITY);
+        m_spatialScanRank.reserve(INITIAL_CAPACITY);
+        m_consumptionChanges.reserve(8);
 
         resetFactionStances();
 
@@ -313,6 +319,7 @@ void AIManager::clean() {
     m_pendingMeleeFallbackEquips.clear();
     m_pendingRangedAttacks.clear();
     m_pendingHarvests.clear();
+    m_consumptionChanges.clear();
     clearHarvestableSnapshot();
     m_harvestableSnapshotRebuilds = 0;
 
@@ -330,6 +337,7 @@ void AIManager::clean() {
     m_environmentSnapshot = {};
     resetFactionStances();
     m_playerHostileByFaction.fill(false);
+    m_creatureHostileTowardPlayer.clear();
 
     {
         std::unique_lock<std::shared_mutex> entitiesLock(m_entitiesMutex);
@@ -338,11 +346,20 @@ void AIManager::clean() {
         m_storage.handles.clear();
         m_storage.lastUpdateTimes.clear();
         m_storage.edmIndices.clear();
+        m_storage.homeConfigs.clear();
+        m_storage.homeDefaultConfig.clear();
 
         m_handleToIndex.clear();
         m_edmToStorageIndex.clear();
         m_guardEdmIndices.clear();
         for (auto& fv : m_factionEdmIndices) fv.clear();
+        m_fearContagionSnapshot.clear();
+        m_hibernatedContagionReceivers.clear();
+        m_hibernatedContagionFutures.clear();
+        m_npcSpatialGrid.clear();
+        m_spatialIndexBuffer.clear();
+        m_spatialScanRank.clear();
+        clearCoarseVisitSources();
     }
 
     // Clear cached manager references
@@ -368,6 +385,7 @@ void AIManager::prepareForStateTransition() {
     m_pendingMeleeFallbackEquips.clear();
     m_pendingRangedAttacks.clear();
     m_pendingHarvests.clear();
+    m_consumptionChanges.clear();
     clearHarvestableSnapshot();
 
     // Batches always complete within update() — no pending futures to wait for.
@@ -382,11 +400,20 @@ void AIManager::prepareForStateTransition() {
         m_storage.handles.clear();
         m_storage.lastUpdateTimes.clear();
         m_storage.edmIndices.clear();
+        m_storage.homeConfigs.clear();
+        m_storage.homeDefaultConfig.clear();
         m_handleToIndex.clear();
         m_edmToStorageIndex.clear();
         m_activeIndicesBuffer.clear();
+        m_fearContagionSnapshot.clear();
+        m_hibernatedContagionReceivers.clear();
+        m_hibernatedContagionFutures.clear();
         m_guardEdmIndices.clear();
         for (auto& fv : m_factionEdmIndices) fv.clear();
+        m_npcSpatialGrid.clear();
+        m_spatialIndexBuffer.clear();
+        m_spatialScanRank.clear();
+        clearCoarseVisitSources();
 
         AI_INFO_IF(entityCount > 0,
             std::format("Cleaned {} AI entities", entityCount));
@@ -395,6 +422,7 @@ void AIManager::prepareForStateTransition() {
 
     resetFactionStances();
     m_playerHostileByFaction.fill(false);
+    m_creatureHostileTowardPlayer.clear();
     m_lastWeatherType = 0;
     m_environmentSnapshot = {};
 
@@ -478,52 +506,13 @@ void AIManager::update(float deltaTime) {
         // calls from worker threads.
         Behaviors::cacheWorldBounds();
 
-        // Cache player info ONCE per frame (not per behavior call)
-        // This eliminates shared_lock contention in getPlayerHandle()/getPlayerPosition()
-        EntityHandle cachedPlayerHandle;
-        Vector2D cachedPlayerPosition;
-        Vector2D cachedPlayerVelocity;
-        bool cachedPlayerValid = false;
-        {
-            std::shared_lock<std::shared_mutex> lock(m_entitiesMutex);
-            cachedPlayerHandle = m_playerHandle;
-            cachedPlayerValid = m_playerHandle.isValid();
-            if (cachedPlayerValid) {
-                // Cache player edmIndex once per frame (avoids hash lookup per query),
-                // reusing this single lookup under the lock.
-                size_t playerIdx = edm.getIndex(m_playerHandle);
-                m_cachedPlayerEdmIdx = playerIdx;
-                if (playerIdx != SIZE_MAX) {
-                    const auto& playerTransform = edm.getTransformByIndex(playerIdx);
-                    cachedPlayerPosition = playerTransform.position;
-                    cachedPlayerVelocity = playerTransform.velocity;
-                }
-            } else {
-                m_cachedPlayerEdmIdx = SIZE_MAX;
-            }
-        }
-
-        // Player relation per NPC faction from standing (main thread, before
-        // batches). Workers read only the by-value ctx.hostileTowardPlayer.
-        m_playerHostileByFaction.fill(false);
-        if (m_cachedPlayerEdmIdx != SIZE_MAX) {
-            for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
-                m_playerHostileByFaction[faction] =
-                    relationFromStanding(edm.getPlayerFactionStanding(
-                        m_cachedPlayerEdmIdx, faction)) == FactionStance::Hostile;
-            }
-        }
-
-        // Cache game time ONCE per frame for combat timing comparisons
-        float cachedGameTime = GameTimeManager::Instance().getTotalGameTimeSeconds();
-        m_environmentSnapshot = combineEnvironmentScales(
-            hourToTimePeriod(GameTimeManager::Instance().getGameHour()),
-            static_cast<WeatherType>(m_lastWeatherType));
+        publishCoarseFrameCaches();
+        const EntityHandle cachedPlayerHandle = m_coarsePlayerHandle;
+        const Vector2D cachedPlayerPosition = m_coarsePlayerPosition;
+        const Vector2D cachedPlayerVelocity = m_coarsePlayerVelocity;
+        const bool cachedPlayerValid = m_coarsePlayerValid;
+        const float cachedGameTime = m_coarseGameTime;
         const EnvironmentSnapshot cachedEnvSnapshot = m_environmentSnapshot;
-
-        // Harvestable snapshot for Forage workers: rebuilt only when the WRM
-        // version changes, then read-only for the whole batch window.
-        refreshHarvestableSnapshot();
         const HarvestableSnapshotView cachedHarvestables = harvestableSnapshotView();
 
         // WorkerBudget manager — used per-type bucket below.
@@ -554,6 +543,12 @@ void AIManager::update(float deltaTime) {
         VOIDLIGHT_DEBUG_ONLY(
             bool logWasThreaded = false;)
 
+        const uint64_t frameCounter =
+            m_frameCounter.load(std::memory_order_relaxed);
+
+        publishFearContagionSnapshot(m_activeIndicesBuffer, deltaTime);
+        publishCoarseVisitSources(m_activeIndicesBuffer);
+
         if (!frameShouldThread) {
             // Unified single-pass: one call covering all entities. Emotional decay
             // + behavior dispatch fused into the same loop inside processBatch.
@@ -564,7 +559,7 @@ void AIManager::update(float deltaTime) {
                 worldWidth, worldHeight, cachedPlayerHandle,
                 cachedPlayerPosition, cachedPlayerVelocity,
                 cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
-                cachedHarvestables,
+                cachedHarvestables, frameCounter,
                 m_singleBatchEvents,
                 m_singleBatchKnockbackClears,
                 m_singleBatchMessages);
@@ -616,12 +611,12 @@ void AIManager::update(float deltaTime) {
                     [this, i, bStart, bEnd, deltaTime, worldWidth, worldHeight,
                         cachedPlayerHandle, cachedPlayerPosition, cachedPlayerVelocity,
                         cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
-                        cachedHarvestables]() {
+                        cachedHarvestables, frameCounter]() {
                         processBatch(m_activeIndicesBuffer, bStart, bEnd, deltaTime,
                             worldWidth, worldHeight, cachedPlayerHandle,
                             cachedPlayerPosition, cachedPlayerVelocity,
                             cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
-                            cachedHarvestables,
+                            cachedHarvestables, frameCounter,
                             m_batchEventBuffers[i],
                             m_batchKnockbackClears[i],
                             m_batchMessageBuffers[i]);
@@ -647,6 +642,12 @@ void AIManager::update(float deltaTime) {
                 }
             }
         }
+
+        // 0 Hz receive after producing batches join, using the frameCounter the
+        // batches used. Before command-bus commit and before the increment.
+        Behaviors::pushFearContagionToHibernated(m_activeIndicesBuffer,
+            deltaTime * static_cast<float>(Behaviors::SELECTOR_STAGGER_MOD),
+            frameCounter, true);
 
         // Drain knockback-expiry queues on the main thread. SparseSidecar::remove()
         // mutates shared m_dense/m_sparse via swap-pop and cannot be called from
@@ -864,6 +865,8 @@ void AIManager::assignBehavior(EntityHandle handle,
         m_storage.handles.push_back(handle);
         m_storage.lastUpdateTimes.push_back(0.0f);
         m_storage.edmIndices.push_back(edmIndex);
+        m_storage.homeConfigs.push_back(config);
+        m_storage.homeDefaultConfig.push_back(1);
 
         if (m_edmToStorageIndex.size() <= edmIndex) {
             m_edmToStorageIndex.resize(edmIndex + 1, SIZE_MAX);
@@ -879,6 +882,14 @@ void AIManager::assignBehavior(EntityHandle handle,
     edm.reassignBehaviorConfig(edmIndex, config);
     Behaviors::init(edmIndex, config);
 
+    {
+        const size_t storageIdx = m_edmToStorageIndex[edmIndex];
+        if (storageIdx < m_storage.homeConfigs.size()) {
+            m_storage.homeConfigs[storageIdx] = config;
+            m_storage.homeDefaultConfig[storageIdx] = 1;
+        }
+    }
+
     auto& charData = edm.getCharacterDataByIndex(edmIndex);
     charData.homeRole = static_cast<uint8_t>(behaviorType);
     charData.behaviorType = static_cast<uint8_t>(behaviorType);
@@ -886,6 +897,7 @@ void AIManager::assignBehavior(EntityHandle handle,
 
     // Add to guard/faction indices for the new behavior
     addToIndices(edmIndex, behaviorType);
+    seedPlayerCreatureRelationIfAbsent(edmIndex);
     syncNpcCollisionTowardPlayer(edmIndex);
 
     m_totalAssignmentCount.fetch_add(1, std::memory_order_relaxed);
@@ -943,6 +955,8 @@ void AIManager::assignBehavior(EntityHandle handle,
         m_storage.handles.push_back(handle);
         m_storage.lastUpdateTimes.push_back(0.0f);
         m_storage.edmIndices.push_back(edmIndex);
+        m_storage.homeConfigs.push_back(config);
+        m_storage.homeDefaultConfig.push_back(0);
 
         if (m_edmToStorageIndex.size() <= edmIndex) {
             m_edmToStorageIndex.resize(edmIndex + 1, SIZE_MAX);
@@ -958,6 +972,14 @@ void AIManager::assignBehavior(EntityHandle handle,
     edm.reassignBehaviorConfig(edmIndex, config);
     Behaviors::init(edmIndex, config);
 
+    {
+        const size_t storageIdx = m_edmToStorageIndex[edmIndex];
+        if (storageIdx < m_storage.homeConfigs.size()) {
+            m_storage.homeConfigs[storageIdx] = config;
+            m_storage.homeDefaultConfig[storageIdx] = 0;
+        }
+    }
+
     auto& charData = edm.getCharacterDataByIndex(edmIndex);
     charData.homeRole = static_cast<uint8_t>(config.type);
     charData.behaviorType = static_cast<uint8_t>(config.type);
@@ -966,9 +988,32 @@ void AIManager::assignBehavior(EntityHandle handle,
 
     // Add to guard/faction indices for the new behavior
     addToIndices(edmIndex, config.type);
+    seedPlayerCreatureRelationIfAbsent(edmIndex);
     syncNpcCollisionTowardPlayer(edmIndex);
 
     m_totalAssignmentCount.fetch_add(1, std::memory_order_relaxed);
+}
+
+VoidLight::BehaviorConfigData AIManager::getHomeConfig(size_t edmIndex) const {
+    std::shared_lock<std::shared_mutex> lock(m_entitiesMutex);
+    if (edmIndex < m_edmToStorageIndex.size()) {
+        const size_t storageIdx = m_edmToStorageIndex[edmIndex];
+        if (storageIdx < m_storage.homeConfigs.size()) {
+            return m_storage.homeConfigs[storageIdx];
+        }
+    }
+    return Behaviors::getDefaultConfig(BehaviorType::Idle);
+}
+
+bool AIManager::homeWasDefaultConfig(size_t edmIndex) const {
+    std::shared_lock<std::shared_mutex> lock(m_entitiesMutex);
+    if (edmIndex < m_edmToStorageIndex.size()) {
+        const size_t storageIdx = m_edmToStorageIndex[edmIndex];
+        if (storageIdx < m_storage.homeDefaultConfig.size()) {
+            return m_storage.homeDefaultConfig[storageIdx] != 0;
+        }
+    }
+    return false;
 }
 
 void AIManager::unassignBehavior(EntityHandle handle) {
@@ -1024,6 +1069,11 @@ void AIManager::setPlayerHandle(EntityHandle player) {
     // Collision grouping follows the new player's relations.
     for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
         syncFactionCollisionTowardPlayer(faction);
+    }
+    auto& edm = EntityDataManager::Instance();
+    const auto owners = edm.playerCreatureRelationSidecar().owners();
+    for (uint32_t edmIdx : owners) {
+        syncNpcCollisionTowardPlayer(edmIdx);
     }
 }
 
@@ -1174,6 +1224,17 @@ void AIManager::applySocialInteraction(EntityHandle npcHandle,
             break;
     }
 
+    const auto& memoryData = edm.getMemoryData(idx);
+    const CharacterData& characterData = edm.getCharacterDataByIndex(idx);
+    aggression = Behaviors::scaleEmotionDelta(
+        memoryData.personality, characterData.emotionalResilience, aggression);
+    fear = Behaviors::scaleEmotionDelta(
+        memoryData.personality, characterData.emotionalResilience, fear);
+    curiosity = Behaviors::scaleEmotionDelta(
+        memoryData.personality, characterData.emotionalResilience, curiosity);
+    suspicion = Behaviors::scaleEmotionDelta(
+        memoryData.personality, characterData.emotionalResilience, suspicion);
+
     edm.modifyEmotions(idx, aggression, fear, curiosity, suspicion);
 }
 
@@ -1292,11 +1353,28 @@ void AIManager::worsenStance(uint8_t fromFaction, uint8_t towardFaction) {
 }
 
 void AIManager::resetFactionStances() {
+    static_assert(kMonsterFactionId < MAX_FACTIONS,
+        "kMonsterFactionId must fit the stance table");
+    static_assert(kAnimalFactionId < MAX_FACTIONS,
+        "kAnimalFactionId must fit the stance table");
+    static_assert(kMonsterFactionId != kAnimalFactionId,
+        "monster and animal faction ids must be distinct");
+
     for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
         m_factionStances[faction].fill(FactionStance::Neutral);
         m_factionStances[faction][faction] = FactionStance::Allied;
     }
-    m_factionHasHostile.fill(false);
+    // Direct writes. setStance emits StanceChangedEvent; reset emits nothing.
+    // Hostile toward humanoid factions, Neutral toward animals, Allied on the diagonal.
+    for (uint8_t toward = 0; toward < MAX_FACTIONS; ++toward) {
+        if (toward == kMonsterFactionId || toward == kAnimalFactionId) {
+            continue;
+        }
+        m_factionStances[kMonsterFactionId][toward] = FactionStance::Hostile;
+    }
+    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+        refreshFactionHasHostile(faction);
+    }
 }
 
 void AIManager::commitDirectedStance(uint8_t fromFaction, uint8_t towardFaction,
@@ -1338,7 +1416,15 @@ void AIManager::recordPlayerIncident(PlayerIncident incident, EntityHandle playe
     if (npcHot.kind != EntityKind::NPC) {
         return;
     }
-    const uint8_t faction = edm.getCharacterDataByIndex(npcIdx).faction;
+    const auto& character = edm.getCharacterDataByIndex(npcIdx);
+    // Category, not faction id: a goblin overridden onto faction 1 still
+    // must not move Warrior standing.
+    if (character.category == CreatureCategory::Monster ||
+        character.category == CreatureCategory::Animal) {
+        applyPlayerCreatureIncident(player, npcIdx, incident);
+        return;
+    }
+    const uint8_t faction = character.faction;
     if (faction >= MAX_FACTIONS) {
         return;
     }
@@ -1409,6 +1495,102 @@ void AIManager::applyPlayerStandingDelta(EntityHandle player, size_t playerIdx,
         settlementId, true);
 }
 
+void AIManager::seedPlayerCreatureRelationIfAbsent(size_t edmIndex) {
+    auto& edm = EntityDataManager::Instance();
+    if (edmIndex >= edm.getHotDataArray().size()) {
+        return;
+    }
+    const auto& character = edm.getCharacterDataByIndex(edmIndex);
+    if (character.category != CreatureCategory::Monster &&
+        character.category != CreatureCategory::Animal) {
+        return;
+    }
+    if (edm.hasPlayerCreatureRelation(edmIndex)) {
+        return;
+    }
+
+    int8_t score = 0;
+    if (character.category == CreatureCategory::Monster) {
+        const MonsterTypeInfo* info = edm.getMonsterTypeInfoById(character.typeId);
+        const bool hostile = info == nullptr || info->hostileToPlayer;
+        score = hostile ? PLAYER_STANDING_HOSTILE_AT : static_cast<int8_t>(0);
+    } else {
+        const SpeciesInfo* info = edm.getSpeciesInfoById(character.typeId);
+        const bool predator = info != nullptr && info->predator;
+        score = predator ? PLAYER_STANDING_HOSTILE_AT : static_cast<int8_t>(0);
+    }
+    edm.applyPlayerCreatureRelation(edmIndex).score = score;
+}
+
+void AIManager::applyPlayerCreatureIncident(EntityHandle player, size_t npcIdx,
+    PlayerIncident incident) {
+    auto& edm = EntityDataManager::Instance();
+    seedPlayerCreatureRelationIfAbsent(npcIdx);
+    if (!edm.hasPlayerCreatureRelation(npcIdx)) {
+        return;
+    }
+
+    PlayerCreatureRelation& relation = edm.applyPlayerCreatureRelation(npcIdx);
+    const int8_t current = relation.score;
+    const FactionStance oldRelation = relationFromStanding(current);
+
+    int8_t next;
+    switch (incident) {
+        case PlayerIncident::Assault:
+            if (oldRelation == FactionStance::Hostile) {
+                return;
+            }
+            next = PLAYER_STANDING_HOSTILE_AT;
+            break;
+        case PlayerIncident::Kill:
+        case PlayerIncident::Theft:
+        case PlayerIncident::Gift: {
+            int8_t delta = 0;
+            if (incident == PlayerIncident::Kill) {
+                delta = PLAYER_STANDING_KILL_DELTA;
+            } else if (incident == PlayerIncident::Theft) {
+                delta = PLAYER_STANDING_THEFT_DELTA;
+            } else {
+                delta = PLAYER_STANDING_GIFT_DELTA;
+            }
+            const int16_t clamped = std::clamp(
+                static_cast<int16_t>(static_cast<int16_t>(current) + delta),
+                static_cast<int16_t>(PLAYER_STANDING_MIN),
+                static_cast<int16_t>(PLAYER_STANDING_MAX));
+            next = static_cast<int8_t>(clamped);
+            break;
+        }
+    }
+
+    if (next == current) {
+        return;
+    }
+    relation.score = next;
+
+    const FactionStance newRelation = relationFromStanding(next);
+    if (oldRelation == newRelation) {
+        return;
+    }
+    if (player == m_playerHandle) {
+        syncNpcCollisionTowardPlayer(npcIdx);
+    }
+    const uint8_t fromFaction = edm.getCharacterDataByIndex(npcIdx).faction;
+    const Vector2D& npcPos = edm.getHotDataByIndex(npcIdx).transform.position;
+    const auto territory = queryTerritoryAtPixel(npcPos.getX(), npcPos.getY());
+    emitStanceChanged(fromFaction, CharacterData::NO_FACTION, oldRelation, newRelation,
+        territory ? territory->settlementId : 0, true);
+}
+
+int8_t AIManager::getPlayerCreatureScore(size_t edmIndex) const {
+    const PlayerCreatureRelation* relation =
+        EntityDataManager::Instance().getPlayerCreatureRelation(edmIndex);
+    return relation ? relation->score : static_cast<int8_t>(0);
+}
+
+FactionStance AIManager::getPlayerCreatureRelation(size_t edmIndex) const {
+    return relationFromStanding(getPlayerCreatureScore(edmIndex));
+}
+
 int8_t AIManager::getPlayerStanding(EntityHandle playerHandle, uint8_t faction) const {
     if (!playerHandle.isValid() || faction >= MAX_FACTIONS) {
         return 0;
@@ -1419,6 +1601,41 @@ int8_t AIManager::getPlayerStanding(EntityHandle playerHandle, uint8_t faction) 
         return 0;
     }
     return edm.getPlayerFactionStanding(idx, faction);
+}
+
+void AIManager::restorePlayerFactionStanding(EntityHandle player,
+    std::string_view savedWorldId,
+    std::span<const int8_t> scores,
+    std::string_view currentWorldId) {
+    if (scores.size() != PlayerFactionStanding::FACTION_COUNT) {
+        return;
+    }
+    if (!player.isValid()) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    const size_t idx = edm.getIndex(player);
+    if (idx == SIZE_MAX || edm.getHotDataByIndex(idx).kind != EntityKind::Player) {
+        return;
+    }
+
+    std::array<int8_t, PlayerFactionStanding::FACTION_COUNT> next{};
+    if (!savedWorldId.empty() && savedWorldId == currentWorldId) {
+        for (uint8_t faction = 0; faction < PlayerFactionStanding::FACTION_COUNT; ++faction) {
+            next[faction] = static_cast<int8_t>(std::clamp(
+                static_cast<int16_t>(scores[faction]),
+                static_cast<int16_t>(PLAYER_STANDING_MIN),
+                static_cast<int16_t>(PLAYER_STANDING_MAX)));
+        }
+    }
+    edm.replacePlayerFactionStanding(idx, next);
+
+    if (player == m_playerHandle) {
+        for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+            syncFactionCollisionTowardPlayer(faction);
+        }
+    }
 }
 
 FactionStance AIManager::getPlayerRelation(uint8_t faction) const {
@@ -1436,7 +1653,15 @@ void AIManager::syncNpcCollisionTowardPlayer(size_t edmIndex) {
         return;
     }
 
-    const uint8_t npcFaction = edm.getCharacterDataByIndex(edmIndex).faction;
+    const auto& character = edm.getCharacterDataByIndex(edmIndex);
+    if (character.category == CreatureCategory::Monster ||
+        character.category == CreatureCategory::Animal) {
+        edm.setNpcCollisionAsEnemy(edmIndex,
+            getPlayerCreatureRelation(edmIndex) == FactionStance::Hostile);
+        return;
+    }
+
+    const uint8_t npcFaction = character.faction;
     if (npcFaction >= MAX_FACTIONS) {
         return;
     }
@@ -1451,10 +1676,16 @@ void AIManager::syncFactionCollisionTowardPlayer(uint8_t faction) {
     auto& edm = EntityDataManager::Instance();
     const bool asEnemy = getPlayerRelation(faction) == FactionStance::Hostile;
     for (size_t edmIdx : m_factionEdmIndices[faction]) {
-        if (edmIdx < edm.getHotDataArray().size() &&
-            edm.getHotDataByIndex(edmIdx).kind == EntityKind::NPC) {
-            edm.setNpcCollisionAsEnemy(edmIdx, asEnemy);
+        if (edmIdx >= edm.getHotDataArray().size() ||
+            edm.getHotDataByIndex(edmIdx).kind != EntityKind::NPC) {
+            continue;
         }
+        const auto category = edm.getCharacterDataByIndex(edmIdx).category;
+        if (category == CreatureCategory::Monster ||
+            category == CreatureCategory::Animal) {
+            continue;
+        }
+        edm.setNpcCollisionAsEnemy(edmIdx, asEnemy);
     }
 }
 
@@ -1476,6 +1707,290 @@ std::optional<AIManager::TerritoryQueryResult> AIManager::queryTerritoryAtTile(
     return TerritoryQueryResult{settlement->id, settlement->faction};
 }
 
+void AIManager::publishFearContagionSnapshot(std::span<const size_t> decayingIndices,
+    float decayDt) {
+    auto& edm = EntityDataManager::Instance();
+    const size_t count = edm.getHotDataArray().size();
+    m_fearContagionSnapshot.assign(count, 0.0f);
+
+    for (size_t edmIdx : m_storage.edmIndices) {
+        if (edmIdx < count && edm.hasMemoryData(edmIdx)) {
+            m_fearContagionSnapshot[edmIdx] = edm.getMemoryData(edmIdx).emotions.fear;
+        }
+    }
+
+    const float factor = std::max(0.0f, 1.0f - (0.05f * decayDt));
+    for (size_t idx : decayingIndices) {
+        if (idx < count && edm.hasMemoryData(idx)) {
+            m_fearContagionSnapshot[idx] *= factor;
+        }
+    }
+}
+
+void AIManager::publishCoarseVisitSources(std::span<const size_t> sources) {
+    auto& edm = EntityDataManager::Instance();
+    const size_t count = edm.getHotDataArray().size();
+    if (m_coarseVisitSourceStamp.size() != count) {
+        m_coarseVisitSourceStamp.resize(count, 0);
+    }
+
+    ++m_coarseVisitSourceGeneration;
+    if (m_coarseVisitSourceGeneration == 0) {
+        std::fill(m_coarseVisitSourceStamp.begin(), m_coarseVisitSourceStamp.end(), 0);
+        m_coarseVisitSourceGeneration = 1;
+    }
+
+    for (size_t idx : sources) {
+        if (idx < m_coarseVisitSourceStamp.size()) {
+            m_coarseVisitSourceStamp[idx] = m_coarseVisitSourceGeneration;
+        }
+    }
+}
+
+bool AIManager::isCoarseVisitSource(size_t edmIndex) const {
+    return m_coarseVisitSourceGeneration != 0 &&
+        edmIndex < m_coarseVisitSourceStamp.size() &&
+        m_coarseVisitSourceStamp[edmIndex] == m_coarseVisitSourceGeneration;
+}
+
+void AIManager::clearCoarseVisitSources() {
+    m_coarseVisitSourceStamp.clear();
+    m_coarseVisitSourceGeneration = 0;
+}
+
+float AIManager::getFearContagionSnapshot(size_t edmIndex) const {
+    if (edmIndex >= m_fearContagionSnapshot.size()) {
+        return 0.0f;
+    }
+    return m_fearContagionSnapshot[edmIndex];
+}
+
+void AIManager::publishCoarseFrameCaches() {
+    if (!m_initialized.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    m_coarsePlayerHandle = {};
+    m_coarsePlayerPosition = {};
+    m_coarsePlayerVelocity = {};
+    m_coarsePlayerValid = false;
+    {
+        std::shared_lock<std::shared_mutex> lock(m_entitiesMutex);
+        m_coarsePlayerHandle = m_playerHandle;
+        m_coarsePlayerValid = m_playerHandle.isValid();
+        if (m_coarsePlayerValid) {
+            const size_t playerIdx = edm.getIndex(m_playerHandle);
+            m_cachedPlayerEdmIdx = playerIdx;
+            if (playerIdx != SIZE_MAX) {
+                const auto& playerTransform = edm.getTransformByIndex(playerIdx);
+                m_coarsePlayerPosition = playerTransform.position;
+                m_coarsePlayerVelocity = playerTransform.velocity;
+            }
+        } else {
+            m_cachedPlayerEdmIdx = SIZE_MAX;
+        }
+    }
+
+    m_playerHostileByFaction.fill(false);
+    if (m_cachedPlayerEdmIdx != SIZE_MAX) {
+        for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+            m_playerHostileByFaction[faction] =
+                relationFromStanding(edm.getPlayerFactionStanding(
+                    m_cachedPlayerEdmIdx, faction)) == FactionStance::Hostile;
+        }
+    }
+
+    const size_t slotCount = edm.getHotDataArray().size();
+    m_creatureHostileTowardPlayer.assign(slotCount, 0);
+    const auto scores = edm.playerCreatureRelationSidecar().dense();
+    const auto owners = edm.playerCreatureRelationSidecar().owners();
+    for (size_t i = 0; i < scores.size(); ++i) {
+        const uint32_t edmIdx = owners[i];
+        if (edmIdx < slotCount &&
+            relationFromStanding(scores[i].score) == FactionStance::Hostile) {
+            m_creatureHostileTowardPlayer[edmIdx] = 1;
+        }
+    }
+
+    m_coarseGameTime = GameTimeManager::Instance().getTotalGameTimeSeconds();
+    m_environmentSnapshot = combineEnvironmentScales(
+        hourToTimePeriod(GameTimeManager::Instance().getGameHour()),
+        static_cast<WeatherType>(m_lastWeatherType));
+    refreshHarvestableSnapshot();
+    rebuildNpcSpatialGrid();
+}
+
+void AIManager::rebuildNpcSpatialGrid() {
+    auto& edm = EntityDataManager::Instance();
+    const size_t slotCount = edm.getHotDataArray().size();
+    m_spatialIndexBuffer.clear();
+    m_spatialScanRank.assign(slotCount, UINT32_MAX);
+
+    uint32_t rank = 0;
+    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+        for (size_t edmIdx : m_factionEdmIndices[faction]) {
+            if (edmIdx < slotCount) {
+                m_spatialScanRank[edmIdx] = rank;
+            }
+            ++rank;
+        }
+    }
+
+    for (size_t edmIdx : m_storage.edmIndices) {
+        if (edmIdx >= slotCount || edmIdx >= m_edmToStorageIndex.size()) {
+            continue;
+        }
+        const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+        if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(edmIdx).isAlive()) {
+            continue;
+        }
+        m_spatialIndexBuffer.push_back(edmIdx);
+    }
+
+    m_npcSpatialGrid.rebuild(m_spatialIndexBuffer, [&edm](size_t edmIdx) {
+        AISpatialGrid::Entry entry;
+        const auto& hot = edm.getHotDataByIndex(edmIdx);
+        entry.edmIndex = edmIdx;
+        entry.position = hot.transform.position;
+        entry.faction = edm.getCharacterDataByIndex(edmIdx).faction;
+        entry.tier = static_cast<uint8_t>(hot.tier);
+        entry.tracked = edm.isTrackedActor(edmIdx);
+        entry.hasMemory = edm.hasMemoryData(edmIdx);
+        return entry;
+    });
+}
+
+bool AIManager::alliedWalkAccepts(uint8_t fromFaction, size_t edmIdx, uint8_t faction,
+    bool excludePlayer) const {
+    auto& edm = EntityDataManager::Instance();
+    if (edmIdx >= m_edmToStorageIndex.size()) {
+        return false;
+    }
+    const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+    if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+        return false;
+    }
+    if (!edm.getHotDataByIndex(edmIdx).isAlive()) {
+        return false;
+    }
+    if (faction >= MAX_FACTIONS ||
+        m_factionStances[fromFaction][faction] != FactionStance::Allied) {
+        return false;
+    }
+    if (edmIdx >= m_spatialScanRank.size() ||
+        m_spatialScanRank[edmIdx] == UINT32_MAX) {
+        return false;
+    }
+    if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX &&
+        edmIdx == m_cachedPlayerEdmIdx) {
+        return false;
+    }
+    return true;
+}
+
+AISpatialGrid::Entry AIManager::fillAlliedWalkEntry(size_t edmIdx) const {
+    auto& edm = EntityDataManager::Instance();
+    AISpatialGrid::Entry entry;
+    const auto& hot = edm.getHotDataByIndex(edmIdx);
+    entry.edmIndex = edmIdx;
+    entry.position = hot.transform.position;
+    entry.faction = edm.getCharacterDataByIndex(edmIdx).faction;
+    entry.tier = static_cast<uint8_t>(hot.tier);
+    entry.tracked = edm.isTrackedActor(edmIdx);
+    entry.hasMemory = edm.hasMemoryData(edmIdx);
+    return entry;
+}
+
+void AIManager::emitFactionScanHits(uint8_t fromFaction, FactionStance requiredStance,
+    const Vector2D& center, float radius, std::vector<size_t>& outEdmIndices,
+    bool excludePlayer) const {
+    auto& edm = EntityDataManager::Instance();
+    if (m_npcSpatialGrid.empty()) {
+        const float radiusSq = radius * radius;
+        for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+            if (m_factionStances[fromFaction][faction] != requiredStance) {
+                continue;
+            }
+            for (size_t edmIdx : m_factionEdmIndices[faction]) {
+                if (edmIdx >= m_edmToStorageIndex.size()) {
+                    continue;
+                }
+                const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+                if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                    continue;
+                }
+                const auto& hotData = edm.getHotDataByIndex(edmIdx);
+                if (!hotData.isAlive()) {
+                    continue;
+                }
+                const float distSq =
+                    Vector2D::distanceSquared(center, hotData.transform.position);
+                if (distSq <= radiusSq) {
+                    outEdmIndices.push_back(edmIdx);
+                }
+            }
+        }
+    } else {
+        m_npcSpatialGrid.queryRadius(center, radius,
+            [&](const AISpatialGrid::Entry& entry) {
+                const size_t edmIdx = entry.edmIndex;
+                if (edmIdx >= m_edmToStorageIndex.size()) {
+                    return;
+                }
+                const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+                if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                    return;
+                }
+                const auto& hotData = edm.getHotDataByIndex(edmIdx);
+                if (!hotData.isAlive()) {
+                    return;
+                }
+                if (entry.faction >= MAX_FACTIONS ||
+                    m_factionStances[fromFaction][entry.faction] != requiredStance) {
+                    return;
+                }
+                if (edmIdx >= m_spatialScanRank.size() ||
+                    m_spatialScanRank[edmIdx] == UINT32_MAX) {
+                    return;
+                }
+                outEdmIndices.push_back(edmIdx);
+            });
+        std::sort(outEdmIndices.begin(), outEdmIndices.end(),
+            [this](size_t lhs, size_t rhs) {
+                return m_spatialScanRank[lhs] < m_spatialScanRank[rhs];
+            });
+    }
+
+    if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX) {
+        std::erase(outEdmIndices, m_cachedPlayerEdmIdx);
+    }
+}
+
+bool AIManager::isFactionHostileTowardPlayer(uint8_t faction) const {
+    return faction < MAX_FACTIONS && m_playerHostileByFaction[faction];
+}
+
+bool AIManager::isCreatureHostileTowardPlayer(size_t edmIndex) const {
+    return edmIndex < m_creatureHostileTowardPlayer.size() &&
+        m_creatureHostileTowardPlayer[edmIndex] != 0;
+}
+
+HarvestableSnapshotView AIManager::getHarvestableSnapshotView() const {
+    return harvestableSnapshotView();
+}
+
+const std::array<FactionStance, AIManager::MAX_FACTIONS>& AIManager::getFactionStanceRow(
+    uint8_t faction) const {
+    if (faction >= MAX_FACTIONS) {
+        return kNeutralFactionStanceRow;
+    }
+    return m_factionStances[faction];
+}
+
 bool AIManager::factionRowHasHostile(uint8_t faction) const {
     if (faction >= MAX_FACTIONS) {
         return false;
@@ -1491,36 +2006,8 @@ void AIManager::scanAlliedInRadius(uint8_t fromFaction, const Vector2D& center,
     if (fromFaction >= MAX_FACTIONS) {
         return;
     }
-
-    const float radiusSq = radius * radius;
-    auto& edm = EntityDataManager::Instance();
-    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
-        if (m_factionStances[fromFaction][faction] != FactionStance::Allied) {
-            continue;
-        }
-        for (size_t edmIdx : m_factionEdmIndices[faction]) {
-            if (edmIdx >= m_edmToStorageIndex.size()) {
-                continue;
-            }
-            const size_t storageIdx = m_edmToStorageIndex[edmIdx];
-            if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
-                continue;
-            }
-            const auto& hotData = edm.getHotDataByIndex(edmIdx);
-            if (!hotData.isAlive()) {
-                continue;
-            }
-            const float distSq =
-                Vector2D::distanceSquared(center, hotData.transform.position);
-            if (distSq <= radiusSq) {
-                outEdmIndices.push_back(edmIdx);
-            }
-        }
-    }
-
-    if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX) {
-        std::erase(outEdmIndices, m_cachedPlayerEdmIdx);
-    }
+    emitFactionScanHits(fromFaction, FactionStance::Allied, center, radius,
+        outEdmIndices, excludePlayer);
 }
 
 void AIManager::scanHostileInRadius(uint8_t fromFaction, const Vector2D& center,
@@ -1531,36 +2018,8 @@ void AIManager::scanHostileInRadius(uint8_t fromFaction, const Vector2D& center,
     if (fromFaction >= MAX_FACTIONS || !m_factionHasHostile[fromFaction]) {
         return;
     }
-
-    const float radiusSq = radius * radius;
-    auto& edm = EntityDataManager::Instance();
-    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
-        if (m_factionStances[fromFaction][faction] != FactionStance::Hostile) {
-            continue;
-        }
-        for (size_t edmIdx : m_factionEdmIndices[faction]) {
-            if (edmIdx >= m_edmToStorageIndex.size()) {
-                continue;
-            }
-            const size_t storageIdx = m_edmToStorageIndex[edmIdx];
-            if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
-                continue;
-            }
-            const auto& hotData = edm.getHotDataByIndex(edmIdx);
-            if (!hotData.isAlive()) {
-                continue;
-            }
-            const float distSq =
-                Vector2D::distanceSquared(center, hotData.transform.position);
-            if (distSq <= radiusSq) {
-                outEdmIndices.push_back(edmIdx);
-            }
-        }
-    }
-
-    if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX) {
-        std::erase(outEdmIndices, m_cachedPlayerEdmIdx);
-    }
+    emitFactionScanHits(fromFaction, FactionStance::Hostile, center, radius,
+        outEdmIndices, excludePlayer);
 }
 
 void AIManager::addToIndices(size_t edmIndex, BehaviorType behaviorType) {
@@ -1759,6 +2218,7 @@ void AIManager::commitQueuedHarvests() {
 
     auto& needSidecar = edm.npcNeedSidecar();
     for (const auto& cmd : m_pendingHarvests) {
+        m_consumptionChanges.clear();
         if (!cmd.harvesterHandle.isValid()) {
             continue;
         }
@@ -1785,22 +2245,44 @@ void AIManager::commitQueuedHarvests() {
             continue;
         }
 
-        // Capacity pre-check for the largest possible yield, before depletion:
-        // a forager that cannot hold it abandons the episode and the node stays.
+        // Capacity pre-check for the largest possible yield, before depletion.
+        // A miss sheds Material; only a shed that cannot free the yield abandons.
         const HarvestableData& node =
             edm.getHarvestableData(edm.getStaticHotDataByIndex(nodeIdx).typeLocalIndex);
-        if (!edm.canAddToInventory(inventoryIndex, node.yieldResource,
-                std::max(node.yieldMin, node.yieldMax))) {
-            if (auto* need = needSidecar.get(static_cast<uint32_t>(harvesterIdx))) {
-                Behaviors::abandonForageInventoryFull(harvesterIdx, *need);
-            }
+        const int required = std::max(node.yieldMin, node.yieldMax);
+        if (required <= 0) {
             continue;
+        }
+        if (!edm.canAddToInventory(inventoryIndex, node.yieldResource, required)) {
+            const bool fits = Behaviors::consumeForHarvest(harvesterIdx, inventoryIndex,
+                node.yieldResource, required, m_consumptionChanges);
+            // Failed rollback still reports units that stayed removed. Harvest
+            // runs only when the yield fits.
+            if (!fits) {
+                for (const auto& change : m_consumptionChanges) {
+                    dispatchResourceChange(cmd.harvesterHandle, change, "consumed");
+                }
+                if (auto* need = needSidecar.get(static_cast<uint32_t>(harvesterIdx))) {
+                    Behaviors::abandonForageInventoryFull(harvesterIdx, *need);
+                }
+                continue;
+            }
         }
 
         const auto yield = VoidLight::HarvestCommit::commit(cmd.harvestableHandle,
             cmd.harvesterHandle, VoidLight::HarvestCommit::NPC_HARVEST_RESERVE);
         if (!yield) {
+            if (!m_consumptionChanges.empty()) {
+                (void)Behaviors::restoreHarvestShed(harvesterIdx, inventoryIndex, m_consumptionChanges);
+                for (const auto& change : m_consumptionChanges) {
+                    dispatchResourceChange(cmd.harvesterHandle, change, "consumed");
+                }
+            }
             continue;
+        }
+
+        for (const auto& change : m_consumptionChanges) {
+            dispatchResourceChange(cmd.harvesterHandle, change, "consumed");
         }
 
         const int oldQuantity = edm.getInventoryQuantity(inventoryIndex, yield->resource);
@@ -1813,7 +2295,7 @@ void AIManager::commitQueuedHarvests() {
             need->pressure = 0.0f;
             need->failCount = 0;
             need->retryCooldown = 0.0f;
-            Behaviors::switchBehavior(harvesterIdx, need->returnBehavior);
+            Behaviors::restoreHomeRole(harvesterIdx);
         }
     }
 }
@@ -2139,10 +2621,16 @@ void AIManager::resetBehaviors() {
     m_storage.handles.clear();
     m_storage.lastUpdateTimes.clear();
     m_storage.edmIndices.clear();
+    m_storage.homeConfigs.clear();
+    m_storage.homeDefaultConfig.clear();
     m_handleToIndex.clear();
     m_edmToStorageIndex.clear();
     m_guardEdmIndices.clear();
     for (auto& fv : m_factionEdmIndices) fv.clear();
+    m_npcSpatialGrid.clear();
+    m_spatialIndexBuffer.clear();
+    m_spatialScanRank.clear();
+    clearCoarseVisitSources();
     resetFactionStances();
 
     // Reset counters
@@ -2178,6 +2666,7 @@ void AIManager::processBatch(
     float gameTime,
     EnvironmentSnapshot envSnapshot,
     const HarvestableSnapshotView& harvestables,
+    uint64_t frameCounter,
     std::vector<EventManager::DeferredEvent>& outEvents,
     std::vector<uint32_t>& outKnockbackClears,
     std::vector<VoidLight::AICommandBus::BehaviorMessageCommand>& outMessages) {
@@ -2343,6 +2832,12 @@ void AIManager::processBatch(
             continue;
         }
 
+        if ((edmIdx % Behaviors::SELECTOR_STAGGER_MOD) ==
+            (frameCounter % Behaviors::SELECTOR_STAGGER_MOD)) {
+            Behaviors::applyFearContagion(edmIdx,
+                deltaTime * static_cast<float>(Behaviors::SELECTOR_STAGGER_MOD));
+        }
+
         if (auto* need = needSidecar.get(static_cast<uint32_t>(edmIdx))) {
             Behaviors::tickNeed(*need, deltaTime);
         }
@@ -2364,8 +2859,9 @@ void AIManager::processBatch(
         const bool factionInRange = characterData.faction < MAX_FACTIONS;
         const auto& stanceRow = factionInRange ? m_factionStances[characterData.faction] : kNeutralFactionStanceRow;
         const bool hasHostileInRow = factionInRange && m_factionHasHostile[characterData.faction];
-        const bool hostileTowardPlayer =
-            playerValid && factionInRange && m_playerHostileByFaction[characterData.faction];
+        const bool wildlife = characterData.category == CreatureCategory::Monster ||
+            characterData.category == CreatureCategory::Animal;
+        const bool hostileTowardPlayer = playerValid && (wildlife ? (edmIdx < m_creatureHostileTowardPlayer.size() && m_creatureHostileTowardPlayer[edmIdx] != 0) : (factionInRange && m_playerHostileByFaction[characterData.faction]));
 
         BehaviorContext ctx(
             transform, edmHotData, m_storage.handles[storageIdx].getId(), edmIdx,
@@ -2374,6 +2870,12 @@ void AIManager::processBatch(
             0.0f, 0.0f, worldWidth, worldHeight, true, gameTime,
             stanceRow, hostileTowardPlayer, hasHostileInRow,
             knockbackSidecar, needSidecar, envSnapshot, harvestables);
+
+        Behaviors::tickSelectorCooldown(memoryData, deltaTime);
+        if ((edmIdx % Behaviors::SELECTOR_STAGGER_MOD) ==
+            (frameCounter % Behaviors::SELECTOR_STAGGER_MOD)) {
+            (void)Behaviors::selectBehaviorIfNeeded(ctx);
+        }
 
         switch (ref.type) {
             case BehaviorType::Idle:

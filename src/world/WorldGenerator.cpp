@@ -299,6 +299,7 @@ std::unique_ptr<WorldData> WorldGenerator::generateNoiseMaps(
     auto world = std::make_unique<WorldData>();
     world->worldId = std::format("generated_{}", config.seed);
     world->grid.resize(config.height, std::vector<Tile>(config.width));
+    world->allocateDiscovery(config.width, config.height);
 
     elevationMap.resize(config.height, std::vector<float>(config.width));
     humidityMap.resize(config.height, std::vector<float>(config.width));

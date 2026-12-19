@@ -17,24 +17,19 @@ cd /d "%~dp0" 2>nul
 
 if not exist "..\..\test_results" mkdir "..\..\test_results"
 
-set BUILD_TYPE=Debug
 set VERBOSE=false
 
 :parse_args
 if "%~1"=="" goto :done_parsing
-if /i "%~1"=="--debug" (set BUILD_TYPE=Debug& shift& goto :parse_args)
-if /i "%~1"=="--release" (set BUILD_TYPE=Release& shift& goto :parse_args)
 if /i "%~1"=="--verbose" (set VERBOSE=true& shift& goto :parse_args)
-if /i "%~1"=="--help" (echo Usage: %0 [--debug] [--release] [--verbose] [--help]& exit /b 0)
+if /i "%~1"=="--help" (echo Usage: %0 [--verbose] [--help]& exit /b 0)
 echo Unknown option: %1& exit /b 1
 
 :done_parsing
 
-if "%BUILD_TYPE%"=="Debug" (
-    set TEST_EXECUTABLE=..\..\bin\debug\loading_state_tests.exe
-) else (
-    set TEST_EXECUTABLE=..\..\bin\release\loading_state_tests.exe
-)
+call "%~dp0find_built_binary.bat" "%~dp0..\.." "loading_state_tests"
+if errorlevel 1 exit /b 1
+set "TEST_EXECUTABLE=%FOUND_BINARY%"
 
 if not exist "!TEST_EXECUTABLE!" (
     echo !RED!Error: Test executable not found at '!TEST_EXECUTABLE!'!NC!

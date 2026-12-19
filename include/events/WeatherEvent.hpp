@@ -117,10 +117,6 @@ public:
     void setGeographicRegion(const std::string& regionName);
     void setBoundingArea(float x1, float y1, float x2, float y2);
 
-    // Direct weather change access (for scripting)
-    static void forceWeatherChange(WeatherType type, float transitionTime = 5.0f);
-    static void forceWeatherChange(const std::string& customType, float transitionTime = 5.0f);
-
 private:
     std::string m_name;
     WeatherType m_weatherType{WeatherType::Clear};

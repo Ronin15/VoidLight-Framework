@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Helper script to build and run Event system tests with only reliable tests
+# Helper script to run Event system tests with only reliable tests
 
 # Set up colored output
 RED='\033[0;31m'
@@ -10,8 +10,6 @@ BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 # Process command line arguments
-CLEAN=false
-CLEAN_ALL=false
 VERBOSE=false
 RUN_ALL=true
 RUN_MANAGER=false
@@ -21,14 +19,6 @@ RUN_COOLDOWN=false
 
 for arg in "$@"; do
   case $arg in
-    --clean)
-      CLEAN=true
-      shift
-      ;;
-    --clean-all)
-      CLEAN_ALL=true
-      shift
-      ;;
     --verbose)
       VERBOSE=true
       shift
@@ -37,8 +27,6 @@ for arg in "$@"; do
       echo -e "${BLUE}Event System Test Runner${NC}"
       echo -e "Usage: ./run_event_tests.sh [options]"
       echo -e "\nOptions:"
-      echo -e "  --clean        Clean test artifacts before building"
-      echo -e "  --clean-all    Remove entire build directory and rebuild"
       echo -e "  --verbose      Run tests with verbose output"
       echo -e "  --manager      Run only EventManager tests"
       echo -e "  --types        Run only EventTypes tests"
@@ -75,6 +63,7 @@ fi
 # Get the directory where this script is located and find project root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "${SCRIPT_DIR}/find_built_binary.sh"
 
 # Track the final result
 FINAL_RESULT=0
@@ -82,23 +71,11 @@ FINAL_RESULT=0
 # Run the tests
 for EXEC in "${EXECUTABLES[@]}"; do
   
-  # Check if test executable exists
-  TEST_EXECUTABLE="$PROJECT_ROOT/bin/debug/$EXEC"
-  if [ ! -f "$TEST_EXECUTABLE" ]; then
-    echo -e "${RED}Test executable not found at $TEST_EXECUTABLE${NC}"
-    echo -e "${YELLOW}Searching for test executable...${NC}"
-    FOUND_EXECUTABLE=$(find "$PROJECT_ROOT" -name "$EXEC" -type f -executable | head -n 1)
-    if [ -n "$FOUND_EXECUTABLE" ]; then
-      TEST_EXECUTABLE="$FOUND_EXECUTABLE"
-      echo -e "${GREEN}Found test executable at $TEST_EXECUTABLE${NC}"
-    else
-      echo -e "${RED}Could not find test executable!${NC}"
-      exit 1
-    fi
-  fi
+  TEST_EXECUTABLE="$(find_built_binary "$PROJECT_ROOT" "$EXEC")" || exit 1
+
   
   # Run the tests with only the reliable tests
-  echo -e "${GREEN}Build successful. Running $EXEC...${NC}"
+  echo -e "${GREEN}Running already-built binary $EXEC...${NC}"
   echo -e "${BLUE}====================================${NC}"
   
     # Run all tests

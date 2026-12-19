@@ -61,6 +61,7 @@
 #include <functional>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <span>
 #include <string>
@@ -133,6 +134,7 @@ public:
      * @param charClass Class name (e.g., "Warrior", "Guard", "Merchant")
      * @param sex Character sex (defaults to Sex::Unknown for random assignment)
      * @param factionOverride Optional faction override (0xFF = use class default)
+     * @param identity Optional actor identity. Stored only when the caller passes a spec.
      * @return Handle to the created entity, or invalid handle if race/class not found
      *
      * Final stats computed as: raceBase * classMultiplier
@@ -142,7 +144,8 @@ public:
         const std::string& race,
         const std::string& charClass,
         Sex sex = Sex::Unknown,
-        uint8_t factionOverride = 0xFF);
+        uint8_t factionOverride = 0xFF,
+        const std::optional<ActorIdentitySpec>& identity = std::nullopt);
 
     /**
      * @brief Get all registered race IDs
@@ -157,19 +160,31 @@ public:
     [[nodiscard]] std::vector<std::string> getClassIds() const;
 
     /**
+     * @brief Get all registered monster type IDs in typeId order
+     */
+    [[nodiscard]] const std::vector<std::string>& getMonsterTypeIds() const;
+
+    /**
+     * @brief Get all registered species IDs in typeId order
+     */
+    [[nodiscard]] const std::vector<std::string>& getSpeciesIds() const;
+
+    /**
      * @brief Create a monster with type and variant composition
      * @param position World position
      * @param monsterType Monster type name (e.g., "Goblin", "Skeleton", "Dragon")
      * @param variant Variant name (e.g., "Scout", "Brute", "Boss")
      * @param sex Optional sex (default Unknown)
-     * @param factionOverride Optional faction override (0xFF = use type default, usually Enemy)
+     * @param factionOverride Optional faction override (0xFF = use type default, kMonsterFactionId)
+     * @param identity Optional actor identity. Stored only when the caller passes a spec.
      * @return Handle to the created entity, or invalid handle if type/variant not found
      */
     EntityHandle createMonster(const Vector2D& position,
         const std::string& monsterType,
         const std::string& variant,
         Sex sex = Sex::Unknown,
-        uint8_t factionOverride = 0xFF);
+        uint8_t factionOverride = 0xFF,
+        const std::optional<ActorIdentitySpec>& identity = std::nullopt);
 
     /**
      * @brief Create an animal with species and role composition
@@ -177,14 +192,16 @@ public:
      * @param species Species name (e.g., "Wolf", "Bear", "Deer")
      * @param role Role name (e.g., "Pup", "Adult", "Alpha")
      * @param sex Optional sex (default Unknown)
-     * @param factionOverride Optional faction override (0xFF = use role default, usually Neutral)
+     * @param factionOverride Optional faction override (0xFF = use role default, kAnimalFactionId)
+     * @param identity Optional actor identity. Stored only when the caller passes a spec.
      * @return Handle to the created entity, or invalid handle if species/role not found
      */
     EntityHandle createAnimal(const Vector2D& position,
         const std::string& species,
         const std::string& role,
         Sex sex = Sex::Unknown,
-        uint8_t factionOverride = 0xFF);
+        uint8_t factionOverride = 0xFF,
+        const std::optional<ActorIdentitySpec>& identity = std::nullopt);
 
     /**
      * @brief Get race info from registry
@@ -208,6 +225,12 @@ public:
     [[nodiscard]] const MonsterTypeInfo* getMonsterTypeInfo(const std::string& monsterType) const;
 
     /**
+     * @brief Get monster type info by CharacterData::typeId
+     * @return Pointer to MonsterTypeInfo, or nullptr if id is out of range
+     */
+    [[nodiscard]] const MonsterTypeInfo* getMonsterTypeInfoById(uint32_t id) const;
+
+    /**
      * @brief Get monster variant info from registry
      * @param variant Variant name
      * @return Pointer to MonsterVariantInfo, or nullptr if not found
@@ -220,6 +243,12 @@ public:
      * @return Pointer to SpeciesInfo, or nullptr if not found
      */
     [[nodiscard]] const SpeciesInfo* getSpeciesInfo(const std::string& species) const;
+
+    /**
+     * @brief Get species info by CharacterData::typeId
+     * @return Pointer to SpeciesInfo, or nullptr if id is out of range
+     */
+    [[nodiscard]] const SpeciesInfo* getSpeciesInfoById(uint32_t id) const;
 
     /**
      * @brief Get animal role info from registry
@@ -667,11 +696,7 @@ public:
     /**
      * @brief Check if inventory index is valid
      */
-    [[nodiscard]] bool isValidInventoryIndex(uint32_t inventoryIndex) const noexcept {
-        return inventoryIndex != INVALID_INVENTORY_INDEX &&
-            inventoryIndex < m_inventoryData.size() &&
-            m_inventoryData[inventoryIndex].isValid();
-    }
+    [[nodiscard]] bool isValidInventoryIndex(uint32_t inventoryIndex) const;
 
     // ========================================================================
     // RESOURCE RENDER DATA ACCESS
@@ -827,6 +852,13 @@ public:
      */
     void addPlayerFactionStanding(size_t edmIndex, uint8_t faction, int8_t delta);
 
+    /**
+     * @brief Replace the 16 player standing scores. Storage only: bounds-check,
+     *        apply(), copy. No clamp and no relation policy.
+     */
+    void replacePlayerFactionStanding(size_t edmIndex,
+        const std::array<int8_t, PlayerFactionStanding::FACTION_COUNT>& scores);
+
     // ========================================================================
     // NPC NEED SIDECAR ACCESS (SparseSidecar<NpcNeedData>)
     // Storage only; need growth, threshold, and backoff are Behaviors:: policy.
@@ -864,6 +896,44 @@ public:
      */
     [[nodiscard]] SparseSidecar<NpcNeedData>& npcNeedSidecar() noexcept;
     [[nodiscard]] const SparseSidecar<NpcNeedData>& npcNeedSidecar() const noexcept;
+
+    // ========================================================================
+    // ACTOR IDENTITY SIDECAR ACCESS (SparseSidecar<ActorIdentity>)
+    // Storage only. Spawn policy decides who is tracked.
+    // ========================================================================
+
+    /**
+     * @brief Store an identity for an entity. Main thread, or the load worker
+     *        inside LoadingState's exclusive window.
+     * @details Rejects significance other than 1 and a live duplicate id
+     *          (record not stored, entity stays anonymous). id 0 assigns
+     *          m_nextActorId. A nonzero id is stored and advances m_nextActorId.
+     */
+    void storeActorIdentity(size_t edmIndex, const ActorIdentitySpec& spec);
+
+    /**
+     * @brief Remove the entity's identity (no-op when absent). Main thread,
+     *        outside BSM/AI batches.
+     */
+    void removeActorIdentity(size_t edmIndex);
+
+    [[nodiscard]] bool hasActorIdentity(size_t edmIndex) const noexcept;
+    [[nodiscard]] const ActorIdentity* getActorIdentity(size_t edmIndex) const noexcept;
+    [[nodiscard]] SparseSidecar<ActorIdentity>& actorIdentitySidecar() noexcept;
+    [[nodiscard]] const SparseSidecar<ActorIdentity>& actorIdentitySidecar() const noexcept;
+    [[nodiscard]] bool isTrackedActor(size_t edmIndex) const noexcept;
+    [[nodiscard]] uint64_t actorIdentityEpoch() const noexcept { return m_actorIdentityEpoch; }
+
+    // ========================================================================
+    // PLAYER CREATURE RELATION SIDECAR ACCESS (SparseSidecar<PlayerCreatureRelation>)
+    // Storage only. Seed, clamp, thresholds, and incident deltas are AIManager.
+    // ========================================================================
+
+    [[nodiscard]] bool hasPlayerCreatureRelation(size_t edmIndex) const noexcept;
+    [[nodiscard]] const PlayerCreatureRelation* getPlayerCreatureRelation(size_t edmIndex) const noexcept;
+    PlayerCreatureRelation& applyPlayerCreatureRelation(size_t edmIndex);
+    [[nodiscard]] SparseSidecar<PlayerCreatureRelation>& playerCreatureRelationSidecar() noexcept;
+    [[nodiscard]] const SparseSidecar<PlayerCreatureRelation>& playerCreatureRelationSidecar() const noexcept;
 
     /**
      * @brief Get read-only span of static hot data (for collision system)
@@ -941,6 +1011,12 @@ public:
      *        Main-thread only; the caller owns validation and events (HarvestCommit).
      */
     void markHarvestableDepleted(uint32_t typeLocalIndex);
+
+    /**
+     * @brief Storage write: clear depletion and zero the respawn timer.
+     *        Main-thread only; HarvestRespawn owns the timer and the version bump.
+     */
+    void markHarvestableRestored(uint32_t typeLocalIndex);
 
     [[nodiscard]] AreaEffectData& getAreaEffectData(EntityHandle handle);
     [[nodiscard]] const AreaEffectData& getAreaEffectData(EntityHandle handle) const;
@@ -1311,6 +1387,11 @@ public:
     [[nodiscard]] std::span<const size_t> getBackgroundIndices() const;
 
     /**
+     * @brief Get indices of all Hibernated tier entities
+     */
+    [[nodiscard]] std::span<const size_t> getHibernatedIndices() const;
+
+    /**
      * @brief Get indices of entities by kind
      */
     [[nodiscard]] std::span<const size_t> getIndicesByKind(EntityKind kind) const;
@@ -1429,6 +1510,11 @@ private:
     SparseSidecar<PlayerFactionStanding> m_playerFactionStanding;
     // Civilian survival need — entries created by AIManager role assignment / Forage init.
     SparseSidecar<NpcNeedData> m_npcNeed;
+    SparseSidecar<ActorIdentity> m_actorIdentity;
+    uint32_t m_nextActorId{1};
+    uint64_t m_actorIdentityEpoch{0};
+    // Per-creature player score. Entries created by AIManager seed on assign.
+    SparseSidecar<PlayerCreatureRelation> m_playerCreatureRelation;
 
     // Sidecar coordination hooks — registered once in init(). Each sidecar pushes its
     // three lambdas here so allocateSlot / freeSlot / clearAllEntityStorage dispatch
@@ -1534,6 +1620,14 @@ private:
     void markAllKindsDirty() {
         m_kindIndicesDirty.fill(true);
     }
+
+    /**
+     * @brief Internal: Check inventory index while already holding m_inventoryMutex
+     * @param inventoryIndex Target inventory
+     * @return true if the index refers to a live inventory
+     * @note MUST be called while holding m_inventoryMutex lock
+     */
+    [[nodiscard]] bool isValidInventoryIndexLocked(uint32_t inventoryIndex) const;
 
     /**
      * @brief Internal: Get inventory quantity while already holding m_inventoryMutex

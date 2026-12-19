@@ -104,6 +104,19 @@ set(ALL_TESTS
     projectile_render_controller_tests
 )
 
+set(BENCHMARK_TESTS
+    simd_performance_benchmark
+    integrated_system_benchmark
+    projectile_scaling_benchmark
+    ai_scaling_benchmark
+    event_manager_scaling_benchmark
+    background_simulation_manager_benchmark
+    particle_manager_performance_tests
+    collision_scaling_benchmark
+    adaptive_threading_analysis
+    pathfinder_benchmark
+)
+
 # Create all test executables
 foreach(test_name ${ALL_TESTS})
     set(test_source "")
@@ -353,6 +366,9 @@ foreach(test_name ${ALL_TESTS})
     # Set working directory to project root so tests can find res/data/
     set_tests_properties(${test_name} PROPERTIES
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    if(${test_name} IN_LIST BENCHMARK_TESTS)
+        set_tests_properties(${test_name} PROPERTIES LABELS "benchmark")
+    endif()
 endforeach()
 
 # --- Power Profiling Tool (Standalone, no Boost.Test dependency) ---

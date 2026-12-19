@@ -31,16 +31,20 @@ Responsibilities:
 
 ### Update Pipeline
 
-1. gather active EDM indices into `m_activeIndicesBuffer`
-2. cache per-frame player position, world bounds, game time, and `EnvironmentSnapshot`; then `refreshHarvestableSnapshot()` (see [Harvestable Snapshot and Survival Need](#harvestable-snapshot-and-survival-need))
-3. **pre-batch main-thread commit** of the command bus (faction, melee fallback, queued transitions, messages) — required so workers see this frame's assignments
-4. ask `WorkerBudgetManager` for a batch strategy against the full active workload
-5. run each contiguous batch through `processBatch(...)`
-6. in the per-entity fused loop, apply emotional **decay** (`edm.updateEmotionalDecay`), tick survival need (`Behaviors::tickNeed`) for entities with an `NpcNeedData` entry, switch on `BehaviorConfigRef::type`, call the typed executor, process movement, and consume knockback sidecar state. There is no emotional contagion pre-pass.
-7. flush deferred `EventManager::DeferredEvent` batches
-8. **post-batch** main-thread commit of command-bus outputs (ranged spawns, equipment, `commitQueuedHarvests()`, transitions, messages). Harvests commit before transitions so a successful forager's switch back to its return behavior lands in the same frame
+1. **pre-batch main-thread commit** of the command bus (faction, melee fallback, queued transitions, messages) — required so workers see this frame's assignments
+2. gather active EDM indices into `m_activeIndicesBuffer`
+3. cache world bounds, then `publishCoarseFrameCaches()` fills per-frame player position, game time, `EnvironmentSnapshot`, player-hostile-by-faction, the per-creature hostile bit for Monster/Animal (`m_creatureHostileTowardPlayer`), `refreshHarvestableSnapshot()`, and rebuilds the NPC spatial grid (see [Harvestable Snapshot and Survival Need](#harvestable-snapshot-and-survival-need))
+4. publish the fear-contagion snapshot (`publishFearContagionSnapshot`) from live registered indices with memory, sized to `getHotDataArray().size()`, so worker pull reads post-decay allied fear without racing neighbor writes. Then stamp this visit's sources with `publishCoarseVisitSources`
+5. ask `WorkerBudgetManager` for a batch strategy against the full active workload
+6. run each contiguous batch through `processBatch(...)`
+7. in the per-entity fused loop, apply emotional **decay** (`edm.updateEmotionalDecay`), then staggered fear-contagion pull (`Behaviors::applyFearContagion` on the same 8-way stagger as the selector, `effectiveDt = deltaTime * 8`), tick survival need (`Behaviors::tickNeed`) for entities with an `NpcNeedData` entry, tick `Behaviors::tickSelectorCooldown` every entity and call staggered `Behaviors::selectBehaviorIfNeeded` when `edmIndex % 8 == frameCounter % 8` (value passed into `processBatch` before the end-of-frame increment), then switch on `BehaviorConfigRef::type`, call the typed executor, process movement, and consume knockback sidecar state. Selector details: [Behavior Execution Pipeline](BehaviorExecutionPipeline.md#autonomous-selector-slice-7).
+8. after batches join, push fear onto anonymous Hibernated allied receivers (`Behaviors::pushFearContagionToHibernated`) with the pre-increment `frameCounter`. Only sources on the 8-way stagger produce. Gather may thread through `ThreadSystem`; it does not learn, reset, or hill-climb `SystemType::BackgroundSim`. The write skips tracked actors and this step's sources and does not wake the receiver
+9. drain knockback-expiry queues on the main thread
+10. enqueue deferred damage events collected from the batches
+11. **post-batch** main-thread commit of command-bus outputs (ranged spawns, equipment, `commitQueuedHarvests()`, transitions, messages). Harvests commit before transitions so a successful forager's `restoreHomeRole` enqueue lands in the same frame. `applySocialInteraction` scales social emotion deltas before `modifyEmotions`.
+12. increment the frame counter
 
-`BehaviorContext` pre-fetches shared state needed by the typed executors, including the EDM knockback sidecar and a by-value `envSnapshot`. Worker threads may read/update their entity's behavior state, but structural behavior changes and sidecar removal are committed on the main thread. Workers must not call `GameTimeManager`, `WeatherController`, or `AIManager::getEnvironmentSnapshot()`.
+`BehaviorContext` pre-fetches shared state needed by the typed executors, including the EDM knockback sidecar and a by-value `envSnapshot`. Worker threads may read/update their entity's behavior state, but structural behavior changes and sidecar removal are committed on the main thread. Workers must not call `GameTimeManager` or `WeatherController`. AIManager workers read the by-value `BehaviorContext` copy of the environment snapshot. After the main thread publishes caches with `publishCoarseFrameCaches()`, BSM workers may read `getEnvironmentSnapshot()`.
 
 ## Behavior Assignment
 
@@ -65,7 +69,7 @@ aiMgr.assignBehavior(handle, cfg);
 ```
 
 Do not use a `clone()`-based behavior instance model.
-`assignBehavior(...)` stores the config in EDM's per-variant dense config pool and creates the matching per-variant state slot. Runtime dispatch uses `BehaviorConfigRef`, not a virtual behavior object.
+`assignBehavior(...)` stores the config in EDM's per-variant dense config pool and creates the matching per-variant state slot. Runtime dispatch uses `BehaviorConfigRef`, not a virtual behavior object. Both overloads also snapshot the assigned config into `EntityStorage::homeConfigs` (and `homeDefaultConfig`), write `CharacterData::homeRole` / `behaviorType`, and call `syncNeedForRole`. `getHomeConfig` / `homeWasDefaultConfig` expose that snapshot for `Behaviors::restoreHomeRole`.
 
 ## Spatial Queries
 
@@ -77,7 +81,9 @@ Branch-local helper APIs:
 - `scanAlliedInRadius(...)` — factions whose directed stance from the caller is Allied (includes the diagonal)
 - `scanHostileInRadius(...)` — factions whose directed stance from the caller is Hostile; returns empty immediately when `factionRowHasHostile()` is false, so cost is proportional to Hostile-faction membership, not all active entities. Used by `tryEngageHostileInRange` and Attack `tryAcquireTarget`
 
-Both faction scans read the incrementally maintained faction index (AI-registered, alive entities; not tier-filtered) and are safe for worker reads during batches.
+Both faction scans read the incrementally maintained faction index (AI-registered, alive entities; not tier-filtered) and are safe for worker reads during batches. When the published `AISpatialGrid` is live, the scan queries that grid and then applies the same alive, storage, stance, and player filters; emit order stays the faction-index walk. When the grid is empty, the scan walks the faction lists. `scanActiveIndicesInRadius` stays the Active-only linear scan (`src/managers/AIManager.cpp:1244`).
+
+Fear contagion does not use those ordered scans. `walkAlliedInRadius` visits the same allied membership on the live grid, or the same linear faction walk when the grid is empty, and skips the rank sort and caller hit vector. Grid entries carry faction, tier, tracked, and memory flags filled at rebuild. `publishCoarseFrameCaches()` rebuilds the grid on the main thread from live AI-registered indices. The grid clears on AI `clean`, `prepareForStateTransition`, and `resetBehaviors`.
 
 Prefer EDM indices in behavior code to avoid repeated handle-to-index lookups.
 
@@ -85,12 +91,14 @@ Crowd queries (`include/ai/internal/Crowd.hpp`): `AIInternal::CountNearbyEntitie
 
 ## Faction Stance
 
-`AIManager` owns a directed 16×16 Allied / Neutral / Hostile table between **NPC factions only**. This table is the engagement authority for NPC-vs-NPC targeting in Attack, Guard, and help-call scans. It is **not** a player-hostility bitmask, it does **not** default faction 0 vs 1 to Hostile (that default made warriors agro the player), and player actions never write it. `CharacterData.faction` is an NPC faction id; the player has none (`CharacterData::NO_FACTION`, see [Player Relations](#player-relations)). NPC `Layer_Enemy` collision grouping follows the faction's relation toward the player (`syncNpcCollisionTowardPlayer` / `syncFactionCollisionTowardPlayer`), not the stance table. EDM stores the layers via `setNpcCollisionAsEnemy`; it does not consult faction id and does not call AIManager.
+`AIManager` owns a directed 16×16 Allied / Neutral / Hostile table between **NPC factions only**. This table is the engagement authority for NPC-vs-NPC targeting in Attack, Guard, and help-call scans. It is **not** a player-hostility bitmask, it does **not** default faction 0 vs 1 to Hostile (that default made warriors agro the player), and player actions never write it. `CharacterData.faction` is an NPC faction id; the player has none (`CharacterData::NO_FACTION`, see [Player Relations](#player-relations)). Humanoid NPC `Layer_Enemy` collision grouping follows the faction's relation toward the player. Monster and Animal `Layer_Enemy` follows that creature's `PlayerCreatureRelation` score. `syncFactionCollisionTowardPlayer` skips wildlife. The stance table does not drive either path. EDM stores the layers via `setNpcCollisionAsEnemy`; it does not consult faction id and does not call AIManager.
 
 Defaults after `resetFactionStances()`:
 
 - `stance[i][i] = Allied`
-- every other pair = Neutral
+- `kMonsterFactionId` (14) is Hostile toward factions 0–13 and Neutral toward `kAnimalFactionId` (15)
+- every other pair is Neutral, including animals toward everyone else and humanoid factions toward monsters and animals
+- Those cells are written directly (`src/managers/AIManager.cpp:1363-1374`). Reset does not call `setStance` and emits nothing. `refreshFactionHasHostile` then runs for every row (`:1376`), so `m_factionHasHostile[14]` is true and `scanHostileInRadius` from faction 14 does not take the empty early-out (`:1983`). Humanoid rows and the animal row have no Hostile cell, so their flags stay false
 
 Public APIs (main-thread writes; workers bind a const-ref `BehaviorContext` row plus a per-faction hostile flag, or `scanAlliedInRadius` / `scanHostileInRadius`):
 
@@ -115,7 +123,7 @@ Real cell mutations dispatch `EventTypeId::StanceChanged` immediately (`StanceCh
 
 ## Territory Query
 
-Main-thread only, same contract as `getEnvironmentSnapshot()`. Consumes Slice 2 `WorldManager::findSettlementAtPixel` / `findSettlementAtTile` (first match wins). Wilderness is not a faction. Do not put territory on `BehaviorContext`. Do not cache settlements every frame. Workers must not call WorldManager.
+Main-thread only. Consumes Slice 2 `WorldManager::findSettlementAtPixel` / `findSettlementAtTile` (first match wins). Wilderness is not a faction. Do not put territory on `BehaviorContext`. Do not cache settlements every frame. Workers must not call WorldManager.
 
 ```cpp
 struct TerritoryQueryResult {
@@ -128,27 +136,43 @@ std::optional<TerritoryQueryResult> queryTerritoryAtTile(int tileX, int tileY) c
 
 ## Player Relations
 
-The player is handled separately from NPC factions. `EDM::registerPlayer` sets `CharacterData::faction = CharacterData::NO_FACTION` (0xFF) and `EDM::setFaction` rejects `EntityKind::Player`. Per-faction player standing in the EDM `SparseSidecar<PlayerFactionStanding>` (keyed by the player slot; NPCMemoryData stays 448 B) is the single source of truth. `Behaviors::getRelationshipLevel` remains emotions + interaction memories; standing is not mixed into it.
+The player is handled separately from NPC factions. `EDM::registerPlayer` sets `CharacterData::faction = CharacterData::NO_FACTION` (0xFF) and `EDM::setFaction` rejects `EntityKind::Player`. Humanoid player relation is per-faction standing in the EDM `SparseSidecar<PlayerFactionStanding>` (keyed by the player slot; NPCMemoryData stays 448 B). Monster and Animal player relation is the EDM `SparseSidecar<PlayerCreatureRelation>` keyed by the creature index. `ActorIdentity` does not store a relation. `Behaviors::getRelationshipLevel` remains emotions + interaction memories; standing and creature scores are not mixed into it.
 
 ```cpp
 enum class PlayerIncident : uint8_t { Assault, Kill, Theft, Gift };
 void recordPlayerIncident(PlayerIncident incident, EntityHandle player, EntityHandle npc);
 void adjustPlayerStanding(EntityHandle playerHandle, uint8_t towardFaction, int8_t delta);
 int8_t getPlayerStanding(EntityHandle playerHandle, uint8_t faction) const;
+void restorePlayerFactionStanding(EntityHandle player,
+    std::string_view savedWorldId,
+    std::span<const int8_t> scores,
+    std::string_view currentWorldId);
 FactionStance getPlayerRelation(uint8_t faction) const; // for the current player handle
+int8_t getPlayerCreatureScore(size_t edmIndex) const;
+FactionStance getPlayerCreatureRelation(size_t edmIndex) const;
 ```
 
-All writes are main-thread only. Deltas: Assault `-10` (only while the relation is not already Hostile), Kill `-30` (always), Theft `-25`, Gift `+15`. Standing is clamped to `[-100, 100]`; the relation is derived: `<= -50` Hostile, `>= +50` Allied, else Neutral. `recordPlayerIncident` is a no-op for an invalid or non-`EntityKind::Player` player, a non-`EntityKind::NPC` target, or a faction `>= MAX_FACTIONS`, and takes the settlement id from `queryTerritoryAtPixel` at the NPC. `adjustPlayerStanding` (tests, debug R) uses the same path with settlement 0.
+All writes are main-thread only in gameplay. Load-time seed and identity write run on the load worker inside LoadingState's exclusive window, same as `assignBehavior` / populate. Humanoid deltas: Assault `-10` (only while the relation is not already Hostile), Kill `-30` (always), Theft `-25`, Gift `+15`. Standing and creature scores clamp to `[-100, 100]`; the relation is derived: `<= -50` Hostile, `>= +50` Allied, else Neutral.
 
-When a delta changes the derived relation, AIManager resyncs that faction's collision (current player handle only) and emits `StanceChangedEvent` with `isTowardPlayer() == true`, `fromFaction` = the NPC faction, `towardFaction = NO_FACTION`, old/new relation, and the incident settlement. `setPlayerHandle` resyncs all 16 factions after releasing its lock.
+`assignBehavior` seeds a Monster or Animal score when the sidecar is absent (`src/managers/AIManager.cpp:900`, `:991`, `:1498-1522`). Re-assign does not overwrite a live score. Seed looks up kind data by `CharacterData::typeId`. A Monster seeds `-50` when `MonsterTypeInfo::hostileToPlayer` is true, else `0`. Missing JSON `hostileToPlayer` loads as true (`src/managers/EntityDataManager.cpp:5009`). A missing type row also seeds Hostile. An Animal seeds `-50` when `SpeciesInfo::predator` is true, else `0`. Missing JSON `predator` loads as false (`:5161`). No species or monster name is special-cased in the seed path. After seed, `syncNpcCollisionTowardPlayer` sets `Layer_Enemy` from that creature's score.
+
+`recordPlayerIncident` is a no-op for an invalid or non-`EntityKind::Player` player, or a non-`EntityKind::NPC` target. When `CreatureCategory` is `Monster` or `Animal`, it writes that creature's score and returns before the faction read (`src/managers/AIManager.cpp:1421-1426`). The gate is category, not faction id, so a goblin overridden onto faction 1 still does not move Warrior standing. Wildlife Assault sets the score to `PLAYER_STANDING_HOSTILE_AT` (`-50`) while the creature is not already Hostile (`:1539-1543`). Humanoid Assault stays `-10`. Kill, Theft, and Gift use the same deltas as faction standing. A Monster or Animal incident writes no `PlayerFactionStanding`, so factions 1, 2, 14, and 15 stay at 0 unless another writer moves them. A humanoid faction `>= MAX_FACTIONS` is a no-op. Kind stays `EntityKind::NPC`. Settlement id comes from `queryTerritoryAtPixel` at the NPC.
+
+`adjustPlayerStanding` (`:1458`, tests and debug R) has no category gate. It still applies a raw delta, including to factions 14 and 15, through `applyPlayerStandingDelta` with settlement 0. Wildlife collision and `hostileTowardPlayer` ignore factions 14 and 15.
+
+`restorePlayerFactionStanding` (`:1606-1638`) is the load write. Main thread only. It is a no-op unless `player` is a live `EntityKind::Player` and `scores.size()` is 16. Empty `savedWorldId`, or a mismatch with `currentWorldId`, replaces all 16 scores with 0. Otherwise each score is clamped to `[PLAYER_STANDING_MIN, PLAYER_STANDING_MAX]` (`[-100, 100]`) and the sidecar row is replaced through `EntityDataManager::replacePlayerFactionStanding`. Restore does not call `addPlayerFactionStanding` or `adjustPlayerStanding`, so a second restore of the same blob stays at the saved scores. If `player` already matches `m_playerHandle`, restore resyncs all 16 humanoid factions with `syncFactionCollisionTowardPlayer`. Restore does not walk `PlayerCreatureRelation`, does not write that sidecar, and does not emit `StanceChangedEvent`. Wildlife scores stay off this path; a new spawn still seeds from kind data. `SaveGameManager` returns the standing blob; the caller unpacks `worldId` and the 16 scores. `GamePlayState` does not call restore. Production order, when a caller exists: restore, then `setPlayerHandle`.
+
+`syncNpcCollisionTowardPlayer` (`:1645-1670`): `CreatureCategory::NPC` uses `getPlayerRelation(faction)`; Monster and Animal use `getPlayerCreatureRelation(edmIndex) == Hostile`. `syncFactionCollisionTowardPlayer` (`:1672-1690`) skips Monster and Animal members so a faction-1 standing change cannot overwrite a goblin overridden onto faction 1. Create still defaults to not-Enemy; seed then syncs from the score. `setPlayerHandle` resyncs all 16 factions, then walks the creature-score sidecar and resyncs those indices (`:1070-1077`). `GamePlayState` creates the player after load and calls `setPlayerHandle`.
+
+When a humanoid delta changes the derived relation, AIManager resyncs that faction's collision (current player handle only) and emits `StanceChangedEvent` with `isTowardPlayer() == true`, `fromFaction` = the NPC faction, `towardFaction = NO_FACTION`, old/new relation, and the incident settlement. A wildlife relation change resyncs that creature's collision only and emits the same event with `fromFaction` = the creature's faction id.
 
 Producers: the combat handler (Assault/Kill), `SocialController::reportTheft` (player thief → Theft), and `SocialController::recordGift` (Gift). None writes the stance table.
 
-Workers never read standing. `update()` rebuilds `m_playerHostileByFaction` from the sidecar at the cached player slot before batches; `processBatch` sets the by-value `BehaviorContext::hostileTowardPlayer` (player valid, faction in range, and Hostile). `prepareForStateTransition()` and `clean()` clear that array; `resetFactionStances()` does not touch standing; the sidecar dies with the player slot (destroy, reuse, `prepareForStateTransition`, `clean`). A new player starts at 0.
+Workers never read standing or the creature score. `publishCoarseFrameCaches()` rebuilds `m_playerHostileByFaction` from the player sidecar and fills `m_creatureHostileTowardPlayer` from the creature-score dense list (`:1795-1813`). `processBatch` and BSM set the by-value `BehaviorContext::hostileTowardPlayer` from the creature bit for Monster/Animal, otherwise from the faction bit (`:2854`, `src/managers/BackgroundSimulationManager.cpp:599`, `:669`). `prepareForStateTransition()` and `clean()` clear both published arrays and keep capacity (`src/managers/AIManager.cpp:339-340`, `:424-425`). `resetFactionStances()` does not touch standing or creature scores. The faction sidecar dies with the player slot. The creature sidecar dies with the creature slot (destroy, reuse, `prepareForStateTransition`, `clean`). A new player starts at 0. A new wildlife spawn seeds from kind data. Standing restore does not run on unload.
 
 ## Environment Snapshot
 
-`AIManager` owns `m_environmentSnapshot` (`detectionScale`, `moveSpeedScale`, `cautionScale`). `update()` fills it on the main thread from `hourToTimePeriod(GameTimeManager::getGameHour())` and the last `EventTypeId::Weather` type, then copies it by value into `processBatch` (same as `gameTime`). Public `getEnvironmentSnapshot()` is main-thread only; there is no setter.
+`AIManager` owns `m_environmentSnapshot` (`detectionScale`, `moveSpeedScale`, `cautionScale`). `publishCoarseFrameCaches()` fills it on the main thread from `hourToTimePeriod(GameTimeManager::getGameHour())` and the last `EventTypeId::Weather` type. `update()` and `BackgroundSimulationManager::update()` both call that publish before their batches. `update()` then copies the snapshot by value into `processBatch` (same as `gameTime`). After that publish, BSM workers may read `getEnvironmentSnapshot()`. There is no setter.
 
 A persistent `EventTypeId::Weather` handler (also registered in `init()`, not from `GamePlayState`) stores only the last weather type; weather params (intensity, visibility) are not read, because the weather rows already encode visibility. Default until the first event is Clear. `prepareForStateTransition()` and `clean()` reset cached weather and the snapshot to identity. The handler stays registered across transitions and is removed only in `clean()`.
 
@@ -159,8 +183,9 @@ Combine is `combineEnvironmentScales(TimePeriod, WeatherType)`: `timeScale * wea
 Forage workers never query `WorldResourceManager`. `AIManager` owns a
 main-thread snapshot of the active world's harvestables:
 
-- `refreshHarvestableSnapshot()` runs in `update()` after the environment
-  snapshot. It reads `WorldResourceManager::getHarvestableVersion()` **before**
+- `refreshHarvestableSnapshot()` runs from `publishCoarseFrameCaches()` after
+  the environment snapshot. `update()` and BSM both call that publish. It reads
+  `WorldResourceManager::getHarvestableVersion()` **before**
   copying; if the version equals the cached one it returns with no WRM traffic.
   Otherwise it copies the active world's harvestable indices into a reusable
   scratch buffer, sorts them, and gathers live, non-depleted EDM harvestables
@@ -173,6 +198,8 @@ main-thread snapshot of the active world's harvestables:
   version change.
 - The snapshot is passed to `processBatch` as a `HarvestableSnapshotView`
   (entries, cell offsets, origin, dims) and is read-only while batches run.
+  After `publishCoarseFrameCaches()`, BSM workers read the same view through
+  `getHarvestableSnapshotView()`.
   Forage scans touch only the cells within 512 px (at most 3×3), not the whole
   world. `getHarvestableSnapshot()` and `getHarvestableSnapshotRebuildCount()`
   are main-thread diagnostics.
@@ -191,17 +218,37 @@ main-thread snapshot of the active world's harvestables:
   EDM index) so the lowest harvester index wins a contested node, and rejects
   stale harvester handles, harvesters without an inventory, stale harvestable
   handles, and harvesters farther than `Behaviors::FORAGE_STALL_REACH` from the
-  node. It then pre-checks capacity with
-  `EDM::canAddToInventory(inventory, yieldResource, max(yieldMin, yieldMax))`;
-  on failure it calls `Behaviors::abandonForageInventoryFull` (cooldown to the
-  240 s cap, switch to `returnBehavior`, pressure kept) and the node is not
-  depleted. Otherwise it calls
-  `HarvestCommit::commit(node, harvester, NPC_HARVEST_RESERVE)`. On a yield it
-  adds to the NPC inventory, dispatches `ResourceChangeEvent` ("harvested"),
-  resets the need, and switches the NPC to its `returnBehavior`.
-- `prepareForStateTransition()` and `clean()` clear the snapshot, scratch, and
-  pending harvests and reset the cached version; `AICommandBus::clearAll()`
-  clears queued harvests. Commit-time generation checks cover leftovers.
+  node. `required` is `max(yieldMin, yieldMax)`; a non-positive required skips
+  the commit. It pre-checks
+  `EDM::canAddToInventory(inventory, yieldResource, required)`. On a miss,
+  `Behaviors::consumeForHarvest` sheds Material into the reusable
+  `m_consumptionChanges` buffer (`reserve(8)` in `init`, `clear()` per command
+  and in `clean()` / `prepareForStateTransition()`, capacity kept). A shed
+  does not clear need. A false return dispatches any stuck `"consumed"`
+  changes, calls `Behaviors::abandonForageInventoryFull` (cooldown to the
+  240 s cap, `restoreHomeRole`, pressure kept), and does not deplete. A full
+  rollback restored the inventory and left need untouched, so that dispatch
+  is empty. A true return calls
+  `HarvestCommit::commit(node, harvester, NPC_HARVEST_RESERVE)`. A `nullopt`
+  with a non-empty shed calls `Behaviors::restoreHarvestShed`; `"consumed"`
+  is dispatched only for units that stayed removed, and need is left at the
+  pre-shed values. On a yield it dispatches `"consumed"` for the shed, adds
+  to the NPC inventory, dispatches `"harvested"`, resets the need, and
+  calls `Behaviors::restoreHomeRole` (assign-time home config; `returnBehavior`
+  is diagnostics/fallback only when `homeRole` is None). A failed
+  `addToInventory` during restore is logged inside `restoreHarvestShed`; the
+  buffer then holds one change per handle for the units that stayed removed,
+  and `consumeForHarvest` returns true only when the yield then fits. Workers
+  do not consume.
+  `BackgroundSimulationManager` publishes coarse caches with
+  `publishCoarseFrameCaches()`, lets workers enqueue harvests from
+  `advanceCoarseForage`, then calls `commitQueuedHarvests()` and
+  `commitQueuedBehaviorTransitions()` at the end of its update. Drain-once:
+  the next `AIManager::update` sees empty queues.
+- `prepareForStateTransition()` and `clean()` clear the snapshot, scratch,
+  pending harvests, and `m_consumptionChanges`, and reset the cached version;
+  `AICommandBus::clearAll()` clears queued harvests. Commit-time generation
+  checks cover leftovers.
 
 Need growth, the forage threshold, and backoff are `Behaviors::` policy; see
 [Behavior Modes](BehaviorModes.md#survival-need-and-forage).
@@ -216,8 +263,10 @@ behavior logic:
 - EDM stores combat totals, last attacker/target bookkeeping, and memory records
 - behavior executors consume those records and decide fear, aggression, alert,
   flee, guard, or attack responses
-- `AIManager::update()` runs emotional decay and behavior execution in the
-  fused batch loop. There is no contagion pre-pass.
+- `AIManager::update()` publishes `publishFearContagionSnapshot` before
+  batches. The snapshot is indexed by the EDM hot-data slot span, not live
+  entity count. The fused batch loop then runs emotional decay, staggered
+  fear-contagion pull, and behavior execution.
 
 Ranged attack behavior queues projectile work through `AICommandBus`. The main
 thread validates the attacker handle/index before spawning projectiles; failed

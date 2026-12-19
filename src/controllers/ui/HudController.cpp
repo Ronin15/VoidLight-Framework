@@ -4,18 +4,24 @@
  */
 
 #include "controllers/ui/HudController.hpp"
+#include "ai/FactionStance.hpp"
 #include "entities/Player.hpp"
 #include "entities/Resource.hpp"
 #include "entities/resources/EquipmentResources.hpp"
 #include "events/EntityEvents.hpp"
 #include "events/ResourceChangeEvent.hpp"
+#include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/InputManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
 #include "managers/UIConstants.hpp"
 #include "managers/UIManager.hpp"
+#include "managers/WorldManager.hpp"
+#include "world/WorldData.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdint>
 #include <format>
 #include <string>
 #include <utility>
@@ -48,6 +54,125 @@ const std::string kHarvestBarId{HudController::HARVEST_BAR_ID};
 constexpr int kTargetNameToBarGap = 16;
 constexpr int kTargetBlockTopPad = 10;
 constexpr int kHarvestBlockTopPad = 10;
+
+constexpr int kMinimapViewChunks = 9;
+constexpr int kMinimapCellSize = 16;
+constexpr int kMinimapPanelSize = 144;
+constexpr int kMinimapRightMargin = 12;
+constexpr int kMinimapTopMargin = UIConstants::STATUS_BAR_HEIGHT + 12;
+constexpr int kDiscoveryChunkTiles = 8;
+constexpr int kMinimapMarkerSize = 4;
+constexpr int kMinimapDotSize = 6;
+constexpr int kMinimapMarkerPxPerTile = 2;
+constexpr int kMinimapCenter = kMinimapViewChunks / 2;
+
+constexpr SDL_Color kMinimapPanelBg{8, 10, 16, 220};
+constexpr SDL_Color kMinimapPanelBorder{160, 160, 160, 255};
+constexpr SDL_Color kMinimapUnexplored{18, 22, 32, 255};
+constexpr SDL_Color kMinimapExplored{78, 120, 72, 255};
+constexpr SDL_Color kMinimapPlayer{255, 255, 255, 255};
+constexpr SDL_Color kMinimapNeutral{220, 200, 70, 255};
+constexpr SDL_Color kMinimapAllied{70, 170, 90, 255};
+constexpr SDL_Color kMinimapHostile{200, 60, 60, 255};
+
+constexpr int8_t kDotAllied = 0;
+constexpr int8_t kDotNeutral = 1;
+constexpr int8_t kDotHostile = 2;
+
+const std::string kMinimapPanelId{HudController::MINIMAP_PANEL_ID};
+const std::string kMinimapPlayerId{HudController::MINIMAP_PLAYER_ID};
+
+UIStyle minimapFlatStyle(SDL_Color fill, int borderWidth, SDL_Color border) {
+    UIStyle style;
+    style.backgroundColor = fill;
+    style.borderColor = border;
+    style.hoverColor = fill;
+    style.highlightOnMouseHover = false;
+    style.borderWidth = borderWidth;
+    return style;
+}
+
+int floorDivChunk(int tile) {
+    int quotient = tile / kDiscoveryChunkTiles;
+    const int remainder = tile % kDiscoveryChunkTiles;
+    if (remainder != 0 && tile < 0) {
+        --quotient;
+    }
+    return quotient;
+}
+
+int localChunkTile(int tile, int chunk) {
+    return tile - chunk * kDiscoveryChunkTiles;
+}
+
+int cellOffsetX(int col) {
+    return kMinimapRightMargin + kMinimapPanelSize - (col + 1) * kMinimapCellSize;
+}
+
+int cellOffsetY(int row) {
+    return kMinimapTopMargin + row * kMinimapCellSize;
+}
+
+bool discoveryBit(const std::vector<uint8_t>& bytes, int chunksX, int chunksY,
+    int chunkX, int chunkY) {
+    if (chunkX < 0 || chunkY < 0 || chunkX >= chunksX || chunkY >= chunksY) {
+        return false;
+    }
+    const int index = chunkY * chunksX + chunkX;
+    const size_t byteIndex = static_cast<size_t>(index / 8);
+    if (byteIndex >= bytes.size()) {
+        return false;
+    }
+    const uint8_t mask = static_cast<uint8_t>(1u << (index % 8));
+    return (bytes[byteIndex] & mask) != 0;
+}
+
+void minimapWindowOrigin(int playerChunkX, int playerChunkY, int chunksX, int chunksY,
+    int& originX, int& originY) {
+    originX = playerChunkX - kMinimapCenter;
+    originY = playerChunkY - kMinimapCenter;
+    if (chunksX > kMinimapViewChunks) {
+        originX = std::clamp(originX, 0, chunksX - kMinimapViewChunks);
+    }
+    if (chunksY > kMinimapViewChunks) {
+        originY = std::clamp(originY, 0, chunksY - kMinimapViewChunks);
+    }
+}
+
+struct MinimapDotChoice {
+    int distSq{0};
+    uint32_t id{0};
+    int index{0};
+};
+
+bool minimapDotBefore(const MinimapDotChoice& lhs, const MinimapDotChoice& rhs) {
+    if (lhs.distSq != rhs.distSq) {
+        return lhs.distSq < rhs.distSq;
+    }
+    return lhs.id < rhs.id;
+}
+
+const std::array<std::string, HudController::MINIMAP_CELL_COUNT>& minimapCellIdStorage() {
+    static const auto ids = [] {
+        std::array<std::string, HudController::MINIMAP_CELL_COUNT> built{};
+        for (int i = 0; i < HudController::MINIMAP_CELL_COUNT; ++i) {
+            built[static_cast<size_t>(i)] = std::format("hud_minimap_cell_{:02d}", i);
+        }
+        return built;
+    }();
+    return ids;
+}
+
+const std::array<std::string, HudController::MINIMAP_DOT_COUNT>& minimapDotIdStorage() {
+    static const auto ids = [] {
+        std::array<std::string, HudController::MINIMAP_DOT_COUNT> built{};
+        for (int i = 0; i < HudController::MINIMAP_DOT_COUNT; ++i) {
+            built[static_cast<size_t>(i)] = std::format("hud_minimap_dot_{:02d}", i);
+        }
+        return built;
+    }();
+    return ids;
+}
 
 // BOTTOM_CENTERED positions x = (windowWidth - bounds.width)/2 + offsetX.
 // For each slot we want bounds.x = (windowWidth - HOTBAR_TOTAL_WIDTH)/2 + i*(SLOT_SIZE + GAP),
@@ -129,6 +254,7 @@ void HudController::update(float deltaTime) {
     }
 
     applyActionHUDWidgets();
+    applyMinimap();
 }
 
 bool HudController::hasActiveTarget() const {
@@ -143,14 +269,6 @@ bool HudController::hasActiveTarget() const {
     }
 
     return edm.getHotDataByIndex(targetIdx).isAlive();
-}
-
-float HudController::getTargetHealth() const {
-    if (!hasActiveTarget()) {
-        return 0.0f;
-    }
-
-    return m_cachedTargetHealth;
 }
 
 void HudController::onCombatEvent(const EventData& data) {
@@ -404,6 +522,14 @@ void HudController::setVisible(bool visible) {
         }
     }
 
+    if (m_minimapCreated) {
+        UIManager::Instance().setComponentVisible(kMinimapPanelId, visible);
+        if (visible) {
+            m_minimapForceApply = true;
+            applyMinimap();
+        }
+    }
+
     setHotbarVisible(visible);
 }
 
@@ -494,6 +620,336 @@ void HudController::applyHarvestWidgets() {
         ui.setValue(kHarvestBarId, m_harvestProgress);
         m_lastHarvestProgress = m_harvestProgress;
     }
+}
+
+void HudController::initializeMinimap() {
+    if (m_minimapCreated) {
+        if (m_hudVisible) {
+            applyMinimap();
+        }
+        return;
+    }
+
+    auto& ui = UIManager::Instance();
+    ui.createPanel(kMinimapPanelId, {0, 0, kMinimapPanelSize, kMinimapPanelSize});
+    ui.setStyle(kMinimapPanelId, minimapFlatStyle(kMinimapPanelBg, 1, kMinimapPanelBorder));
+    ui.setComponentPositioning(kMinimapPanelId,
+        {UIPositionMode::TOP_RIGHT, kMinimapRightMargin, kMinimapTopMargin,
+            kMinimapPanelSize, kMinimapPanelSize});
+
+    const UIStyle unexplored = minimapFlatStyle(kMinimapUnexplored, 0, kMinimapUnexplored);
+    for (int index = 0; index < MINIMAP_CELL_COUNT; ++index) {
+        const int row = index / kMinimapViewChunks;
+        const int col = index % kMinimapViewChunks;
+        const std::string& id = minimapCellIdStorage()[static_cast<size_t>(index)];
+        ui.createPanel(id, {0, 0, kMinimapCellSize, kMinimapCellSize}, kMinimapPanelId);
+        ui.setStyle(id, unexplored);
+        ui.setComponentPositioning(id,
+            {UIPositionMode::TOP_RIGHT, cellOffsetX(col), cellOffsetY(row),
+                kMinimapCellSize, kMinimapCellSize});
+        ui.setComponentZOrder(id, 1);
+        m_cellVisible[static_cast<size_t>(index)] = -1;
+        m_cellExplored[static_cast<size_t>(index)] = -1;
+    }
+
+    const UIStyle neutral = minimapFlatStyle(kMinimapNeutral, 0, kMinimapNeutral);
+    for (int index = 0; index < MINIMAP_DOT_COUNT; ++index) {
+        const std::string& id = minimapDotIdStorage()[static_cast<size_t>(index)];
+        ui.createPanel(id, {0, 0, kMinimapDotSize, kMinimapDotSize}, kMinimapPanelId);
+        ui.setStyle(id, neutral);
+        ui.setComponentPositioning(id,
+            {UIPositionMode::TOP_RIGHT, kMinimapRightMargin, kMinimapTopMargin,
+                kMinimapDotSize, kMinimapDotSize});
+        ui.setComponentZOrder(id, 2);
+        ui.setComponentVisible(id, false);
+        m_dotSlots[static_cast<size_t>(index)] = MinimapDotCache{};
+        m_dotSlots[static_cast<size_t>(index)].visible = 0;
+    }
+
+    ui.createPanel(kMinimapPlayerId,
+        {0, 0, kMinimapMarkerSize, kMinimapMarkerSize}, kMinimapPanelId);
+    ui.setStyle(kMinimapPlayerId, minimapFlatStyle(kMinimapPlayer, 0, kMinimapPlayer));
+    ui.setComponentPositioning(kMinimapPlayerId,
+        {UIPositionMode::TOP_RIGHT, kMinimapRightMargin, kMinimapTopMargin,
+            kMinimapMarkerSize, kMinimapMarkerSize});
+    ui.setComponentZOrder(kMinimapPlayerId, 3);
+
+    m_minimapCreated = true;
+    if (!m_hudVisible) {
+        ui.setComponentVisible(kMinimapPanelId, false);
+        return;
+    }
+    applyMinimap();
+}
+
+void HudController::applyMinimap() {
+    if (!m_minimapCreated || !m_hudVisible) {
+        return;
+    }
+
+    int tileX = 0;
+    int tileY = 0;
+    if (auto player = mp_player.lock()) {
+        const Vector2D position = player->getPosition();
+        tileX = static_cast<int>(std::floor(position.getX() / VoidLight::TILE_SIZE));
+        tileY = static_cast<int>(std::floor(position.getY() / VoidLight::TILE_SIZE));
+    }
+
+    const bool tileChanged = !m_haveMinimapSample || tileX != m_lastMinimapTileX ||
+        tileY != m_lastMinimapTileY;
+    bool markFlipped = false;
+    if (tileChanged && WorldManager::Instance().isInitialized()) {
+        markFlipped = WorldManager::Instance().markPlayerDiscovery(tileX, tileY);
+    }
+
+    const int playerChunkX = floorDivChunk(tileX);
+    const int playerChunkY = floorDivChunk(tileY);
+    const bool chunkChanged = !m_haveMinimapSample || playerChunkX != m_lastPlayerChunkX ||
+        playerChunkY != m_lastPlayerChunkY;
+
+    syncMinimapDiscovery(chunkChanged, markFlipped);
+
+    m_lastMinimapTileX = tileX;
+    m_lastMinimapTileY = tileY;
+    m_lastPlayerChunkX = playerChunkX;
+    m_lastPlayerChunkY = playerChunkY;
+    m_haveMinimapSample = true;
+
+    int originX = 0;
+    int originY = 0;
+    minimapWindowOrigin(playerChunkX, playerChunkY, m_discoveryChunksX, m_discoveryChunksY,
+        originX, originY);
+
+    applyMinimapCells(originX, originY);
+    applyMinimapDots(originX, originY, playerChunkX, playerChunkY);
+    applyMinimapMarker(originX, originY, tileX, tileY);
+    m_minimapForceApply = false;
+}
+
+void HudController::syncMinimapDiscovery(bool chunkChanged, bool markFlipped) {
+    auto& world = WorldManager::Instance();
+    if (!world.isInitialized()) {
+        if (!m_minimapWorldId.empty() || m_discoveryChunksX != 0 || !m_minimapSettlements.empty()) {
+            m_minimapWorldId.clear();
+            m_minimapSettlements.clear();
+            m_discoveryBytes.clear();
+            m_discoveryChunksX = 0;
+            m_discoveryChunksY = 0;
+        }
+        m_cachedWorldVersion = 0;
+        m_discoveryReady = true;
+        return;
+    }
+
+    const uint64_t version = world.getWorldVersion();
+    const bool versionChanged = !m_discoveryReady || version != m_cachedWorldVersion;
+    if (!versionChanged && !chunkChanged && !markFlipped && m_discoveryReady) {
+        return;
+    }
+
+    std::string worldId;
+    int chunksX = 0;
+    int chunksY = 0;
+    if (!world.copyDiscovery(worldId, chunksX, chunksY, m_discoveryBytes)) {
+        m_minimapWorldId.clear();
+        m_minimapSettlements.clear();
+        m_discoveryBytes.clear();
+        m_discoveryChunksX = 0;
+        m_discoveryChunksY = 0;
+        m_cachedWorldVersion = version;
+        m_discoveryReady = true;
+        return;
+    }
+
+    if (worldId != m_minimapWorldId) {
+        m_minimapWorldId = std::move(worldId);
+        const auto records = world.getSettlements();
+        m_minimapSettlements.clear();
+        m_minimapSettlements.reserve(records.size());
+        for (const auto& record : records) {
+            m_minimapSettlements.push_back(MinimapSettlementCache{
+                record.id, record.centerTileX, record.centerTileY, record.faction});
+        }
+    }
+
+    m_discoveryChunksX = chunksX;
+    m_discoveryChunksY = chunksY;
+    m_cachedWorldVersion = version;
+    m_discoveryReady = true;
+}
+
+void HudController::applyMinimapCells(int originX, int originY) {
+    auto& ui = UIManager::Instance();
+    const bool noWorld = m_discoveryChunksX <= 0 || m_discoveryChunksY <= 0;
+    const UIStyle unexploredStyle = minimapFlatStyle(kMinimapUnexplored, 0, kMinimapUnexplored);
+    const UIStyle exploredStyle = minimapFlatStyle(kMinimapExplored, 0, kMinimapExplored);
+
+    for (int row = 0; row < kMinimapViewChunks; ++row) {
+        for (int col = 0; col < kMinimapViewChunks; ++col) {
+            const int index = row * kMinimapViewChunks + col;
+            const std::string& id = minimapCellIdStorage()[static_cast<size_t>(index)];
+            const int chunkX = originX + col;
+            const int chunkY = originY + row;
+            const bool inside = noWorld || (chunkX >= 0 && chunkY >= 0 && chunkX < m_discoveryChunksX && chunkY < m_discoveryChunksY);
+            const bool isExplored = inside && !noWorld &&
+                discoveryBit(m_discoveryBytes, m_discoveryChunksX, m_discoveryChunksY, chunkX, chunkY);
+            const int8_t exploredKey = isExplored ? static_cast<int8_t>(1) : static_cast<int8_t>(0);
+            const int8_t visibleKey = inside ? static_cast<int8_t>(1) : static_cast<int8_t>(0);
+            const size_t slot = static_cast<size_t>(index);
+
+            if (m_minimapForceApply || m_cellVisible[slot] != visibleKey) {
+                ui.setComponentVisible(id, inside);
+                m_cellVisible[slot] = visibleKey;
+            }
+            if (inside && m_cellExplored[slot] != exploredKey) {
+                ui.setStyle(id, isExplored ? exploredStyle : unexploredStyle);
+                m_cellExplored[slot] = exploredKey;
+            }
+        }
+    }
+}
+
+void HudController::applyMinimapDots(int originX, int originY, int playerChunkX, int playerChunkY) {
+    std::array<MinimapDotChoice, MINIMAP_DOT_COUNT> chosen{};
+    int chosenCount = 0;
+    const bool noWorld = m_discoveryChunksX <= 0 || m_discoveryChunksY <= 0;
+
+    if (!noWorld) {
+        for (int index = 0; index < static_cast<int>(m_minimapSettlements.size()); ++index) {
+            const auto& settlement = m_minimapSettlements[static_cast<size_t>(index)];
+            const int chunkX = floorDivChunk(settlement.centerTileX);
+            const int chunkY = floorDivChunk(settlement.centerTileY);
+            if (chunkX < originX || chunkY < originY ||
+                chunkX >= originX + kMinimapViewChunks ||
+                chunkY >= originY + kMinimapViewChunks) {
+                continue;
+            }
+            if (!discoveryBit(m_discoveryBytes, m_discoveryChunksX, m_discoveryChunksY,
+                    chunkX, chunkY)) {
+                continue;
+            }
+
+            const int deltaX = chunkX - playerChunkX;
+            const int deltaY = chunkY - playerChunkY;
+            MinimapDotChoice candidate{deltaX * deltaX + deltaY * deltaY, settlement.id, index};
+            if (chosenCount < MINIMAP_DOT_COUNT) {
+                chosen[static_cast<size_t>(chosenCount)] = candidate;
+                ++chosenCount;
+                continue;
+            }
+
+            int worst = 0;
+            for (int slot = 1; slot < chosenCount; ++slot) {
+                if (minimapDotBefore(chosen[static_cast<size_t>(worst)],
+                        chosen[static_cast<size_t>(slot)])) {
+                    worst = slot;
+                }
+            }
+            if (minimapDotBefore(candidate, chosen[static_cast<size_t>(worst)])) {
+                chosen[static_cast<size_t>(worst)] = candidate;
+            }
+        }
+
+        for (int index = 1; index < chosenCount; ++index) {
+            MinimapDotChoice value = chosen[static_cast<size_t>(index)];
+            int slot = index;
+            while (slot > 0 &&
+                minimapDotBefore(value, chosen[static_cast<size_t>(slot - 1)])) {
+                chosen[static_cast<size_t>(slot)] = chosen[static_cast<size_t>(slot - 1)];
+                --slot;
+            }
+            chosen[static_cast<size_t>(slot)] = value;
+        }
+    }
+
+    auto& ui = UIManager::Instance();
+    const bool aiReady = AIManager::Instance().isInitialized();
+    const int dotInset = (kMinimapCellSize - kMinimapDotSize) / 2;
+
+    for (int slot = 0; slot < MINIMAP_DOT_COUNT; ++slot) {
+        const std::string& id = minimapDotIdStorage()[static_cast<size_t>(slot)];
+        auto& cache = m_dotSlots[static_cast<size_t>(slot)];
+        if (slot >= chosenCount) {
+            if (m_minimapForceApply || cache.visible != 0) {
+                ui.setComponentVisible(id, false);
+                cache.visible = 0;
+                cache.colorKey = -1;
+            }
+            continue;
+        }
+
+        const auto& settlement =
+            m_minimapSettlements[static_cast<size_t>(chosen[static_cast<size_t>(slot)].index)];
+        const int chunkX = floorDivChunk(settlement.centerTileX);
+        const int chunkY = floorDivChunk(settlement.centerTileY);
+        const int col = chunkX - originX;
+        const int row = chunkY - originY;
+        const int offsetX = cellOffsetX(col) + dotInset;
+        const int offsetY = cellOffsetY(row) + dotInset;
+
+        int8_t colorKey = kDotNeutral;
+        if (aiReady) {
+            switch (AIManager::Instance().getPlayerRelation(settlement.faction)) {
+                case FactionStance::Allied:
+                    colorKey = kDotAllied;
+                    break;
+                case FactionStance::Hostile:
+                    colorKey = kDotHostile;
+                    break;
+                case FactionStance::Neutral:
+                    colorKey = kDotNeutral;
+                    break;
+            }
+        }
+
+        const bool moved = cache.visible != 1 || cache.chunkX != chunkX || cache.chunkY != chunkY ||
+            cache.originX != originX || cache.originY != originY;
+        if (m_minimapForceApply || cache.visible != 1) {
+            ui.setComponentVisible(id, true);
+            cache.visible = 1;
+        }
+        if (m_minimapForceApply || moved) {
+            ui.setComponentPositioning(id,
+                {UIPositionMode::TOP_RIGHT, offsetX, offsetY, kMinimapDotSize, kMinimapDotSize});
+            cache.chunkX = chunkX;
+            cache.chunkY = chunkY;
+            cache.originX = originX;
+            cache.originY = originY;
+        }
+        if (cache.colorKey != colorKey) {
+            SDL_Color color = kMinimapNeutral;
+            if (colorKey == kDotAllied) {
+                color = kMinimapAllied;
+            } else if (colorKey == kDotHostile) {
+                color = kMinimapHostile;
+            }
+            ui.setStyle(id, minimapFlatStyle(color, 0, color));
+            cache.colorKey = colorKey;
+        }
+    }
+}
+
+void HudController::applyMinimapMarker(int originX, int originY, int tileX, int tileY) {
+    const int playerChunkX = floorDivChunk(tileX);
+    const int playerChunkY = floorDivChunk(tileY);
+    const int col = playerChunkX - originX;
+    const int row = playerChunkY - originY;
+    const int localX = localChunkTile(tileX, playerChunkX);
+    const int localY = localChunkTile(tileY, playerChunkY);
+    const int offsetX = cellOffsetX(col) + (kMinimapCellSize - kMinimapMarkerSize) -
+        localX * kMinimapMarkerPxPerTile;
+    const int offsetY = cellOffsetY(row) + localY * kMinimapMarkerPxPerTile;
+
+    if (!m_minimapForceApply && m_markerPlaced && m_markerOffsetX == offsetX &&
+        m_markerOffsetY == offsetY) {
+        return;
+    }
+
+    UIManager::Instance().setComponentPositioning(kMinimapPlayerId,
+        {UIPositionMode::TOP_RIGHT, offsetX, offsetY, kMinimapMarkerSize, kMinimapMarkerSize});
+    m_markerOffsetX = offsetX;
+    m_markerOffsetY = offsetY;
+    m_markerPlaced = true;
 }
 
 void HudController::initializeHotbarUI() {
@@ -797,4 +1253,18 @@ std::string HudController::hotbarIconId(size_t i) {
 
 std::string HudController::hotbarCountId(size_t i) {
     return std::format("hotbar_count_{}", i);
+}
+
+std::string_view HudController::minimapCellId(int index) {
+    if (index < 0 || index >= MINIMAP_CELL_COUNT) {
+        return {};
+    }
+    return minimapCellIdStorage()[static_cast<size_t>(index)];
+}
+
+std::string_view HudController::minimapDotId(int index) {
+    if (index < 0 || index >= MINIMAP_DOT_COUNT) {
+        return {};
+    }
+    return minimapDotIdStorage()[static_cast<size_t>(index)];
 }

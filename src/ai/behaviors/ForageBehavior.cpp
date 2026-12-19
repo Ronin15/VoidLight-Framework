@@ -5,11 +5,14 @@
 
 #include "ai/AICommandBus.hpp"
 #include "ai/BehaviorExecutors.hpp"
+#include "core/Logger.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/PathfinderManager.hpp"
+#include "managers/ResourceTemplateManager.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <format>
 #include <limits>
 #include <random>
 
@@ -38,6 +41,10 @@ float searchStagger(EntityHandle::IDType entityId) {
 static_assert(VoidLight::ForageBehaviorConfig{}.searchRadius ==
         VoidLight::HarvestCommit::SCARCITY_RADIUS,
     "Forage candidate radius must match the HarvestCommit reserve radius");
+
+} // namespace
+
+namespace Behaviors {
 
 struct CellRange {
     uint32_t colMin{0};
@@ -133,6 +140,10 @@ bool isTargetAvailable(const HarvestableSnapshotView& view, const Vector2D& targ
     return it != last && it->staticIndex == staticIndex && it->handle == handle;
 }
 
+} // namespace Behaviors
+
+namespace {
+
 void applyForageBackoff(NpcNeedData& need) {
     const uint8_t shift = std::min(need.failCount, Behaviors::FORAGE_MAX_BACKOFF_SHIFT);
     need.retryCooldown = Behaviors::FORAGE_RETRY_COOLDOWN * static_cast<float>(1u << shift);
@@ -163,7 +174,7 @@ void failAttempt(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfig& co
     if (++state.failedAttempts >= Behaviors::FORAGE_MAX_FAILED_ATTEMPTS) {
         ctx.transform.velocity = Vector2D(0.0f, 0.0f);
         applyForageBackoff(need);
-        Behaviors::switchBehavior(ctx.edmIndex, need.returnBehavior);
+        Behaviors::restoreHomeRole(ctx.edmIndex);
         return;
     }
     retarget(ctx, config, state);
@@ -234,6 +245,16 @@ void tickNeed(NpcNeedData& need, float deltaTime) {
     }
 }
 
+bool hasForageCandidate(const BehaviorContext& ctx) {
+    const NpcNeedData* need = ctx.needs.get(static_cast<uint32_t>(ctx.edmIndex));
+    if (!need) {
+        return false;
+    }
+    return findForageTarget(ctx.harvestables, ctx.transform.position,
+               VoidLight::HarvestCommit::SCARCITY_RADIUS, EntityHandle{}, *need) !=
+        SIZE_MAX;
+}
+
 bool shouldStartForage(BehaviorContext& ctx, BehaviorType currentType) {
     NpcNeedData* need = ctx.needs.get(static_cast<uint32_t>(ctx.edmIndex));
     if (!need || need->pressure < FORAGE_ENTER_THRESHOLD || need->retryCooldown > 0.0f) {
@@ -243,8 +264,7 @@ bool shouldStartForage(BehaviorContext& ctx, BehaviorType currentType) {
     // Pre-check: only enter Forage when some node in range can be taken without
     // breaking its area reserve; otherwise back off so an exhausted area causes
     // no Forage churn.
-    if (findForageTarget(ctx.harvestables, ctx.transform.position,
-            VoidLight::HarvestCommit::SCARCITY_RADIUS, EntityHandle{}, *need) != SIZE_MAX) {
+    if (hasForageCandidate(ctx)) {
         need->returnBehavior = currentType;
         switchBehavior(ctx.edmIndex, BehaviorType::Forage);
         return true;
@@ -269,7 +289,149 @@ void abandonForageInventoryFull(size_t edmIndex, NpcNeedData& need) {
     if (need.failCount < UINT8_MAX) {
         ++need.failCount;
     }
-    switchBehavior(edmIndex, need.returnBehavior);
+    restoreHomeRole(edmIndex);
+}
+
+bool restoreHarvestShed(size_t edmIndex, uint32_t inventoryIndex,
+    std::vector<InventoryResourceChange>& changes) {
+    auto& edm = EntityDataManager::Instance();
+
+    // Reverse restore. A failed add is logged; only units that stayed removed
+    // are reported, aggregated per handle against the post-rollback quantity.
+    struct StuckRemoval {
+        VoidLight::ResourceHandle handle{};
+        int amount{0};
+    };
+    std::vector<StuckRemoval> stuck;
+    bool rollbackFailed = false;
+    for (auto it = changes.rbegin(); it != changes.rend(); ++it) {
+        const int amount = it->oldQuantity - it->newQuantity;
+        if (amount <= 0) {
+            continue;
+        }
+        if (edm.addToInventory(inventoryIndex, it->resourceHandle, amount)) {
+            continue;
+        }
+        rollbackFailed = true;
+        AI_WARN(std::format(
+            "restoreHarvestShed: failed to restore {} units into inventory {} (edm {})",
+            amount, inventoryIndex, edmIndex));
+        bool merged = false;
+        for (auto& entry : stuck) {
+            if (entry.handle == it->resourceHandle) {
+                entry.amount += amount;
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) {
+            stuck.push_back({it->resourceHandle, amount});
+        }
+    }
+
+    changes.clear();
+    if (!rollbackFailed) {
+        return true;
+    }
+
+    for (const auto& entry : stuck) {
+        const int now = edm.getInventoryQuantity(inventoryIndex, entry.handle);
+        changes.push_back({entry.handle, now + entry.amount, now});
+    }
+    return false;
+}
+
+bool consumeForHarvest(size_t edmIndex, uint32_t inventoryIndex,
+    VoidLight::ResourceHandle yieldResource, int required,
+    std::vector<InventoryResourceChange>& outChanges) {
+    outChanges.clear();
+    if (required <= 0 || inventoryIndex == INVALID_INVENTORY_INDEX) {
+        return false;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    const auto& templates = ResourceTemplateManager::Instance();
+
+    const auto removeUnits = [&edm, inventoryIndex, &outChanges](
+                                 VoidLight::ResourceHandle handle, int amount) {
+        if (amount <= 0) {
+            return false;
+        }
+        const int oldQuantity = edm.getInventoryQuantity(inventoryIndex, handle);
+        if (!edm.removeFromInventory(inventoryIndex, handle, amount)) {
+            return false;
+        }
+        const int newQuantity = edm.getInventoryQuantity(inventoryIndex, handle);
+        outChanges.push_back({handle, oldQuantity, newQuantity});
+        return true;
+    };
+
+    // Same-resource stacks: free room on the yield before dropping other materials.
+    if (templates.getCategory(yieldResource) == ResourceCategory::Material) {
+        const int held = edm.getInventoryQuantity(inventoryIndex, yieldResource);
+        if (held > 0) {
+            removeUnits(yieldResource, std::min(held, required));
+        }
+    }
+
+    // removeFromInventory drains the earliest slot of a handle. Swap the chosen
+    // stack into that slot so the remove empties it instead of nicking a larger
+    // stack of the same material.
+    const uint16_t slotCount = edm.getInventoryData(inventoryIndex).maxSlots;
+    for (uint16_t iteration = 0;
+        iteration < slotCount &&
+        !edm.canAddToInventory(inventoryIndex, yieldResource, required);
+        ++iteration) {
+        int bestQuantity = 0;
+        size_t bestSlot = SIZE_MAX;
+        VoidLight::ResourceHandle bestHandle{};
+        for (size_t slot = 0; slot < slotCount; ++slot) {
+            const InventorySlotData contents = edm.getInventorySlot(inventoryIndex, slot);
+            if (contents.isEmpty() || contents.resourceHandle == yieldResource ||
+                templates.getCategory(contents.resourceHandle) != ResourceCategory::Material) {
+                continue;
+            }
+            const int quantity = static_cast<int>(contents.quantity);
+            if (bestSlot == SIZE_MAX || quantity < bestQuantity ||
+                (quantity == bestQuantity && slot < bestSlot)) {
+                bestQuantity = quantity;
+                bestSlot = slot;
+                bestHandle = contents.resourceHandle;
+            }
+        }
+        if (bestSlot == SIZE_MAX) {
+            break;
+        }
+
+        size_t earliest = bestSlot;
+        for (size_t slot = 0; slot < bestSlot; ++slot) {
+            const InventorySlotData earlier = edm.getInventorySlot(inventoryIndex, slot);
+            if (!earlier.isEmpty() && earlier.resourceHandle == bestHandle) {
+                earliest = slot;
+                break;
+            }
+        }
+        if (earliest != bestSlot &&
+            !edm.swapInventorySlots(inventoryIndex, earliest, bestSlot)) {
+            break;
+        }
+        if (!removeUnits(bestHandle, bestQuantity)) {
+            break;
+        }
+    }
+
+    const auto fits = [&edm, inventoryIndex, yieldResource, required]() {
+        return edm.canAddToInventory(inventoryIndex, yieldResource, required);
+    };
+
+    if (fits()) {
+        return true;
+    }
+
+    if (restoreHarvestShed(edmIndex, inventoryIndex, outChanges)) {
+        return false;
+    }
+    return fits() && !outChanges.empty();
 }
 
 void initForage(size_t edmIndex, const VoidLight::ForageBehaviorConfig&,
@@ -377,10 +539,10 @@ void executeForage(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfig& 
                 return;
             }
 
-            // Scarcity reaction: nothing to spare nearby. Back off and resume the
-            // role the forager came from.
+            // Scarcity reaction: nothing to spare nearby. Back off and restore
+            // the assign-time home role (Slice 7 single Forage-exit owner).
             applyForageBackoff(*need);
-            switchBehavior(ctx.edmIndex, need->returnBehavior);
+            restoreHomeRole(ctx.edmIndex);
             return;
         }
 
@@ -460,6 +622,86 @@ void executeForage(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfig& 
             // A successful commit, or an inventory-full abandon, switches the
             // forager back to its origin role in the same frame, so reaching this
             // phase means the commit was rejected.
+            failAttempt(ctx, config, state, *need);
+            return;
+    }
+}
+
+void advanceCoarseForage(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfig& config,
+    VoidLight::ForageStateData& state) {
+    NpcNeedData* need = ctx.needs.get(static_cast<uint32_t>(ctx.edmIndex));
+    if (!need) {
+        ctx.transform.velocity = Vector2D(0.0f, 0.0f);
+        return;
+    }
+
+    const Vector2D position = ctx.transform.position;
+
+    switch (state.phase) {
+        case VoidLight::ForagePhase::Searching: {
+            ctx.transform.velocity = Vector2D(0.0f, 0.0f);
+            if (state.searchCooldown > 0.0f) {
+                state.searchCooldown -= ctx.deltaTime;
+                return;
+            }
+
+            const size_t found = findForageTarget(ctx.harvestables, position,
+                config.searchRadius, state.lastFailedTarget, *need);
+            if (found != SIZE_MAX) {
+                const HarvestableSnapshotEntry& entry = ctx.harvestables.entries[found];
+                state.targetHandle = entry.handle;
+                state.targetStaticIndex = entry.staticIndex;
+                state.targetPos = entry.position;
+                state.lastTargetDistance = (entry.position - position).length();
+                state.phase = VoidLight::ForagePhase::Moving;
+                return;
+            }
+
+            applyForageBackoff(*need);
+            restoreHomeRole(ctx.edmIndex);
+            return;
+        }
+
+        case VoidLight::ForagePhase::Moving: {
+            if (!isTargetAvailable(ctx.harvestables, state.targetPos, state.targetStaticIndex,
+                    state.targetHandle)) {
+                retarget(ctx, config, state);
+                if (ctx.pathData) {
+                    ctx.pathData->clear();
+                }
+                return;
+            }
+
+            const float dist = (state.targetPos - position).length();
+            if (dist <= VoidLight::HarvestCommit::HARVEST_RANGE) {
+                state.phase = VoidLight::ForagePhase::Harvesting;
+                state.harvestTimer = 0.0f;
+                ctx.transform.velocity = Vector2D(0.0f, 0.0f);
+                return;
+            }
+
+            const float speed = ctx.sharedState.moveSpeed * ctx.envSnapshot.moveSpeedScale;
+            const Vector2D toTarget = state.targetPos - position;
+            ctx.transform.velocity = dist > 0.001f ? toTarget * (speed / dist) : Vector2D(0.0f, 0.0f);
+            state.lastTargetDistance = dist;
+            return;
+        }
+
+        case VoidLight::ForagePhase::Harvesting: {
+            ctx.transform.velocity = Vector2D(0.0f, 0.0f);
+            state.harvestTimer += ctx.deltaTime;
+            if (state.harvestTimer < config.harvestDuration) {
+                return;
+            }
+
+            VoidLight::AICommandBus::Instance().enqueueHarvest(
+                EntityDataManager::Instance().getHandle(ctx.edmIndex), ctx.edmIndex,
+                state.targetHandle, state.targetStaticIndex);
+            state.phase = VoidLight::ForagePhase::AwaitingCommit;
+            return;
+        }
+
+        case VoidLight::ForagePhase::AwaitingCommit:
             failAttempt(ctx, config, state, *need);
             return;
     }

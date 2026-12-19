@@ -25,7 +25,9 @@
 #include "ai/AICommandBus.hpp"
 #include "ai/BehaviorExecutors.hpp"
 #include "collisions/CollisionBody.hpp"
+#include "entities/Player.hpp"
 #include "events/EntityEvents.hpp"
+#include "events/ResourceChangeEvent.hpp"
 #include "events/StanceChangedEvent.hpp"
 #include "managers/AIManager.hpp"
 #include "managers/BackgroundSimulationManager.hpp"
@@ -36,9 +38,12 @@
 #include "managers/PathfinderManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
 #include "managers/WorldResourceManager.hpp"
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -525,6 +530,50 @@ BOOST_AUTO_TEST_CASE(TestBehaviorSwitching) {
     BOOST_CHECK(AIManager::Instance().hasBehavior(handle));
 }
 
+BOOST_AUTO_TEST_CASE(TestAssignBehaviorSetsHomeRoleAndHomeConfig) {
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+
+    auto named = AITestNPC::create(Vector2D(100.0f, 100.0f));
+    const EntityHandle namedHandle = named->getHandle();
+    const size_t namedIdx = edm.getIndex(namedHandle);
+    BOOST_REQUIRE(namedIdx != SIZE_MAX);
+
+    ai.assignBehavior(namedHandle, "Wander");
+    BOOST_CHECK_EQUAL(edm.getCharacterDataByIndex(namedIdx).homeRole,
+        static_cast<uint8_t>(BehaviorType::Wander));
+    BOOST_CHECK(ai.getHomeConfig(namedIdx).type == BehaviorType::Wander);
+    BOOST_CHECK(ai.homeWasDefaultConfig(namedIdx));
+
+    auto preset = AITestNPC::create(Vector2D(150.0f, 100.0f));
+    const EntityHandle presetHandle = preset->getHandle();
+    const size_t presetIdx = edm.getIndex(presetHandle);
+    BOOST_REQUIRE(presetIdx != SIZE_MAX);
+
+    ai.assignBehavior(presetHandle, "SmallWander");
+    BOOST_CHECK_EQUAL(edm.getCharacterDataByIndex(presetIdx).homeRole,
+        static_cast<uint8_t>(BehaviorType::Wander));
+    const auto home = ai.getHomeConfig(presetIdx);
+    BOOST_CHECK(home.type == BehaviorType::Wander);
+    BOOST_CHECK_CLOSE(home.params.wander.changeDirectionIntervalMin,
+        VoidLight::WanderBehaviorConfig::createSmallWander().changeDirectionIntervalMin, 0.01f);
+    BOOST_CHECK(!ai.homeWasDefaultConfig(presetIdx));
+
+    auto explicitNpc = AITestNPC::create(Vector2D(200.0f, 100.0f));
+    const EntityHandle explicitHandle = explicitNpc->getHandle();
+    const size_t explicitIdx = edm.getIndex(explicitHandle);
+    BOOST_REQUIRE(explicitIdx != SIZE_MAX);
+
+    const auto idleConfig = VoidLight::IdleBehaviorConfig::createStationary();
+    ai.assignBehavior(explicitHandle, VoidLight::BehaviorConfigData::makeIdle(idleConfig));
+    BOOST_CHECK_EQUAL(edm.getCharacterDataByIndex(explicitIdx).homeRole,
+        static_cast<uint8_t>(BehaviorType::Idle));
+    BOOST_CHECK(ai.getHomeConfig(explicitIdx).type == BehaviorType::Idle);
+    BOOST_CHECK_EQUAL(static_cast<int>(ai.getHomeConfig(explicitIdx).params.idle.mode),
+        static_cast<int>(VoidLight::IdleBehaviorConfig::IdleMode::STATIONARY));
+    BOOST_CHECK(!ai.homeWasDefaultConfig(explicitIdx));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // ============================================================================
@@ -763,6 +812,94 @@ BOOST_AUTO_TEST_CASE(ScanHostileInRadiusReturnsOnlyHostileFactionMembers) {
     BOOST_CHECK(results.empty());
 }
 
+BOOST_AUTO_TEST_CASE(LiveGridFactionScanMatchesLinearWalkOrder) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    // Create higher factions first so EDM index order differs from faction-index
+    // emit order. Place the later, lower-faction hostiles in a higher grid cell
+    // so an unsorted live query would emit a different first Hostile hit.
+    const EntityHandle alliedHigh = edm.createNPCWithRaceClass(
+        Vector2D(420.0f, 300.0f), "Human", "Guard", Sex::Unknown, 6);
+    const EntityHandle hostileHigh = edm.createNPCWithRaceClass(
+        Vector2D(300.0f, 300.0f), "Human", "Guard", Sex::Unknown, 5);
+    const EntityHandle alliedLow = edm.createNPCWithRaceClass(
+        Vector2D(280.0f, 300.0f), "Human", "Guard", Sex::Unknown, 2);
+    const EntityHandle hostileLow = edm.createNPCWithRaceClass(
+        Vector2D(430.0f, 300.0f), "Human", "Guard", Sex::Unknown, 4);
+    const EntityHandle farHostile = edm.createNPCWithRaceClass(
+        Vector2D(2000.0f, 2000.0f), "Human", "Guard", Sex::Unknown, 4);
+    const EntityHandle neutral = edm.createNPCWithRaceClass(
+        Vector2D(310.0f, 300.0f), "Human", "Guard", Sex::Unknown, 7);
+    const EntityHandle self = edm.createNPCWithRaceClass(
+        Vector2D(300.0f, 320.0f), "Human", "Guard", Sex::Unknown, 3);
+    BOOST_REQUIRE(alliedHigh.isValid());
+    BOOST_REQUIRE(hostileHigh.isValid());
+    BOOST_REQUIRE(alliedLow.isValid());
+    BOOST_REQUIRE(hostileLow.isValid());
+    BOOST_REQUIRE(farHostile.isValid());
+    BOOST_REQUIRE(neutral.isValid());
+    BOOST_REQUIRE(self.isValid());
+
+    const size_t alliedHighIdx = edm.getIndex(alliedHigh);
+    const size_t hostileHighIdx = edm.getIndex(hostileHigh);
+    const size_t alliedLowIdx = edm.getIndex(alliedLow);
+    const size_t hostileLowIdx = edm.getIndex(hostileLow);
+    const size_t farHostileIdx = edm.getIndex(farHostile);
+    const size_t neutralIdx = edm.getIndex(neutral);
+    const size_t selfIdx = edm.getIndex(self);
+    BOOST_REQUIRE(alliedHighIdx != SIZE_MAX);
+    BOOST_REQUIRE(hostileHighIdx != SIZE_MAX);
+    BOOST_REQUIRE(alliedLowIdx != SIZE_MAX);
+    BOOST_REQUIRE(hostileLowIdx != SIZE_MAX);
+    BOOST_REQUIRE(farHostileIdx != SIZE_MAX);
+    BOOST_REQUIRE(neutralIdx != SIZE_MAX);
+    BOOST_REQUIRE(selfIdx != SIZE_MAX);
+
+    aiMgr.setStance(3, 2, FactionStance::Allied);
+    aiMgr.setStance(3, 6, FactionStance::Allied);
+    aiMgr.setStance(3, 4, FactionStance::Hostile);
+    aiMgr.setStance(3, 5, FactionStance::Hostile);
+
+    const Vector2D center(300.0f, 300.0f);
+    constexpr float radius = 250.0f;
+    std::vector<size_t> linearAllied;
+    std::vector<size_t> linearHostile;
+    aiMgr.scanAlliedInRadius(3, center, radius, linearAllied, false);
+    aiMgr.scanHostileInRadius(3, center, radius, linearHostile, false);
+
+    BOOST_REQUIRE_EQUAL(linearAllied.size(), 3u);
+    BOOST_CHECK_EQUAL(linearAllied[0], alliedLowIdx);
+    BOOST_CHECK_EQUAL(linearAllied[1], selfIdx);
+    BOOST_CHECK_EQUAL(linearAllied[2], alliedHighIdx);
+    BOOST_REQUIRE_EQUAL(linearHostile.size(), 2u);
+    BOOST_CHECK_EQUAL(linearHostile[0], hostileLowIdx);
+    BOOST_CHECK_EQUAL(linearHostile[1], hostileHighIdx);
+    BOOST_CHECK(std::find(linearHostile.begin(), linearHostile.end(), farHostileIdx) ==
+        linearHostile.end());
+    BOOST_CHECK(std::find(linearAllied.begin(), linearAllied.end(), neutralIdx) ==
+        linearAllied.end());
+    BOOST_CHECK(std::find(linearHostile.begin(), linearHostile.end(), alliedLowIdx) ==
+        linearHostile.end());
+
+    aiMgr.publishCoarseFrameCaches();
+
+    std::vector<size_t> liveAllied;
+    std::vector<size_t> liveHostile;
+    aiMgr.scanAlliedInRadius(3, center, radius, liveAllied, false);
+    aiMgr.scanHostileInRadius(3, center, radius, liveHostile, false);
+
+    BOOST_REQUIRE_EQUAL(liveAllied.size(), linearAllied.size());
+    BOOST_CHECK_EQUAL_COLLECTIONS(
+        liveAllied.begin(), liveAllied.end(), linearAllied.begin(), linearAllied.end());
+    BOOST_REQUIRE_EQUAL(liveHostile.size(), linearHostile.size());
+    BOOST_CHECK_EQUAL_COLLECTIONS(
+        liveHostile.begin(), liveHostile.end(), linearHostile.begin(), linearHostile.end());
+    BOOST_REQUIRE(!liveHostile.empty());
+    BOOST_CHECK_EQUAL(liveHostile.front(), linearHostile.front());
+    BOOST_CHECK_EQUAL(liveHostile.front(), hostileLowIdx);
+}
+
 BOOST_AUTO_TEST_CASE(IndicesClearedOnStateTransition) {
     auto& edm = EntityDataManager::Instance();
     auto& aiMgr = AIManager::Instance();
@@ -822,9 +959,20 @@ BOOST_AUTO_TEST_CASE(RuntimeSwitchBehaviorUpdatesGuardQueries) {
     aiMgr.scanGuardsInRadius(Vector2D(300.0f, 300.0f), 1000.0f, results, false);
     BOOST_REQUIRE(std::find(results.begin(), results.end(), idx) != results.end());
 
-    // Simulate runtime transition from behavior execution path (bypasses AIManager assignment APIs)
+    // Runtime Attack must stick against selector home-restore: keep a Hostile
+    // player in engage range so attackRaw stays 1 (Slice 7 holdAttack).
+    auto player = std::make_shared<Player>();
+    player->setPosition(Vector2D(320.0f, 300.0f));
+    const EntityHandle playerHandle = player->getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    aiMgr.setPlayerHandle(playerHandle);
+    edm.setFaction(npc->getHandle(), 1);
+    aiMgr.adjustPlayerStanding(playerHandle, 1, AIManager::PLAYER_STANDING_MIN);
+    BOOST_REQUIRE(aiMgr.getPlayerRelation(1) == FactionStance::Hostile);
+
     Behaviors::switchBehavior(idx, BehaviorType::Attack);
     aiMgr.update(0.016f); // Commit queued transition
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(idx).type == BehaviorType::Attack);
     results.clear();
     aiMgr.scanGuardsInRadius(Vector2D(300.0f, 300.0f), 1000.0f, results, false);
     BOOST_CHECK(std::find(results.begin(), results.end(), idx) == results.end());
@@ -875,6 +1023,13 @@ BOOST_AUTO_TEST_CASE(StaleHigherSequenceTransitionDoesNotSuppressValidTransition
     aiMgr.assignBehavior(currentHandle, "Idle");
     BOOST_REQUIRE(edm.getBehaviorConfigRef(reusedIndex).type == BehaviorType::Idle);
 
+    // Keep Attack against selector home-restore for this commit check.
+    auto player = std::make_shared<Player>();
+    player->setPosition(edm.getTransformByIndex(reusedIndex).position + Vector2D(20.0f, 0.0f));
+    aiMgr.setPlayerHandle(player->getHandle());
+    edm.setFaction(currentHandle, 1);
+    aiMgr.adjustPlayerStanding(player->getHandle(), 1, AIManager::PLAYER_STANDING_MIN);
+
     // Valid transition first (older sequence): should still apply even if a stale
     // command with newer sequence is enqueued after it.
     Behaviors::switchBehavior(reusedIndex, BehaviorType::Attack);
@@ -891,6 +1046,10 @@ BOOST_AUTO_TEST_CASE(StaleHigherSequenceTransitionDoesNotSuppressValidTransition
 BOOST_AUTO_TEST_CASE(StaleTransitionSuppressionStressLoop) {
     auto& edm = EntityDataManager::Instance();
     auto& aiMgr = AIManager::Instance();
+
+    auto player = std::make_shared<Player>();
+    player->setPosition(Vector2D(500.0f, 500.0f));
+    aiMgr.setPlayerHandle(player->getHandle());
 
     for (int iter = 0; iter < 8; ++iter) {
         auto original = AITestNPC::create(Vector2D(300.0f + iter * 5.0f, 300.0f));
@@ -924,6 +1083,10 @@ BOOST_AUTO_TEST_CASE(StaleTransitionSuppressionStressLoop) {
         aiMgr.assignBehavior(currentHandle, "Idle");
         BOOST_REQUIRE(edm.getBehaviorConfigRef(reusedIndex).type == BehaviorType::Idle);
 
+        player->setPosition(edm.getTransformByIndex(reusedIndex).position + Vector2D(20.0f, 0.0f));
+        edm.setFaction(currentHandle, 1);
+        aiMgr.adjustPlayerStanding(player->getHandle(), 1, AIManager::PLAYER_STANDING_MIN);
+
         Behaviors::switchBehavior(reusedIndex, BehaviorType::Attack);
 
         VoidLight::BehaviorConfigData staleConfig{};
@@ -946,22 +1109,43 @@ BOOST_FIXTURE_TEST_SUITE(FactionStanceTests, AIManagerEDMFixture)
 
 BOOST_AUTO_TEST_CASE(TestFactionStanceDefaultsSameAlliedOthersNeutral) {
     auto& aiMgr = AIManager::Instance();
+    auto& eventMgr = EventManager::Instance();
 
-    for (uint8_t from = 0; from < AIManager::MAX_FACTIONS; ++from) {
-        BOOST_CHECK(!aiMgr.factionRowHasHostile(from));
-        for (uint8_t toward = 0; toward < AIManager::MAX_FACTIONS; ++toward) {
-            if (from == toward) {
-                BOOST_CHECK(aiMgr.getStance(from, toward) == FactionStance::Allied);
-                BOOST_CHECK(aiMgr.isAlliedTo(from, toward));
-                BOOST_CHECK(!aiMgr.isHostileTo(from, toward));
-            } else {
-                BOOST_CHECK(aiMgr.getStance(from, toward) == FactionStance::Neutral);
-                BOOST_CHECK(!aiMgr.isAlliedTo(from, toward));
-                BOOST_CHECK(!aiMgr.isHostileTo(from, toward));
+    int stanceEvents = 0;
+    eventMgr.registerHandler(EventTypeId::StanceChanged,
+        [&](const EventData&) { ++stanceEvents; });
+
+    auto expectDefault = [&]() {
+        for (uint8_t from = 0; from < AIManager::MAX_FACTIONS; ++from) {
+            const bool monsterRow = from == kMonsterFactionId;
+            BOOST_CHECK_EQUAL(aiMgr.factionRowHasHostile(from), monsterRow);
+            for (uint8_t toward = 0; toward < AIManager::MAX_FACTIONS; ++toward) {
+                FactionStance expected = FactionStance::Neutral;
+                if (from == toward) {
+                    expected = FactionStance::Allied;
+                } else if (monsterRow && toward != kAnimalFactionId) {
+                    expected = FactionStance::Hostile;
+                }
+                BOOST_CHECK(aiMgr.getStance(from, toward) == expected);
+                BOOST_CHECK_EQUAL(aiMgr.isAlliedTo(from, toward),
+                    expected == FactionStance::Allied);
+                BOOST_CHECK_EQUAL(aiMgr.isHostileTo(from, toward),
+                    expected == FactionStance::Hostile);
             }
         }
-    }
-    BOOST_CHECK(!aiMgr.factionRowHasHostile(AIManager::MAX_FACTIONS));
+        BOOST_CHECK(!aiMgr.factionRowHasHostile(AIManager::MAX_FACTIONS));
+    };
+
+    expectDefault();
+
+    aiMgr.setStance(kMonsterFactionId, 1, FactionStance::Neutral);
+    BOOST_CHECK(aiMgr.getStance(kMonsterFactionId, 1) == FactionStance::Neutral);
+    BOOST_CHECK_EQUAL(stanceEvents, 1);
+
+    aiMgr.resetFactionStances();
+    BOOST_CHECK(aiMgr.getStance(kMonsterFactionId, 1) == FactionStance::Hostile);
+    BOOST_CHECK_EQUAL(stanceEvents, 1);
+    expectDefault();
 }
 
 BOOST_AUTO_TEST_CASE(TestFactionStanceSetGetAndBounds) {
@@ -1167,6 +1351,346 @@ BOOST_AUTO_TEST_CASE(TestPlayerFactionStandingSidecarLifetime) {
     BOOST_REQUIRE(reusedIdx != SIZE_MAX);
     edm.prepareForStateTransition();
     BOOST_CHECK_EQUAL(edm.getPlayerFactionStanding(reusedIdx, 1), 0);
+}
+
+BOOST_AUTO_TEST_CASE(TestRestorePlayerStandingReplacesSeedForMatchingWorld) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9301, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.adjustPlayerStanding(player, 1, -50);
+    aiMgr.adjustPlayerStanding(player, 0, 15);
+
+    std::array<int8_t, 16> scores{};
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        scores[faction] = aiMgr.getPlayerStanding(player, faction);
+    }
+
+    edm.destroyEntity(player);
+    edm.processDestructionQueue();
+
+    EntityHandle newPlayer = edm.registerPlayer(9302, Vector2D(10.0f, 10.0f));
+    BOOST_REQUIRE(newPlayer.isValid());
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(newPlayer, 1), 0);
+
+    aiMgr.restorePlayerFactionStanding(newPlayer, "world_a", scores, "world_a");
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(newPlayer, 1), -50);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(newPlayer, 0), 15);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(newPlayer, 2), 0);
+
+    aiMgr.restorePlayerFactionStanding(newPlayer, "world_a", scores, "world_a");
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(newPlayer, 1), -50);
+}
+
+BOOST_AUTO_TEST_CASE(TestRestorePlayerStandingMismatchWorldStartsAtZero) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9303, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.adjustPlayerStanding(player, 1, -50);
+
+    std::array<int8_t, 16> scores{};
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        scores[faction] = aiMgr.getPlayerStanding(player, faction);
+    }
+    BOOST_REQUIRE_EQUAL(scores[1], -50);
+
+    EntityHandle mismatched = edm.registerPlayer(9304, Vector2D(20.0f, 20.0f));
+    BOOST_REQUIRE(mismatched.isValid());
+    aiMgr.restorePlayerFactionStanding(mismatched, "world_a", scores, "world_b");
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(mismatched, faction), 0);
+    }
+
+    EntityHandle emptyId = edm.registerPlayer(9305, Vector2D(30.0f, 30.0f));
+    BOOST_REQUIRE(emptyId.isValid());
+    aiMgr.restorePlayerFactionStanding(emptyId, "", scores, "world_a");
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(emptyId, faction), 0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TestRestoreDoesNotWriteWildlifeScores) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9306, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.setPlayerHandle(player);
+
+    EntityHandle wolf = edm.createAnimal(Vector2D(40.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm.createAnimal(Vector2D(80.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    aiMgr.assignBehavior(wolf, "Wander");
+    aiMgr.assignBehavior(deer, "Wander");
+
+    const size_t wolfIdx = edm.getIndex(wolf);
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE(wolfIdx != SIZE_MAX);
+    BOOST_REQUIRE(deerIdx != SIZE_MAX);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfIdx) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(deerIdx) == FactionStance::Neutral);
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Gift, player, wolf);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfIdx) == FactionStance::Neutral);
+
+    std::array<int8_t, 16> scores{};
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        scores[faction] = aiMgr.getPlayerStanding(player, faction);
+    }
+
+    edm.destroyEntity(wolf);
+    edm.processDestructionQueue();
+
+    EntityHandle newWolf = edm.createAnimal(Vector2D(40.0f, 0.0f), "Wolf", "Adult");
+    BOOST_REQUIRE(newWolf.isValid());
+    aiMgr.assignBehavior(newWolf, "Wander");
+    const size_t newWolfIdx = edm.getIndex(newWolf);
+    BOOST_REQUIRE(newWolfIdx != SIZE_MAX);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(newWolfIdx) == FactionStance::Hostile);
+
+    aiMgr.restorePlayerFactionStanding(player, "world_a", scores, "world_a");
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 1), scores[1]);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(newWolfIdx) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(deerIdx) == FactionStance::Neutral);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, kMonsterFactionId), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 15), 0);
+}
+
+BOOST_AUTO_TEST_CASE(TestRestoreThenSetPlayerHandleResyncsCollision) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle playerA = edm.registerPlayer(9307, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(playerA.isValid());
+    aiMgr.setPlayerHandle(playerA);
+
+    EntityHandle warrior = edm.createNPCWithRaceClass(
+        Vector2D(100.0f, 100.0f), "Human", "Warrior");
+    BOOST_REQUIRE(warrior.isValid());
+    const size_t warriorIdx = edm.getIndex(warrior);
+    BOOST_REQUIRE(warriorIdx != SIZE_MAX);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(warriorIdx).faction, 1);
+
+    aiMgr.adjustPlayerStanding(playerA, 1, AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_REQUIRE(aiMgr.getPlayerRelation(1) == FactionStance::Hostile);
+
+    std::array<int8_t, 16> scores{};
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        scores[faction] = aiMgr.getPlayerStanding(playerA, faction);
+    }
+
+    EntityHandle playerB = edm.registerPlayer(9308, Vector2D(8.0f, 8.0f));
+    BOOST_REQUIRE(playerB.isValid());
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(playerB, 1), 0);
+
+    aiMgr.restorePlayerFactionStanding(playerB, "world_a", scores, "world_a");
+    aiMgr.setPlayerHandle(playerB);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(warriorIdx).collisionLayers,
+        CollisionLayer::Layer_Enemy);
+
+    aiMgr.restorePlayerFactionStanding(playerB, "world_a", scores, "world_b");
+    aiMgr.setPlayerHandle(playerB);
+    BOOST_CHECK_NE(edm.getHotDataByIndex(warriorIdx).collisionLayers,
+        CollisionLayer::Layer_Enemy);
+}
+
+BOOST_AUTO_TEST_CASE(TestPreSliceStandingBlobLeavesDefaults) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9309, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+
+    std::array<int8_t, 16> emptyScores{};
+    aiMgr.restorePlayerFactionStanding(player, "", emptyScores, "world_a");
+    for (uint8_t faction = 0; faction < 16; ++faction) {
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, faction), 0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TestKillingMonsterOrAnimalLeavesHumanoidStandingUnchanged) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+    auto& eventMgr = EventManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9103, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.setPlayerHandle(player);
+
+    EntityHandle goblin = edm.createMonster(Vector2D(40.0f, 0.0f), "Goblin", "Scout");
+    EntityHandle overrideGoblin = edm.createMonster(
+        Vector2D(80.0f, 0.0f), "Goblin", "Scout", Sex::Unknown, 1);
+    EntityHandle deer = edm.createAnimal(Vector2D(120.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(goblin.isValid());
+    BOOST_REQUIRE(overrideGoblin.isValid());
+    BOOST_REQUIRE(deer.isValid());
+
+    const size_t goblinIdx = edm.getIndex(goblin);
+    const size_t overrideIdx = edm.getIndex(overrideGoblin);
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE(goblinIdx != SIZE_MAX);
+    BOOST_REQUIRE(overrideIdx != SIZE_MAX);
+    BOOST_REQUIRE(deerIdx != SIZE_MAX);
+
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(goblinIdx).faction, kMonsterFactionId);
+    BOOST_REQUIRE(edm.getCharacterDataByIndex(goblinIdx).category == CreatureCategory::Monster);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(overrideIdx).faction, 1);
+    BOOST_REQUIRE(edm.getCharacterDataByIndex(overrideIdx).category == CreatureCategory::Monster);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(deerIdx).faction, kAnimalFactionId);
+    BOOST_REQUIRE(edm.getCharacterDataByIndex(deerIdx).category == CreatureCategory::Animal);
+
+    BOOST_CHECK(aiMgr.getStance(kMonsterFactionId, 1) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getStance(1, kMonsterFactionId) == FactionStance::Neutral);
+    BOOST_CHECK(aiMgr.getStance(1, 0) == FactionStance::Neutral);
+
+    auto& deerChar = edm.getCharacterDataByIndex(deerIdx);
+    deerChar.health = 1000.0f;
+    deerChar.maxHealth = 1000.0f;
+    deerChar.armorDefense = 0.0f;
+    auto assault = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, player, deer, 10.0f);
+    eventMgr.dispatchEvent(assault, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(!assault->wasLethal());
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Theft, player, deer);
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Gift, player, deer);
+
+    auto standingUnchanged = [&]() {
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 1), 0);
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 2), 0);
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, kMonsterFactionId), 0);
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, kAnimalFactionId), 0);
+    };
+    standingUnchanged();
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(goblinIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(overrideIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    // One Assault lands the deer on Hostile, so that deer is now Layer_Enemy.
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT + AIManager::PLAYER_STANDING_THEFT_DELTA +
+            AIManager::PLAYER_STANDING_GIFT_DELTA);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(deerIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+
+    auto lethalHit = [&](EntityHandle victim) {
+        const size_t idx = edm.getIndex(victim);
+        BOOST_REQUIRE(idx != SIZE_MAX);
+        auto& character = edm.getCharacterDataByIndex(idx);
+        character.health = 5.0f;
+        character.armorDefense = 0.0f;
+        auto damage = std::make_shared<DamageEvent>(
+            EntityEventType::DamageIntent, player, victim, 50.0f);
+        eventMgr.dispatchEvent(damage, EventManager::DispatchMode::Immediate);
+        BOOST_REQUIRE(damage->wasLethal());
+    };
+
+    lethalHit(goblin);
+    lethalHit(overrideGoblin);
+    lethalHit(deer);
+    standingUnchanged();
+    BOOST_CHECK(aiMgr.getStance(kMonsterFactionId, 1) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getStance(1, kMonsterFactionId) == FactionStance::Neutral);
+    BOOST_CHECK(aiMgr.getStance(1, 0) == FactionStance::Neutral);
+
+    EntityHandle warrior = edm.createNPCWithRaceClass(
+        Vector2D(160.0f, 0.0f), "Human", "Warrior");
+    BOOST_REQUIRE(warrior.isValid());
+    const size_t warriorIdx = edm.getIndex(warrior);
+    BOOST_REQUIRE(warriorIdx != SIZE_MAX);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(warriorIdx).faction, 1);
+    BOOST_REQUIRE(edm.getCharacterDataByIndex(warriorIdx).category == CreatureCategory::NPC);
+
+    lethalHit(warrior);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 1), AIManager::PLAYER_STANDING_KILL_DELTA);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 2), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, kMonsterFactionId), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, kAnimalFactionId), 0);
+    BOOST_CHECK(aiMgr.getStance(kMonsterFactionId, 1) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getStance(1, kMonsterFactionId) == FactionStance::Neutral);
+    BOOST_CHECK(aiMgr.getStance(1, 0) == FactionStance::Neutral);
+}
+
+BOOST_AUTO_TEST_CASE(TestWildlifeScoreSeedsAndMovesPerCreature) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9201, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.setPlayerHandle(player);
+
+    EntityHandle wolfA = edm.createAnimal(Vector2D(40.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle wolfB = edm.createAnimal(Vector2D(80.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deerA = edm.createAnimal(Vector2D(120.0f, 0.0f), "Deer", "Adult");
+    EntityHandle deerB = edm.createAnimal(Vector2D(160.0f, 0.0f), "Deer", "Adult");
+    EntityHandle goblin = edm.createMonster(Vector2D(200.0f, 0.0f), "Goblin", "Scout");
+    EntityHandle overrideGoblin = edm.createMonster(
+        Vector2D(240.0f, 0.0f), "Goblin", "Scout", Sex::Unknown, 1);
+    BOOST_REQUIRE(wolfA.isValid());
+    BOOST_REQUIRE(wolfB.isValid());
+    BOOST_REQUIRE(deerA.isValid());
+    BOOST_REQUIRE(deerB.isValid());
+    BOOST_REQUIRE(goblin.isValid());
+    BOOST_REQUIRE(overrideGoblin.isValid());
+
+    const size_t wolfAIdx = edm.getIndex(wolfA);
+    const size_t wolfBIdx = edm.getIndex(wolfB);
+    const size_t deerAIdx = edm.getIndex(deerA);
+    const size_t deerBIdx = edm.getIndex(deerB);
+    const size_t goblinIdx = edm.getIndex(goblin);
+    const size_t overrideIdx = edm.getIndex(overrideGoblin);
+    BOOST_REQUIRE(wolfAIdx != SIZE_MAX);
+    BOOST_REQUIRE(wolfBIdx != SIZE_MAX);
+    BOOST_REQUIRE(deerAIdx != SIZE_MAX);
+    BOOST_REQUIRE(deerBIdx != SIZE_MAX);
+    BOOST_REQUIRE(goblinIdx != SIZE_MAX);
+    BOOST_REQUIRE(overrideIdx != SIZE_MAX);
+
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(wolfAIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfAIdx) == FactionStance::Hostile);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerAIdx), 0);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(deerAIdx) == FactionStance::Neutral);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(goblinIdx) == FactionStance::Hostile);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(goblinIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_NE(edm.getHotDataByIndex(deerAIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Gift, player, wolfA);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfAIdx) == FactionStance::Neutral);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(wolfAIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT + AIManager::PLAYER_STANDING_GIFT_DELTA);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfBIdx) == FactionStance::Hostile);
+    BOOST_CHECK_NE(edm.getHotDataByIndex(wolfAIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(wolfBIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Assault, player, deerA);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerAIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(deerAIdx) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(deerBIdx) == FactionStance::Neutral);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(deerAIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_NE(edm.getHotDataByIndex(deerBIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+
+    auto standingUnchanged = [&]() {
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 1), 0);
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 2), 0);
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, kMonsterFactionId), 0);
+        BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, kAnimalFactionId), 0);
+    };
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Kill, player, goblin);
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Theft, player, deerB);
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Gift, player, deerB);
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Assault, player, deerB);
+    standingUnchanged();
+
+    const int8_t overrideScoreBefore = aiMgr.getPlayerCreatureScore(overrideIdx);
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Gift, player, overrideGoblin);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 1), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(overrideIdx),
+        static_cast<int8_t>(overrideScoreBefore + AIManager::PLAYER_STANDING_GIFT_DELTA));
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(overrideIdx) == FactionStance::Neutral);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
@@ -1461,6 +1985,19 @@ struct AIManagerHarvestFixture : AIManagerEDMFixture {
         AIManager::Instance().update(0.016f);
     }
 
+    void fillInventoryWithOre(EntityHandle npc) const {
+        auto& edm = EntityDataManager::Instance();
+        const uint32_t inventory =
+            edm.getCharacterDataByIndex(edm.getIndex(npc)).inventoryIndex;
+        BOOST_REQUIRE(inventory != INVALID_INVENTORY_INDEX);
+        for (int chunk = 4096; chunk > 0; chunk /= 2) {
+            while (edm.canAddToInventory(inventory, oreHandle, chunk)) {
+                BOOST_REQUIRE(edm.addToInventory(inventory, oreHandle, chunk));
+            }
+        }
+        BOOST_REQUIRE(!edm.canAddToInventory(inventory, oreHandle, 1));
+    }
+
     VoidLight::ResourceHandle oreHandle{};
 };
 
@@ -1507,13 +2044,13 @@ BOOST_AUTO_TEST_CASE(HarvestableSnapshotClearedOnStateTransition) {
     BOOST_CHECK(!isDepleted(nodeFar));
 
     // Positive control: the same command committed without a transition depletes
-    // the node, resets need, and returns the forager to its origin behavior.
+    // the node, resets need, and restores the assign-time home role (Wander).
     // Pressure stays below FORAGE_ENTER_THRESHOLD so the Wander executor does not
-    // start foraging (and overwrite returnBehavior) in the same frame.
+    // start foraging in the same frame.
     NpcNeedData& need = edm.ensureNpcNeed(villagerIdx);
     need.pressure = 0.5f;
     need.failCount = 2;
-    need.returnBehavior = BehaviorType::Idle;
+    need.returnBehavior = BehaviorType::Idle; // diagnostic only; restore uses homeRole
     edm.getTransformByIndex(villagerIdx).position = Vector2D(100.0f, 100.0f);
     bus.enqueueHarvest(villager, villagerIdx, nodeNear, static_cast<uint32_t>(nearIdx));
     step();
@@ -1521,7 +2058,7 @@ BOOST_AUTO_TEST_CASE(HarvestableSnapshotClearedOnStateTransition) {
     BOOST_CHECK(!isDepleted(nodeFar));
     BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(villagerIdx), 0.0f);
     BOOST_CHECK_EQUAL(edm.npcNeedSidecar().get(static_cast<uint32_t>(villagerIdx))->failCount, 0);
-    BOOST_CHECK(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Idle);
+    BOOST_CHECK(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
     const uint32_t invIdx = edm.getCharacterDataByIndex(villagerIdx).inventoryIndex;
     BOOST_REQUIRE(invIdx != INVALID_INVENTORY_INDEX);
     BOOST_CHECK_EQUAL(edm.getInventoryQuantity(invIdx, oreHandle), 2);
@@ -1531,6 +2068,118 @@ BOOST_AUTO_TEST_CASE(HarvestableSnapshotClearedOnStateTransition) {
     BOOST_CHECK_EQUAL(ai.getHarvestableSnapshotRebuildCount(), rebuilds0 + 3);
     BOOST_REQUIRE_EQUAL(ai.getHarvestableSnapshot().size(), 1u);
     BOOST_CHECK(ai.getHarvestableSnapshot()[0].handle == nodeFar);
+}
+
+BOOST_AUTO_TEST_CASE(ActiveFullInventoryConsumesThenHarvests) {
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    auto& bus = VoidLight::AICommandBus::Instance();
+    auto& events = EventManager::Instance();
+
+    struct ResourceRecord {
+        EntityHandle owner;
+        VoidLight::ResourceHandle resource;
+        int delta;
+        std::string reason;
+    };
+    std::vector<ResourceRecord> resourceEvents;
+    events.registerHandler(EventTypeId::ResourceChange, [&](const EventData& data) {
+        if (const auto* change = dynamic_cast<const ResourceChangeEvent*>(data.event.get())) {
+            resourceEvents.push_back({change->getOwnerHandle(), change->getResourceHandle(),
+                change->getQuantityChange(), change->getChangeReason()});
+        }
+    });
+
+    const Vector2D nodePos(200.0f, 200.0f);
+    const EntityHandle node = createNode(nodePos);
+    const EntityHandle reserve = createNode(nodePos + Vector2D(200.0f, 0.0f));
+    const EntityHandle villager = edm.createNPCWithRaceClass(nodePos, "Human", "Villager");
+    BOOST_REQUIRE(villager.isValid());
+    const size_t villagerIdx = edm.getIndex(villager);
+    BOOST_REQUIRE(villagerIdx != SIZE_MAX);
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
+
+    fillInventoryWithOre(villager);
+    const uint32_t inventory = edm.getCharacterDataByIndex(villagerIdx).inventoryIndex;
+    const int oreFull = edm.getInventoryQuantity(inventory, oreHandle);
+
+    NpcNeedData& need = edm.ensureNpcNeed(villagerIdx);
+    need.pressure = 0.95f;
+    need.failCount = 4;
+    need.retryCooldown = 240.0f;
+
+    const size_t nodeIdx = edm.getIndex(node);
+    BOOST_REQUIRE(nodeIdx != SIZE_MAX);
+    bus.enqueueHarvest(villager, villagerIdx, node, static_cast<uint32_t>(nodeIdx));
+    ai.update(0.016f);
+    events.update();
+
+    BOOST_CHECK(isDepleted(node));
+    BOOST_CHECK(!isDepleted(reserve));
+    BOOST_CHECK_EQUAL(edm.getInventoryQuantity(inventory, oreHandle), oreFull);
+    BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(villagerIdx), 0.0f);
+    const NpcNeedData* after = edm.npcNeedSidecar().get(static_cast<uint32_t>(villagerIdx));
+    BOOST_REQUIRE(after != nullptr);
+    BOOST_CHECK_EQUAL(after->failCount, 0);
+    BOOST_CHECK_EQUAL(after->retryCooldown, 0.0f);
+    BOOST_CHECK(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
+
+    std::vector<ResourceRecord> oreEvents;
+    for (const auto& record : resourceEvents) {
+        if (record.owner == villager && record.resource == oreHandle) {
+            oreEvents.push_back(record);
+        }
+    }
+    BOOST_REQUIRE_EQUAL(oreEvents.size(), 2u);
+    BOOST_CHECK_EQUAL(oreEvents[0].reason, "consumed");
+    BOOST_CHECK_EQUAL(oreEvents[0].delta, -2);
+    BOOST_CHECK_EQUAL(oreEvents[1].reason, "harvested");
+    BOOST_CHECK_EQUAL(oreEvents[1].delta, 2);
+}
+
+BOOST_AUTO_TEST_CASE(BackgroundFullInventoryDoesNotConsume) {
+    auto& edm = EntityDataManager::Instance();
+    auto& background = BackgroundSimulationManager::Instance();
+
+    const float activeRadius = background.getActiveRadius();
+    const float backgroundRadius = background.getBackgroundRadius();
+    BOOST_REQUIRE_LT(activeRadius, backgroundRadius);
+    const Vector2D reference(0.0f, 0.0f);
+    const Vector2D npcPos((activeRadius + backgroundRadius) * 0.5f, 0.0f);
+    BOOST_REQUIRE_GT(npcPos.getX(), activeRadius);
+    BOOST_REQUIRE_LT(npcPos.getX(), backgroundRadius);
+
+    const EntityHandle node = createNode(npcPos);
+    const EntityHandle reserve = createNode(npcPos + Vector2D(200.0f, 0.0f));
+    const EntityHandle villager = edm.createNPCWithRaceClass(npcPos, "Human", "Villager");
+    BOOST_REQUIRE(villager.isValid());
+    const size_t villagerIdx = edm.getIndex(villager);
+    BOOST_REQUIRE(villagerIdx != SIZE_MAX);
+    BOOST_REQUIRE(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
+
+    fillInventoryWithOre(villager);
+    const uint32_t inventory = edm.getCharacterDataByIndex(villagerIdx).inventoryIndex;
+    const int oreFull = edm.getInventoryQuantity(inventory, oreHandle);
+
+    NpcNeedData& need = edm.ensureNpcNeed(villagerIdx);
+    const float seededPressure = 0.50f;
+    const float seededCooldown = 12.0f;
+    need.pressure = seededPressure;
+    need.retryCooldown = seededCooldown;
+
+    const float tick = 1.0f / background.getUpdateRate();
+    background.invalidateTiers();
+    background.update(reference, tick);
+
+    BOOST_CHECK(edm.getHotDataByIndex(villagerIdx).tier == SimulationTier::Background);
+    BOOST_CHECK(edm.getBehaviorConfigRef(villagerIdx).type == BehaviorType::Wander);
+    BOOST_CHECK(!isDepleted(node));
+    BOOST_CHECK(!isDepleted(reserve));
+    BOOST_CHECK_EQUAL(edm.getInventoryQuantity(inventory, oreHandle), oreFull);
+    const float expectedPressure = std::min(
+        1.0f, seededPressure + Behaviors::NEED_PRESSURE_PER_SECOND * tick);
+    BOOST_CHECK_CLOSE(need.pressure, expectedPressure, 0.01f);
+    BOOST_CHECK_CLOSE(need.retryCooldown, seededCooldown - tick, 0.01f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

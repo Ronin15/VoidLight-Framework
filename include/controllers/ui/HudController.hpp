@@ -11,16 +11,18 @@
  * @brief State-scoped owner of the gameplay action HUD
  *
  * HudController owns the action HUD subtree: player HP/SP bars, combat target
- * frame, optional hotbar, and harvest progress. It creates those widgets via
- * UIManager primitives, updates them with dirty-flag setValue/setText/visibility,
- * and exposes setVisible() for pause/resume of its subtree.
+ * frame, optional hotbar, harvest progress, and the gameplay minimap. It
+ * creates those widgets via UIManager primitives, updates them with dirty-flag
+ * setValue/setText/visibility, and exposes setVisible() for pause/resume of
+ * its subtree. Pause hides the minimap through that same call.
  *
  * Session chrome (event_log, time_label, fps) stays on GamePlayState.
  * Inventory and trade stay on their controllers. UIManager is the widget service.
  *
  * initializeActionHUD() is required for vitals/target/harvest widgets.
- * initializeHotbarUI() remains optional. Both are idempotent. There is no
- * destroyActionHUD(); UIManager state-transition cleanup removes widgets.
+ * initializeHotbarUI() remains optional. initializeMinimap() is separate and
+ * idempotent. There is no destroyActionHUD(); UIManager state-transition
+ * cleanup removes widgets.
  *
  * Ownership: ControllerRegistry owns the controller instance.
  */
@@ -30,8 +32,11 @@
 #include "entities/EntityHandle.hpp"
 #include "utils/ResourceHandle.hpp"
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <vector>
 
 class Player;
 
@@ -50,11 +55,8 @@ public:
     [[nodiscard]] std::string_view getName() const override { return "HudController"; }
     void update(float deltaTime) override;
 
-    [[nodiscard]] bool hasActiveTarget() const;
-    [[nodiscard]] float getTargetHealth() const;
-    [[nodiscard]] const std::string& getTargetLabel() const { return m_targetLabel; }
-
     void initializeActionHUD();
+    void initializeMinimap();
     void setVisible(bool visible);
     void setHarvestProgress(bool active, float progress01);
 
@@ -71,20 +73,28 @@ public:
     void refreshHotbarUI();
 
     static constexpr size_t HOTBAR_SLOT_COUNT = 9;
-    static constexpr const char* HOTBAR_PANEL_ID = "hotbar_panel";
+    static constexpr std::string_view HOTBAR_PANEL_ID = "hotbar_panel";
     static std::string hotbarSlotId(size_t i);
 
-    static constexpr const char* HEALTH_LABEL_ID = "hud_health_label";
-    static constexpr const char* HEALTH_BAR_ID = "hud_health_bar";
-    static constexpr const char* STAMINA_LABEL_ID = "hud_stamina_label";
-    static constexpr const char* STAMINA_BAR_ID = "hud_stamina_bar";
-    static constexpr const char* TARGET_NAME_ID = "hud_target_name";
-    static constexpr const char* TARGET_HP_LABEL_ID = "hud_target_hp_label";
-    static constexpr const char* TARGET_HEALTH_BAR_ID = "hud_target_health";
-    static constexpr const char* HARVEST_LABEL_ID = "hud_harvest_label";
-    static constexpr const char* HARVEST_BAR_ID = "hud_harvest_bar";
+    static constexpr std::string_view HEALTH_LABEL_ID = "hud_health_label";
+    static constexpr std::string_view HEALTH_BAR_ID = "hud_health_bar";
+    static constexpr std::string_view STAMINA_LABEL_ID = "hud_stamina_label";
+    static constexpr std::string_view STAMINA_BAR_ID = "hud_stamina_bar";
+    static constexpr std::string_view TARGET_NAME_ID = "hud_target_name";
+    static constexpr std::string_view TARGET_HP_LABEL_ID = "hud_target_hp_label";
+    static constexpr std::string_view TARGET_HEALTH_BAR_ID = "hud_target_health";
+    static constexpr std::string_view HARVEST_LABEL_ID = "hud_harvest_label";
+    static constexpr std::string_view HARVEST_BAR_ID = "hud_harvest_bar";
+
+    static constexpr std::string_view MINIMAP_PANEL_ID = "hud_minimap_panel";
+    static constexpr std::string_view MINIMAP_PLAYER_ID = "hud_minimap_player";
+    static constexpr int MINIMAP_CELL_COUNT = 81;
+    static constexpr int MINIMAP_DOT_COUNT = 16;
+    static std::string_view minimapCellId(int index);
+    static std::string_view minimapDotId(int index);
 
 private:
+    [[nodiscard]] bool hasActiveTarget() const;
     void onCombatEvent(const EventData& data);
     void onResourceChange(const EventData& data);
     void clearTarget();
@@ -92,6 +102,11 @@ private:
     void applyPlayerVitalsWidgets();
     void applyTargetWidgets();
     void applyHarvestWidgets();
+    void applyMinimap();
+    void syncMinimapDiscovery(bool chunkChanged, bool markFlipped);
+    void applyMinimapCells(int originX, int originY);
+    void applyMinimapDots(int originX, int originY, int playerChunkX, int playerChunkY);
+    void applyMinimapMarker(int originX, int originY, int tileX, int tileY);
     void setHotbarVisible(bool visible);
     void applyHotbarSelectionStyling();
     bool activateHotbarItem(VoidLight::ResourceHandle handle);
@@ -123,6 +138,43 @@ private:
     float m_harvestProgress{0.0f};
     bool m_lastHarvestVisible{false};
     float m_lastHarvestProgress{-1.0f};
+
+    struct MinimapSettlementCache {
+        uint32_t id{0};
+        int centerTileX{0};
+        int centerTileY{0};
+        uint8_t faction{0};
+    };
+
+    struct MinimapDotCache {
+        int8_t colorKey{-1};
+        int8_t visible{-1};
+        int chunkX{0};
+        int chunkY{0};
+        int originX{0};
+        int originY{0};
+    };
+
+    bool m_minimapCreated{false};
+    bool m_minimapForceApply{false};
+    bool m_haveMinimapSample{false};
+    bool m_discoveryReady{false};
+    int m_lastMinimapTileX{0};
+    int m_lastMinimapTileY{0};
+    int m_lastPlayerChunkX{0};
+    int m_lastPlayerChunkY{0};
+    int m_markerOffsetX{0};
+    int m_markerOffsetY{0};
+    bool m_markerPlaced{false};
+    uint64_t m_cachedWorldVersion{0};
+    std::string m_minimapWorldId;
+    int m_discoveryChunksX{0};
+    int m_discoveryChunksY{0};
+    std::vector<uint8_t> m_discoveryBytes;
+    std::vector<MinimapSettlementCache> m_minimapSettlements;
+    std::array<int8_t, MINIMAP_CELL_COUNT> m_cellVisible{};
+    std::array<int8_t, MINIMAP_CELL_COUNT> m_cellExplored{};
+    std::array<MinimapDotCache, MINIMAP_DOT_COUNT> m_dotSlots{};
 };
 
 #endif // HUD_CONTROLLER_HPP

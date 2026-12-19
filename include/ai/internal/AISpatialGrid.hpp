@@ -21,15 +21,20 @@
 class AISpatialGrid {
 public:
     struct Entry {
-        size_t edmIndex;
+        size_t edmIndex{0};
         Vector2D position;
+        uint8_t faction{0};
+        uint8_t tier{0};
+        bool tracked{false};
+        bool hasMemory{false};
     };
 
     // Rebuild the grid from active entity indices.
-    // getPos(edmIndex) must return the entity's current position.
-    // Called once per frame on main thread before batch processing.
-    template <typename PositionGetter>
-    void rebuild(const std::vector<size_t>& activeIndices, PositionGetter&& getPos) {
+    // fillEntry(edmIndex) must return the entity's current Entry payload,
+    // including position. Called once per frame on main thread before batch
+    // processing.
+    template <typename EntryFiller>
+    void rebuild(const std::vector<size_t>& activeIndices, EntryFiller&& fillEntry) {
         const size_t count = activeIndices.size();
         m_entryCount = 0;
         if (count == 0) return;
@@ -45,13 +50,13 @@ public:
         // Ensure staging buffers have capacity
         if (m_tempKeys.size() < count) {
             m_tempKeys.resize(count);
-            m_tempPositions.resize(count);
+            m_tempEntries.resize(count);
         }
 
-        // Cache positions and compute cell keys (single pass over EDM data)
+        // Cache entry payload and compute cell keys (single pass over EDM data)
         for (size_t i = 0; i < count; ++i) {
-            m_tempPositions[i] = getPos(activeIndices[i]);
-            m_tempKeys[i] = cellKey(m_tempPositions[i]);
+            m_tempEntries[i] = fillEntry(activeIndices[i]);
+            m_tempKeys[i] = cellKey(m_tempEntries[i].position);
         }
 
         // Ensure hash table capacity (load factor < 0.5 for fast probing)
@@ -86,17 +91,16 @@ public:
         for (size_t i = 0; i < count; ++i) {
             auto& slot = find(m_tempKeys[i]);
             uint32_t idx = slot.start + slot.count++;
-            m_entries[idx] = {activeIndices[i], m_tempPositions[i]};
+            m_entries[idx] = m_tempEntries[i];
         }
 
         m_entryCount = count;
     }
 
-    // Query all edmIndices within radius of center. O(K) where K = nearby entities.
+    // Visit every entry within radius of center. O(K) where K = nearby entities.
     // Thread-safe for concurrent reads (no mutation after rebuild).
-    void queryRadius(const Vector2D& center, float radius,
-        std::vector<size_t>& outEdmIndices) const {
-        outEdmIndices.clear();
+    template <typename Visitor>
+    void queryRadius(const Vector2D& center, float radius, Visitor&& visitor) const {
         if (m_entryCount == 0) return;
 
         const float radiusSq = radius * radius;
@@ -120,11 +124,21 @@ public:
                     float dx = e->position.getX() - center.getX();
                     float dy = e->position.getY() - center.getY();
                     if (dx * dx + dy * dy <= radiusSq) {
-                        outEdmIndices.push_back(e->edmIndex);
+                        visitor(*e);
                     }
                 }
             }
         }
+    }
+
+    // Query all edmIndices within radius of center. O(K) where K = nearby entities.
+    // Thread-safe for concurrent reads (no mutation after rebuild).
+    void queryRadius(const Vector2D& center, float radius,
+        std::vector<size_t>& outEdmIndices) const {
+        outEdmIndices.clear();
+        queryRadius(center, radius, [&outEdmIndices](const Entry& entry) {
+            outEdmIndices.push_back(entry.edmIndex);
+        });
     }
 
     void clear() {
@@ -226,7 +240,7 @@ private:
 
     // Staging buffers (reused across frames)
     std::vector<uint64_t> m_tempKeys;
-    std::vector<Vector2D> m_tempPositions;
+    std::vector<Entry> m_tempEntries;
     std::vector<uint32_t> m_usedSlots; // Indices of occupied slots this frame
 };
 

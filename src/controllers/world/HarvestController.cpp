@@ -194,7 +194,8 @@ void HarvestController::completeHarvest() {
     }
 
     // Shared depletion path (generation check, EDM depletion, WRM version,
-    // HarvestResourceEvent, ScarcityEvent). The player may take the last node.
+    // HarvestResourceEvent). ScarcityEvent follows the cell-edge contract.
+    // The player may take the last node.
     const auto yield = VoidLight::HarvestCommit::commit(
         m_currentTarget, player->getHandle(), 0);
     if (!yield) {

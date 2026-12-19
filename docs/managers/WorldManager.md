@@ -6,8 +6,9 @@
 
 `WorldManager` owns the active world, chunk-oriented rendering setup, world
 generation/loading, and coordinates harvest/NPC populate helpers. Harvest spawn
-policy lives in `WorldHarvestInit`; NPC spawn policy lives in `WorldPopulation`
-and `spawnNpc`. Registry and settlement queries stay on WorldManager.
+policy lives in `WorldHarvestInit`; spawn policy lives in `WorldPopulation`
+and the `spawnNpc` / `spawnMonster` / `spawnAnimal` helpers. Registry and
+settlement queries stay on WorldManager.
 
 ## Responsibilities
 
@@ -15,8 +16,8 @@ and `spawnNpc`. Registry and settlement queries stay on WorldManager.
 - expose world bounds and dimensions
 - coordinate chunk cache invalidation and season-driven tile refresh
 - initialize harvestable/resource entities for the active world (`WorldHarvestInit`)
-- populate settlement NPCs after resource init (`WorldPopulation` / `spawnNpc`, keyed by `worldId`)
-- destroy that world's harvestables then enqueue populated NPCs on unload
+- populate settlement NPCs, wilderness Warriors, and capped wildlife after resource init (`WorldPopulation` / spawn helpers, keyed by `worldId`)
+- destroy that world's harvestables then enqueue populated NPCs, including wildlife, on unload
 - set the active world explicitly on `WorldResourceManager`
 
 ## Active World Handoff
@@ -71,7 +72,7 @@ Some resources are still distributed by biome or elevation when no dedicated til
 
 `loadNewWorld` calls `populateWorldEntities()` immediately after
 `WorldHarvestInit::initialize`, still under `m_worldMutex`. Population is a
-load-time helper (`WorldPopulation` + `spawnNpc`), not a manager singleton and
+load-time helper (`WorldPopulation` + spawn helpers), not a manager singleton and
 not a `GamePlayState` tile loop.
 
 - `WorldGenerationConfig::populate` (default `true`) gates the call. `false`
@@ -85,6 +86,10 @@ not a `GamePlayState` tile loop.
 - Sparse forest/haunted wilderness (Human/Warrior, faction 1) pass empty
   `behaviorOverride` so class Chase is home role. They are not Hostile until
   combat/theft writes stance. Do not change Warrior `suggestedBehavior` in JSON.
+- After Warriors, populate places capped wildlife: at most 32 Adult animals
+  on plains/forest/swamp and 16 Scout monsters on forest/haunted, still
+  inside the shared 256. Wilderness monsters are loaded types except Dragon
+  and Boss. Details: [World Population](../world/WorldPopulation.md).
 - Total populated NPCs are capped at 256 per `worldId`.
 - Default simulation tier is Active; `BackgroundSimulationManager` retier
   after the player exists. Populate does not assign tiers from camera/player.
@@ -102,6 +107,15 @@ not a `GamePlayState` tile loop.
   `getPopulatedNpcCount(worldId)` for the populate registry; `getSettlements()`,
   `findSettlementAtTile`, and `findSettlementAtPixel` for the current world
   (same current-world rule as `getTileCopyAt`).
+- Discovery bits live on `WorldData`, not in this manager. `loadNewWorld`
+  allocates them in `WorldGenerator::generateNoiseMaps` immediately after the
+  tile grid. `unloadWorldLocked` calls `clearDiscovery()` (zeroes the bytes,
+  keeps capacity and chunk dimensions) and then destroys the world pointer.
+  Pause does not unload.
+- Forwarders, next to `getSettlements`: `markPlayerDiscovery` (exclusive lock),
+  `copyDiscovery` (shared lock), `restoreDiscovery` (exclusive lock). They do
+  not walk neighbors. The 3×3 mark is `WorldData::markExploredNeighborhood`.
+  `SaveGameManager` does not call these; the caller copies or restores.
 - Debug `R` Warriors spawned from `GamePlayState` via `spawnNpc` are not
   registered in the populated-NPC map. `R` drops the player's standing with
   faction 1 to `AIManager::PLAYER_STANDING_MIN` (`adjustPlayerStanding`) so the
@@ -119,6 +133,19 @@ are not in the save.
 
 - GPU path records tile sprites directly; chunk textures are not used for scene submission.
 - Season changes update cached texture IDs and invalidate relevant chunk work.
+
+## Tile harvest restore
+
+`handleHarvestResource` clears `obstacleType` and `resourceHandle` only when the
+tile had an obstacle, and returns false for EDM-only nodes. `GamePlayState`'s
+transient Harvest handler is the only removal caller.
+
+`restoreHarvestObstacle(x, y, obstacle, resource)` writes a snapshotted obstacle
+back through `applyTileUpdateLocked` (deferred `TileChanged`). It returns false
+when uninitialized, the position is invalid, or `obstacle` is `NONE`.
+`update()` stays empty. `HarvestRespawn::clear()` runs from
+`prepareForStateTransition` and from `unloadWorldLocked` after
+`destroyHarvestablesForWorld`.
 
 ## Event Notes
 
