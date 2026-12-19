@@ -1180,7 +1180,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: `ai_manager_edm_integration_tests`, `behavior_functionality_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Complete. Same-kind witnesses within 250 px take half of the victim's applied score change; humanoid standing stays unchanged. Gate: `ninja -C build`; `ai_manager_edm_integration_tests` (68 cases); `behavior_functionality_tests` (145 cases).
+Status: Complete. Same-kind witnesses within 250 px take half of the victim's applied score change; humanoid standing stays unchanged. Committed as `2b0ae17e`. Gate: `ninja -C build`; `ai_manager_edm_integration_tests` (68 cases); `behavior_functionality_tests` (145 cases).
 
 ## Slice 18: Coarse encounters
 
