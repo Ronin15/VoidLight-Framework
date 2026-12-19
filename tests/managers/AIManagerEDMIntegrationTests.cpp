@@ -1620,13 +1620,14 @@ BOOST_AUTO_TEST_CASE(TestWildlifeScoreSeedsAndMovesPerCreature) {
     BOOST_REQUIRE(player.isValid());
     aiMgr.setPlayerHandle(player);
 
+    const float farOffset = AIManager::PLAYER_INCIDENT_WITNESS_RADIUS + 50.0f;
     EntityHandle wolfA = edm.createAnimal(Vector2D(40.0f, 0.0f), "Wolf", "Adult");
-    EntityHandle wolfB = edm.createAnimal(Vector2D(80.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle wolfB = edm.createAnimal(Vector2D(40.0f + farOffset, 0.0f), "Wolf", "Adult");
     EntityHandle deerA = edm.createAnimal(Vector2D(120.0f, 0.0f), "Deer", "Adult");
-    EntityHandle deerB = edm.createAnimal(Vector2D(160.0f, 0.0f), "Deer", "Adult");
+    EntityHandle deerB = edm.createAnimal(Vector2D(120.0f, farOffset), "Deer", "Adult");
     EntityHandle goblin = edm.createMonster(Vector2D(200.0f, 0.0f), "Goblin", "Scout");
     EntityHandle overrideGoblin = edm.createMonster(
-        Vector2D(240.0f, 0.0f), "Goblin", "Scout", Sex::Unknown, 1);
+        Vector2D(200.0f, farOffset), "Goblin", "Scout", Sex::Unknown, 1);
     BOOST_REQUIRE(wolfA.isValid());
     BOOST_REQUIRE(wolfB.isValid());
     BOOST_REQUIRE(deerA.isValid());
@@ -1691,6 +1692,290 @@ BOOST_AUTO_TEST_CASE(TestWildlifeScoreSeedsAndMovesPerCreature) {
     BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(overrideIdx),
         static_cast<int8_t>(overrideScoreBefore + AIManager::PLAYER_STANDING_GIFT_DELTA));
     BOOST_CHECK(aiMgr.getPlayerCreatureRelation(overrideIdx) == FactionStance::Neutral);
+}
+
+BOOST_AUTO_TEST_CASE(TestWitnessedKillMovesNearbySameKindScore) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9401, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.setPlayerHandle(player);
+
+    EntityHandle victimDeer = edm.createAnimal(Vector2D(40.0f, 0.0f), "Deer", "Adult");
+    EntityHandle nearbyDeer = edm.createAnimal(Vector2D(80.0f, 0.0f), "Deer", "Adult");
+    EntityHandle farDeer = edm.createAnimal(
+        Vector2D(40.0f + AIManager::PLAYER_INCIDENT_WITNESS_RADIUS + 50.0f, 0.0f),
+        "Deer", "Adult");
+    EntityHandle nearbyWolf = edm.createAnimal(Vector2D(40.0f, 40.0f), "Wolf", "Adult");
+    EntityHandle warrior = edm.createNPCWithRaceClass(
+        Vector2D(120.0f, 0.0f), "Human", "Warrior");
+    BOOST_REQUIRE(victimDeer.isValid());
+    BOOST_REQUIRE(nearbyDeer.isValid());
+    BOOST_REQUIRE(farDeer.isValid());
+    BOOST_REQUIRE(nearbyWolf.isValid());
+    BOOST_REQUIRE(warrior.isValid());
+
+    const size_t nearbyDeerIdx = edm.getIndex(nearbyDeer);
+    const size_t farDeerIdx = edm.getIndex(farDeer);
+    const size_t nearbyWolfIdx = edm.getIndex(nearbyWolf);
+    BOOST_REQUIRE(nearbyDeerIdx != SIZE_MAX);
+    BOOST_REQUIRE(farDeerIdx != SIZE_MAX);
+    BOOST_REQUIRE(nearbyWolfIdx != SIZE_MAX);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterDataByIndex(edm.getIndex(warrior)).faction, 1);
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Kill, player, victimDeer);
+
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(nearbyDeerIdx),
+        AIManager::PLAYER_STANDING_KILL_DELTA / 2);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(nearbyDeerIdx) == FactionStance::Neutral);
+    BOOST_CHECK_NE(edm.getHotDataByIndex(nearbyDeerIdx).collisionLayers,
+        CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(farDeerIdx), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(nearbyWolfIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 1), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 2), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, kMonsterFactionId), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, kAnimalFactionId), 0);
+    BOOST_CHECK(aiMgr.getStance(1, 0) == FactionStance::Neutral);
+    BOOST_CHECK(aiMgr.getStance(kMonsterFactionId, 1) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getStance(1, kMonsterFactionId) == FactionStance::Neutral);
+    BOOST_CHECK(aiMgr.getStance(kAnimalFactionId, 1) == FactionStance::Neutral);
+}
+
+BOOST_AUTO_TEST_CASE(TestWitnessedGiftMovesNearbyWolfCollision) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9402, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.setPlayerHandle(player);
+
+    EntityHandle wolfA = edm.createAnimal(Vector2D(40.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle wolfB = edm.createAnimal(Vector2D(80.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle wolfFar = edm.createAnimal(
+        Vector2D(40.0f + AIManager::PLAYER_INCIDENT_WITNESS_RADIUS + 50.0f, 0.0f),
+        "Wolf", "Adult");
+    BOOST_REQUIRE(wolfA.isValid());
+    BOOST_REQUIRE(wolfB.isValid());
+    BOOST_REQUIRE(wolfFar.isValid());
+
+    const size_t wolfAIdx = edm.getIndex(wolfA);
+    const size_t wolfBIdx = edm.getIndex(wolfB);
+    const size_t wolfFarIdx = edm.getIndex(wolfFar);
+    BOOST_REQUIRE(wolfAIdx != SIZE_MAX);
+    BOOST_REQUIRE(wolfBIdx != SIZE_MAX);
+    BOOST_REQUIRE(wolfFarIdx != SIZE_MAX);
+
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(wolfAIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(wolfBIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfAIdx) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfBIdx) == FactionStance::Hostile);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(wolfAIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(wolfBIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Gift, player, wolfA);
+
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(wolfAIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT + AIManager::PLAYER_STANDING_GIFT_DELTA);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfAIdx) == FactionStance::Neutral);
+    BOOST_CHECK_NE(edm.getHotDataByIndex(wolfAIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(wolfBIdx),
+        static_cast<int8_t>(AIManager::PLAYER_STANDING_HOSTILE_AT +
+            AIManager::PLAYER_STANDING_GIFT_DELTA / 2));
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfBIdx) == FactionStance::Neutral);
+    BOOST_CHECK_NE(edm.getHotDataByIndex(wolfBIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(wolfFarIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(wolfFarIdx) == FactionStance::Hostile);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(wolfFarIdx).collisionLayers,
+        CollisionLayer::Layer_Enemy);
+}
+
+BOOST_AUTO_TEST_CASE(TestWitnessedAssaultUsesAppliedWildlifeDelta) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9403, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.setPlayerHandle(player);
+
+    EntityHandle deerA = edm.createAnimal(Vector2D(40.0f, 0.0f), "Deer", "Adult");
+    EntityHandle deerB = edm.createAnimal(Vector2D(80.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(deerA.isValid());
+    BOOST_REQUIRE(deerB.isValid());
+
+    const size_t deerAIdx = edm.getIndex(deerA);
+    const size_t deerBIdx = edm.getIndex(deerB);
+    BOOST_REQUIRE(deerAIdx != SIZE_MAX);
+    BOOST_REQUIRE(deerBIdx != SIZE_MAX);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerAIdx), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerBIdx), 0);
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Assault, player, deerA);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerAIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(deerAIdx) == FactionStance::Hostile);
+    BOOST_CHECK_EQUAL(edm.getHotDataByIndex(deerAIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerBIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT / 2);
+    BOOST_CHECK(aiMgr.getPlayerCreatureRelation(deerBIdx) == FactionStance::Neutral);
+    BOOST_CHECK_NE(edm.getHotDataByIndex(deerBIdx).collisionLayers, CollisionLayer::Layer_Enemy);
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Assault, player, deerA);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerAIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerBIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT / 2);
+}
+
+BOOST_AUTO_TEST_CASE(TestWitnessedAssaultAfterGiftKeepsTrueAppliedDrop) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9407, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.setPlayerHandle(player);
+
+    EntityHandle deerA = edm.createAnimal(Vector2D(40.0f, 0.0f), "Deer", "Adult");
+    EntityHandle deerB = edm.createAnimal(Vector2D(80.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(deerA.isValid());
+    BOOST_REQUIRE(deerB.isValid());
+
+    const size_t deerAIdx = edm.getIndex(deerA);
+    const size_t deerBIdx = edm.getIndex(deerB);
+    BOOST_REQUIRE(deerAIdx != SIZE_MAX);
+    BOOST_REQUIRE(deerBIdx != SIZE_MAX);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerAIdx), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerBIdx), 0);
+
+    for (int gift = 0; gift < 8; ++gift) {
+        if (aiMgr.getPlayerCreatureScore(deerAIdx) > 78) {
+            break;
+        }
+        aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Gift, player, deerA);
+    }
+    const int victimBefore = aiMgr.getPlayerCreatureScore(deerAIdx);
+    BOOST_REQUIRE_GT(victimBefore, 78);
+
+    const int nearbyBefore = aiMgr.getPlayerCreatureScore(deerBIdx);
+    const int applied = static_cast<int>(AIManager::PLAYER_STANDING_HOSTILE_AT) - victimBefore;
+    const int witnessDelta =
+        (applied * AIManager::PLAYER_INCIDENT_WITNESS_NUMERATOR) /
+        AIManager::PLAYER_INCIDENT_WITNESS_DENOMINATOR;
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Assault, player, deerA);
+
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerAIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerBIdx), nearbyBefore + witnessDelta);
+    BOOST_CHECK_LT(witnessDelta, 0);
+}
+
+BOOST_AUTO_TEST_CASE(TestWitnessedIncidentReachesHibernatedWithoutWaking) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9404, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.setPlayerHandle(player);
+
+    EntityHandle victimDeer = edm.createAnimal(Vector2D(40.0f, 0.0f), "Deer", "Adult");
+    EntityHandle nearbyDeer = edm.createAnimal(Vector2D(80.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(victimDeer.isValid());
+    BOOST_REQUIRE(nearbyDeer.isValid());
+
+    const size_t nearbyDeerIdx = edm.getIndex(nearbyDeer);
+    BOOST_REQUIRE(nearbyDeerIdx != SIZE_MAX);
+    edm.setSimulationTier(nearbyDeer, SimulationTier::Hibernated);
+    BOOST_REQUIRE(edm.getHotDataByIndex(nearbyDeerIdx).tier == SimulationTier::Hibernated);
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Kill, player, victimDeer);
+
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(nearbyDeerIdx),
+        AIManager::PLAYER_STANDING_KILL_DELTA / 2);
+    BOOST_CHECK(edm.getHotDataByIndex(nearbyDeerIdx).tier == SimulationTier::Hibernated);
+}
+
+BOOST_AUTO_TEST_CASE(TestWitnessedKillFromCombatHandler) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+    auto& eventMgr = EventManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9405, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.setPlayerHandle(player);
+
+    EntityHandle victimDeer = edm.createAnimal(Vector2D(40.0f, 0.0f), "Deer", "Adult");
+    EntityHandle nearbyDeer = edm.createAnimal(Vector2D(80.0f, 0.0f), "Deer", "Adult");
+    EntityHandle farDeer = edm.createAnimal(
+        Vector2D(40.0f + AIManager::PLAYER_INCIDENT_WITNESS_RADIUS + 50.0f, 0.0f),
+        "Deer", "Adult");
+    EntityHandle nearbyWolf = edm.createAnimal(Vector2D(40.0f, 40.0f), "Wolf", "Adult");
+    EntityHandle warrior = edm.createNPCWithRaceClass(
+        Vector2D(120.0f, 0.0f), "Human", "Warrior");
+    BOOST_REQUIRE(victimDeer.isValid());
+    BOOST_REQUIRE(nearbyDeer.isValid());
+    BOOST_REQUIRE(farDeer.isValid());
+    BOOST_REQUIRE(nearbyWolf.isValid());
+    BOOST_REQUIRE(warrior.isValid());
+
+    const size_t victimIdx = edm.getIndex(victimDeer);
+    const size_t nearbyDeerIdx = edm.getIndex(nearbyDeer);
+    const size_t farDeerIdx = edm.getIndex(farDeer);
+    const size_t nearbyWolfIdx = edm.getIndex(nearbyWolf);
+    BOOST_REQUIRE(victimIdx != SIZE_MAX);
+    BOOST_REQUIRE(nearbyDeerIdx != SIZE_MAX);
+    BOOST_REQUIRE(farDeerIdx != SIZE_MAX);
+    BOOST_REQUIRE(nearbyWolfIdx != SIZE_MAX);
+
+    auto& victimChar = edm.getCharacterDataByIndex(victimIdx);
+    victimChar.health = 5.0f;
+    victimChar.armorDefense = 0.0f;
+    auto damage = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, player, victimDeer, 50.0f);
+    eventMgr.dispatchEvent(damage, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(damage->wasLethal());
+
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(nearbyDeerIdx),
+        AIManager::PLAYER_STANDING_KILL_DELTA / 2);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(farDeerIdx), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(nearbyWolfIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 1), 0);
+}
+
+BOOST_AUTO_TEST_CASE(TestHumanoidIncidentDoesNotWitnessWildlife) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle player = edm.registerPlayer(9406, Vector2D(0.0f, 0.0f));
+    BOOST_REQUIRE(player.isValid());
+    aiMgr.setPlayerHandle(player);
+
+    EntityHandle warrior = edm.createNPCWithRaceClass(
+        Vector2D(40.0f, 0.0f), "Human", "Warrior");
+    EntityHandle nearbyDeer = edm.createAnimal(Vector2D(80.0f, 0.0f), "Deer", "Adult");
+    EntityHandle nearbyWolf = edm.createAnimal(Vector2D(40.0f, 40.0f), "Wolf", "Adult");
+    BOOST_REQUIRE(warrior.isValid());
+    BOOST_REQUIRE(nearbyDeer.isValid());
+    BOOST_REQUIRE(nearbyWolf.isValid());
+
+    const size_t deerIdx = edm.getIndex(nearbyDeer);
+    const size_t wolfIdx = edm.getIndex(nearbyWolf);
+    BOOST_REQUIRE(deerIdx != SIZE_MAX);
+    BOOST_REQUIRE(wolfIdx != SIZE_MAX);
+
+    aiMgr.recordPlayerIncident(AIManager::PlayerIncident::Gift, player, warrior);
+
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(deerIdx), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(wolfIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(player, 1),
+        AIManager::PLAYER_STANDING_GIFT_DELTA);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

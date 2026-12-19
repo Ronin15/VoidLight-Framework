@@ -3225,6 +3225,59 @@ BOOST_AUTO_TEST_CASE(TestChaseDoesNotEngageNeutralDeerPlayerInRange) {
     BOOST_CHECK(edm.getMemoryData(deerIdx).lastTarget != playerEntity->getHandle());
 }
 
+BOOST_AUTO_TEST_CASE(TestKillingDeerWitnessesNearbyDeerOnly) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+    auto& eventMgr = EventManager::Instance();
+
+    const EntityHandle playerHandle = playerEntity->getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    aiMgr.setPlayerHandle(playerHandle);
+
+    // Far from the fixture guards. Nearby deer is inside the witness radius;
+    // far deer is beyond it.
+    const Vector2D origin(1600.0f, 1600.0f);
+    const EntityHandle victimDeer = edm.createAnimal(origin, "Deer", "Adult");
+    const EntityHandle nearbyDeer =
+        edm.createAnimal(origin + Vector2D(40.0f, 0.0f), "Deer", "Adult");
+    const EntityHandle farDeer = edm.createAnimal(
+        origin + Vector2D(AIManager::PLAYER_INCIDENT_WITNESS_RADIUS + 50.0f, 0.0f),
+        "Deer", "Adult");
+    const EntityHandle nearbyWolf =
+        edm.createAnimal(origin + Vector2D(0.0f, 40.0f), "Wolf", "Adult");
+    const EntityHandle warrior = edm.createNPCWithRaceClass(
+        origin + Vector2D(80.0f, 0.0f), "Human", "Warrior");
+    BOOST_REQUIRE(victimDeer.isValid());
+    BOOST_REQUIRE(nearbyDeer.isValid());
+    BOOST_REQUIRE(farDeer.isValid());
+    BOOST_REQUIRE(nearbyWolf.isValid());
+    BOOST_REQUIRE(warrior.isValid());
+
+    const size_t victimIdx = edm.getIndex(victimDeer);
+    const size_t nearbyDeerIdx = edm.getIndex(nearbyDeer);
+    const size_t farDeerIdx = edm.getIndex(farDeer);
+    const size_t nearbyWolfIdx = edm.getIndex(nearbyWolf);
+    BOOST_REQUIRE(victimIdx != SIZE_MAX);
+    BOOST_REQUIRE(nearbyDeerIdx != SIZE_MAX);
+    BOOST_REQUIRE(farDeerIdx != SIZE_MAX);
+    BOOST_REQUIRE(nearbyWolfIdx != SIZE_MAX);
+
+    auto& victimChar = edm.getCharacterDataByIndex(victimIdx);
+    victimChar.health = 5.0f;
+    victimChar.armorDefense = 0.0f;
+    auto damage = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, victimDeer, 50.0f);
+    eventMgr.dispatchEvent(damage, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(damage->wasLethal());
+
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(nearbyDeerIdx),
+        AIManager::PLAYER_STANDING_KILL_DELTA / 2);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(farDeerIdx), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(nearbyWolfIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(playerHandle, 1), 0);
+}
+
 BOOST_AUTO_TEST_CASE(TestMonsterDefaultFactionEngagesHumanoid) {
     auto& edm = EntityDataManager::Instance();
     GameTimeManager::Instance().setGameHour(12.0f);

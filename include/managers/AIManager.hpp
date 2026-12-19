@@ -236,6 +236,11 @@ public:
     // Derived relation: standing <= HOSTILE_AT is Hostile, >= ALLIED_AT is Allied.
     static constexpr int8_t PLAYER_STANDING_HOSTILE_AT = -50;
     static constexpr int8_t PLAYER_STANDING_ALLIED_AT = 50;
+    // Wildlife witness: same-kind creatures in radius take half the victim's
+    // applied score change. Radius matches Behaviors::HOSTILE_ENGAGE_RANGE.
+    static constexpr int8_t PLAYER_INCIDENT_WITNESS_NUMERATOR = 1;
+    static constexpr int8_t PLAYER_INCIDENT_WITNESS_DENOMINATOR = 2;
+    static constexpr float PLAYER_INCIDENT_WITNESS_RADIUS = 250.0f;
 
     enum class PlayerIncident : uint8_t {
         Assault, // Non-lethal player hit; applies only while not already Hostile
@@ -256,6 +261,12 @@ public:
    *          emits StanceChangedEvent (towardPlayer, settlement at the NPC)
    *          and, for the current player handle, resyncs collision: the
    *          faction for a humanoid, that creature only for wildlife.
+   *          After a Monster or Animal score actually changes, living
+   *          same-kind creatures in PLAYER_INCIDENT_WITNESS_RADIUS add
+   *          PLAYER_INCIDENT_WITNESS_NUMERATOR /
+   *          PLAYER_INCIDENT_WITNESS_DENOMINATOR of the victim's applied
+   *          delta to their own score. Humanoid incidents stay on faction
+   *          standing and do not witness.
    */
     void recordPlayerIncident(PlayerIncident incident, EntityHandle player, EntityHandle npc);
     /**
@@ -628,6 +639,8 @@ private:
     void seedPlayerCreatureRelationIfAbsent(size_t edmIndex);
     void applyPlayerCreatureIncident(EntityHandle player, size_t npcIdx,
         PlayerIncident incident);
+    void applyWitnessedCreatureIncident(EntityHandle player, size_t victimIdx,
+        int16_t appliedDelta);
     void syncNpcCollisionTowardPlayer(size_t edmIndex);
     void syncFactionCollisionTowardPlayer(uint8_t faction);
     void commitQueuedFactionChanges();

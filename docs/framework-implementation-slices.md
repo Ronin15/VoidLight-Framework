@@ -145,7 +145,8 @@ confirmation. Slice 12 (weather particle intensity) is complete. Slice 13
 pass for Slices 13–25 is done. Slice 14 (emotion policy) is complete.
 Slice 26 (background cognition load) is complete. The Slice 13/14 coarse-step Debug frame-time fix has landed, reviewed, and met the hot-path bar.
 Slice 15 (wildlife population) is complete. Slice 16 (persist player standing) is complete.
-Slices 17–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
+Slice 17 (witnessed scores) is complete.
+Slices 18–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
@@ -1165,21 +1166,21 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: fraction, radius, and which incident types witness
-- [ ] Same-kind witnesses move their own scores; others do not
-- [ ] Humanoid faction standing stays unchanged
-- [ ] Owning docs updated (`docs/ai/AIManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: fraction, radius, and which incident types witness
+- [x] Same-kind witnesses move their own scores; others do not
+- [x] Humanoid faction standing stays unchanged
+- [x] Owning docs updated (`docs/ai/AIManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Killing a deer moves a nearby deer's score and leaves a far deer and a nearby wolf unchanged
-- [ ] Warrior standing is unchanged
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `ai_manager_edm_integration_tests`, `behavior_functionality_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Killing a deer moves a nearby deer's score and leaves a far deer and a nearby wolf unchanged
+- [x] Warrior standing is unchanged
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `ai_manager_edm_integration_tests`, `behavior_functionality_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slice 15. Scheduled after Slice 16.
+Status: Complete. Same-kind witnesses within 250 px take half of the victim's applied score change; humanoid standing stays unchanged. Gate: `ninja -C build`; `ai_manager_edm_integration_tests` (68 cases); `behavior_functionality_tests` (145 cases).
 
 ## Slice 18: Coarse encounters
 

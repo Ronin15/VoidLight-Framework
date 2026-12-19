@@ -1566,19 +1566,124 @@ void AIManager::applyPlayerCreatureIncident(EntityHandle player, size_t npcIdx,
         return;
     }
     relation.score = next;
+    const int16_t applied = static_cast<int16_t>(
+        static_cast<int16_t>(next) - static_cast<int16_t>(current));
 
     const FactionStance newRelation = relationFromStanding(next);
-    if (oldRelation == newRelation) {
+    if (oldRelation != newRelation) {
+        if (player == m_playerHandle) {
+            syncNpcCollisionTowardPlayer(npcIdx);
+        }
+        const uint8_t fromFaction = edm.getCharacterDataByIndex(npcIdx).faction;
+        const Vector2D& npcPos = edm.getHotDataByIndex(npcIdx).transform.position;
+        const auto territory = queryTerritoryAtPixel(npcPos.getX(), npcPos.getY());
+        emitStanceChanged(fromFaction, CharacterData::NO_FACTION, oldRelation, newRelation,
+            territory ? territory->settlementId : 0, true);
+    }
+
+    applyWitnessedCreatureIncident(player, npcIdx, applied);
+}
+
+void AIManager::applyWitnessedCreatureIncident(EntityHandle player, size_t victimIdx,
+    int16_t appliedDelta) {
+    if (appliedDelta == 0) {
         return;
     }
-    if (player == m_playerHandle) {
-        syncNpcCollisionTowardPlayer(npcIdx);
+    const int8_t witnessDelta = static_cast<int8_t>(
+        (static_cast<int>(appliedDelta) * PLAYER_INCIDENT_WITNESS_NUMERATOR) /
+        PLAYER_INCIDENT_WITNESS_DENOMINATOR);
+    if (witnessDelta == 0) {
+        return;
     }
-    const uint8_t fromFaction = edm.getCharacterDataByIndex(npcIdx).faction;
-    const Vector2D& npcPos = edm.getHotDataByIndex(npcIdx).transform.position;
-    const auto territory = queryTerritoryAtPixel(npcPos.getX(), npcPos.getY());
-    emitStanceChanged(fromFaction, CharacterData::NO_FACTION, oldRelation, newRelation,
-        territory ? territory->settlementId : 0, true);
+
+    auto& edm = EntityDataManager::Instance();
+    if (victimIdx >= edm.getHotDataArray().size()) {
+        return;
+    }
+    const auto& victimChar = edm.getCharacterDataByIndex(victimIdx);
+    const CreatureCategory victimCategory = victimChar.category;
+    const uint8_t victimTypeId = victimChar.typeId;
+    const Vector2D victimPos = edm.getHotDataByIndex(victimIdx).transform.position;
+
+    auto applyToWitness = [&](size_t edmIdx) {
+        if (edmIdx == victimIdx) {
+            return;
+        }
+        if (edmIdx >= m_edmToStorageIndex.size()) {
+            return;
+        }
+        const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+        if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+            return;
+        }
+        const auto& hot = edm.getHotDataByIndex(edmIdx);
+        if (!hot.isAlive()) {
+            return;
+        }
+        const auto& character = edm.getCharacterDataByIndex(edmIdx);
+        if (character.category != victimCategory || character.typeId != victimTypeId) {
+            return;
+        }
+
+        seedPlayerCreatureRelationIfAbsent(edmIdx);
+        if (!edm.hasPlayerCreatureRelation(edmIdx)) {
+            return;
+        }
+        PlayerCreatureRelation& relation = edm.applyPlayerCreatureRelation(edmIdx);
+        const int8_t current = relation.score;
+        const FactionStance oldRelation = relationFromStanding(current);
+        const int16_t clamped = std::clamp(
+            static_cast<int16_t>(static_cast<int16_t>(current) + witnessDelta),
+            static_cast<int16_t>(PLAYER_STANDING_MIN),
+            static_cast<int16_t>(PLAYER_STANDING_MAX));
+        const int8_t next = static_cast<int8_t>(clamped);
+        if (next == current) {
+            return;
+        }
+        relation.score = next;
+
+        const FactionStance newRelation = relationFromStanding(next);
+        if (oldRelation == newRelation) {
+            return;
+        }
+        if (player == m_playerHandle) {
+            syncNpcCollisionTowardPlayer(edmIdx);
+        }
+        const uint8_t fromFaction = character.faction;
+        const Vector2D& witnessPos = hot.transform.position;
+        const auto territory = queryTerritoryAtPixel(witnessPos.getX(), witnessPos.getY());
+        emitStanceChanged(fromFaction, CharacterData::NO_FACTION, oldRelation, newRelation,
+            territory ? territory->settlementId : 0, true);
+    };
+
+    if (m_npcSpatialGrid.empty()) {
+        const float radiusSq =
+            PLAYER_INCIDENT_WITNESS_RADIUS * PLAYER_INCIDENT_WITNESS_RADIUS;
+        const size_t slotCount = edm.getHotDataArray().size();
+        for (size_t edmIdx : m_storage.edmIndices) {
+            if (edmIdx >= slotCount || edmIdx >= m_edmToStorageIndex.size()) {
+                continue;
+            }
+            const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+            if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                continue;
+            }
+            const auto& hotData = edm.getHotDataByIndex(edmIdx);
+            if (!hotData.isAlive()) {
+                continue;
+            }
+            const float distSq =
+                Vector2D::distanceSquared(victimPos, hotData.transform.position);
+            if (distSq > radiusSq) {
+                continue;
+            }
+            applyToWitness(edmIdx);
+        }
+        return;
+    }
+
+    m_npcSpatialGrid.queryRadius(victimPos, PLAYER_INCIDENT_WITNESS_RADIUS,
+        [&](const AISpatialGrid::Entry& entry) { applyToWitness(entry.edmIndex); });
 }
 
 int8_t AIManager::getPlayerCreatureScore(size_t edmIndex) const {
