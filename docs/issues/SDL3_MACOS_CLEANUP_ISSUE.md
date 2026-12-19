@@ -122,12 +122,7 @@ This keeps gamepad functionality active during gameplay while the underlying SDL
 
 ## Code Documentation
 
-The current InputManager implementation in `src/managers/InputManager.cpp` follows the proper cleanup pattern. The CLAUDE.md documents the expected behavior:
-
-```
-- InputManager SDL Gamepad Cleanup: CRITICAL - Use proper initialization and cleanup pattern
-- This pattern prevents conflicts but trace trap may still occur due to SDL3 internal issues
-```
+The current InputManager implementation in `src/managers/InputManager.cpp` closes each live `m_gamepads` handle with `SDL_CloseGamepad`, then clears that list in `InputManager::clean()`. The macOS trace trap can still occur inside SDL3 after that close.
 
 ## Conclusion
 

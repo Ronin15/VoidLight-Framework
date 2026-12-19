@@ -1,0 +1,17 @@
+---
+description: State-scoped controller ownership, stores, AI boundary, and registry lifecycle
+globs: include/controllers/**,src/controllers/**
+alwaysApply: false
+---
+
+# Controllers
+
+`AGENTS.md` still applies. UI widget and `UIManager` rules are `.cursor/rules/ui-controllers.mdc`. Render-controller frame rules are `.cursor/rules/rendering.mdc`.
+
+Controllers are state-scoped helpers owned by `ControllerRegistry`. Add them with `m_controllers.add<T>()` in `enter()`. `ControllerRegistry::clear()` runs in `GamePlayState::exit()`. Do not cache `mp_*Ctrl`.
+
+They read canonical state and emit existing events. They are not a second store for inventory, equipment, resources, combat, weather, or world facts. They never write AI behavior state. Queue behavior messages instead.
+
+Subscribe through `ControllerBase` tokens. GameStates own teardown order. Controllers do not transition states. Reusable gameplay flow belongs in a controller. One-off session chrome stays on the state.
+
+`DayNightController::update(dt)` runs every frame via `GPURenderer::setDayNightParams()`. Harvest, combat, and social writes go through the existing manager and event paths. Render controllers record GPU vertices; they do not present.

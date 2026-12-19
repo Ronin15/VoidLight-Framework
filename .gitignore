@@ -26,3 +26,6 @@ res/*.json
 .grok/reports/
 # Agent and gate scratch logs
 .grok/tmp/
+
+# Local Claude Code caches; project agents, rules, and skills live in .cursor/
+.claude/

@@ -12,7 +12,9 @@ When a rule and the live code disagree, or two valid shapes compete, decide in t
 | --- | --- |
 | `include/ai/`, `src/ai/`, `*Behavior*`, `*AIManager*` | `.cursor/rules/ai.mdc` |
 | `include/managers/`, `src/managers/`, `include/world/`, `src/world/` | `.cursor/rules/managers.mdc` |
+| `include/controllers/`, `src/controllers/` | `.cursor/rules/controllers.mdc` |
 | `include/controllers/ui/`, `src/controllers/ui/` | `.cursor/rules/ui-controllers.mdc` |
+| `include/gpu/`, `src/gpu/`, `res/shaders/`, `*GPUSceneRecorder*`, `*GameEngine*`, `include/gameStates/`, `src/gameStates/`, `include/controllers/render/`, `src/controllers/render/`, `*DayNightController*`, `*Camera*` | `.cursor/rules/rendering.mdc` |
 | `tests/` | `.cursor/rules/tests.mdc` (+ `tests-ai.mdc` / `tests-managers.mdc`) |
 | `*SIMD*` | `.cursor/rules/simd.mdc` |
 
@@ -101,9 +103,7 @@ The main thread owns SDL events and rendering. Workers process batches through `
 
 EDM stores facts. Emotion math, thresholds, and decision policy stay in behavior code. `recordCombatEvent()` records stats and memory only. `createNPCWithRaceClass`, `createMonster`, and `createAnimal` still auto-register JSON `suggestedBehavior`; do not add more policy there (`.cursor/rules/managers.mdc`).
 
-`AIManager::update()` commits the command bus and caches world/player data on the main thread, then runs behavior and emotional decay in the batch. Cross-frame paths and timers live in EDM. Controllers never write AI behavior state. They read canonical state and emit existing events. They are not a second store for inventory, equipment, resources, combat, or world facts. Main thread: `Behaviors::queueBehaviorMessage()`. Workers: `Behaviors::deferBehaviorMessage()`; `AIManager` collects that buffer after the batch. `switchBehavior()` enqueues. Set new behavior state after `commitQueuedBehaviorTransitions()`, which clears behavior data before `init()`.
-
-EDM render data is atlas and frame metadata. Resolve manager-owned GPU textures at submission. Call `.get()` only at the GPU API boundary.
+`AIManager::update()` commits the command bus and caches world/player data on the main thread, then runs behavior and emotional decay in the batch. Cross-frame paths and timers live in EDM. Controllers never write AI behavior state. They read canonical state and emit existing events. They are not a second store for inventory, equipment, resources, combat, or world facts (`.cursor/rules/controllers.mdc`). Main thread: `Behaviors::queueBehaviorMessage()`. Workers: `Behaviors::deferBehaviorMessage()`; `AIManager` collects that buffer after the batch. `switchBehavior()` enqueues. Set new behavior state after `commitQueuedBehaviorTransitions()`, which clears behavior data before `init()`.
 
 ## State Transitions and Events
 
@@ -117,11 +117,7 @@ Clear world-geometry caches, spatial indices, and reverse lookups during transit
 
 ## Rendering, UI, and GameState
 
-One present per frame. `GameEngine::render()` draws; `GameEngine::present()` presents. States never clear, end, submit, or present.
-
-Flow: `beginFrame()`, `recordGPUVertices()` (scene from the highest `hasGPUScene()`, UI from the stack top), scene pass, composite, UI pass, `endFrame()` from `present()`. States implement `recordGPUSceneVertices()` / `recordGPUUIVertices()`, `renderGPUScene()`, and `renderGPUUI()`.
-
-Scene textures stay at viewport size. Zoom and sub-pixel offset belong in the composite shader. UI text uses `TTF_GetGPUTextDrawData()` only, snapped to whole pixels. Trace the camera path before changing jitter or flicker. `DayNightController::update(dt)` every frame via `GPURenderer::setDayNightParams()`. Loads use `LoadingState` and `ThreadSystem`.
+One present per frame. `GameEngine::render()` draws; `GameEngine::present()` presents. States never clear, end, submit, or present. Pass order, scene textures, UI text, and GameState render hooks: `.cursor/rules/rendering.mdc`. Loads use `LoadingState` and `ThreadSystem`.
 
 Call `setComponentPositioning()` after creating UI. Prefer `createTitleAtTop()`, `createButtonAtBottom()`, `createCenteredButton()`, and `createCenteredDialog()`. Controllers use `UIManager` sizing APIs. Transitions use `mp_stateManager->changeState()`. Add controllers with `m_controllers.add<T>()` in `enter()`; do not cache `mp_*Ctrl`.
 

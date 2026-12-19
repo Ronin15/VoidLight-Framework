@@ -1,0 +1,17 @@
+---
+description: GPU frame ownership, pass order, scene textures, UI text, and GameState render hooks
+globs: include/gpu/**,src/gpu/**,res/shaders/**,**/GPUSceneRecorder*,**/GameEngine*,include/gameStates/**,src/gameStates/**,include/controllers/render/**,src/controllers/render/**,**/DayNightController*,**/Camera*
+alwaysApply: false
+---
+
+# Rendering
+
+`AGENTS.md` still applies. UI widget ownership is `.cursor/rules/ui-controllers.mdc`.
+
+One present per frame. `GameEngine::render()` draws; `GameEngine::present()` presents. States never clear, end, submit, or present.
+
+Flow: `beginFrame()`, `recordGPUVertices()` (scene from the highest `hasGPUScene()`, UI from the stack top), scene pass, composite, UI pass, `endFrame()` from `present()`. `acquireSwapchainTexture()` stays inside `beginScenePass()`. A failed acquire skips the frame. States implement `recordGPUSceneVertices()` / `recordGPUUIVertices()`, `renderGPUScene()`, and `renderGPUUI()`. Those hooks record and draw only. Do not call `UIManager::update()` from them.
+
+Scene textures stay at viewport size. Zoom and sub-pixel offset belong in the composite shader. Menu states that are not camera scenes set `setCompositeParams(1, 0, 0)` when recording. UI text uses `TTF_GetGPUTextDrawData()` only, snapped to whole pixels. Trace the camera path before changing jitter or flicker.
+
+`DayNightController::update(dt)` every frame via `GPURenderer::setDayNightParams()`. EDM render data is atlas and frame metadata. Resolve manager-owned GPU textures at submission. Call `.get()` only at the GPU API boundary. Overlay pause keeps the underneath world's scene; it does not present from the state.
