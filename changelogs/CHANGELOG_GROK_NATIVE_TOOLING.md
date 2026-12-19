@@ -15,6 +15,8 @@
 
 The same branch retargets the repo to Grok-native rules, agents, and skills, then tightens the Branch/PR contract: CMake chooses Debug or Release, leftover runners launch an already-built binary, and the core suite is CTest with benchmark labels excluded. After that gate, inventory validity moved under the existing inventory mutex, Branch/PR cppcheck and clang-tidy warning/performance/critical/high findings were fixed, and a rejected harvest commit now restores a successful forage shed.
 
+Wildlife and monsters now draw named atlas strips instead of the unmapped default slot. Travel speeds sit nearer the player and villagers, and the README Art section credits each bundled source.
+
 **Impact:**
 - ✅ Depleted harvestables respawn with tile, collision, and path-weight restore
 - ✅ Staggered selector preempts Flee / Attack / Forage and restores the home role
@@ -24,6 +26,7 @@ The same branch retargets the repo to Grok-native rules, agents, and skills, the
 - ✅ Wildlife populate on load; per-creature player relation for Monster and Animal
 - ✅ Version-3 saves store 16 faction standing scores
 - ✅ Leftover runners launch already-built binaries; Branch/PR core suite is `ctest --test-dir build --output-on-failure -LE benchmark`
+- ✅ Animals and monsters use atlas `textureId` strips; README credits the art sources
 
 ---
 
@@ -33,11 +36,11 @@ The same branch retargets the repo to Grok-native rules, agents, and skills, the
 
 | Metric | Value |
 |--------|-------|
-| Commits | 26 |
-| Files changed | 323 |
-| Lines added | ~12,106 |
-| Lines removed | ~4,841 |
-| Net change | +7,265 |
+| Commits | 28 |
+| Files changed | 328 |
+| Lines added | ~14,444 |
+| Lines removed | ~6,865 |
+| Net change | +7,579 |
 | Date range | 2026-12-17 → 2026-12-18 |
 
 ### Systems Touched
@@ -52,6 +55,7 @@ The same branch retargets the repo to Grok-native rules, agents, and skills, the
 | Particles | Weather intensity scales emission | `ParticleManager.cpp` +64 |
 | Tests | Slice coverage and concurrent inventory | `tests/` several thousand lines |
 | Tooling | Grok-native agents/skills; runners; CTest labels | `.cursor/`, `tests/test_scripts/` |
+| Atlas / wildlife art | Creature strips, speeds, credits | `res/img/atlas.png`, `res/data/atlas.json`, `species.json`, `monster_types.json` |
 
 ---
 
@@ -129,6 +133,12 @@ Windows `find_built_binary.bat` now keeps the newest `LastWriteTimeUtc` across t
 
 **Files:** `tests/test_scripts/find_built_binary.bat`, `README.md`, `tests/TESTING.md`, `.cursor/skills/voidlight-benchmark-regression/references/benchmarks.md`
 
+### 13. Wildlife and monster atlas sprites
+
+`atlas.json` now has `wolf`, `bear`, `deer`, `rabbit`, `goblin`, `skeleton`, `slime`, and `dragon`. Each strip is two frames so the hardcoded idle-1 / move-2 loader can slice `atlasW / 2`. Animal frames face right, matching `NPCRenderController` (`FLIP_NONE` when `vx > 0`). Bear is 50×26, rabbit 30×24, and slime 42×18. Rabbit uses run frames that stay inside their cells. `species.json` and `monster_types.json` `baseMoveSpeed` values dropped toward the player (120) and villagers (100): rabbit 125, deer 115, wolf 105, goblin 80. Fallback registry speeds in `EntityDataManager` match. README Art lists each source, author, and license, including Pipoya's no-redistribute tileset terms.
+
+**Files:** `res/img/atlas.png`, `res/data/atlas.json`, `res/data/species.json`, `res/data/monster_types.json`, `src/managers/EntityDataManager.cpp`, `README.md`
+
 ---
 
 ## Threading / Thread Safety
@@ -141,7 +151,7 @@ Inventory create, destroy, wipe, add, and query share `m_inventoryMutex`. Public
 
 **Breaking changes:** Save writers emit version 3. Versions 1 and 2 still load. Leftover test scripts no longer accept `--release`, `--debug`, `--clean`, or `--clean-all`.
 **API changes:** `getMonsterTypeIds()` and `getSpeciesIds()` return `const std::vector<std::string>&`. Public `isValidInventoryIndex` is no longer an inline unlocked read. Pathfinder published-grid setters are gone.
-**Behavioral changes:** Harvestables respawn. NPCs select motives. Full forage packs shed Material and restore that shed if the commit rejects. Worlds spawn wildlife. Weather intensity changes emission rate. Minimap discovery and faction standing persist in the save blob when a caller writes version 3.
+**Behavioral changes:** Harvestables respawn. NPCs select motives. Full forage packs shed Material and restore that shed if the commit rejects. Worlds spawn wildlife. Weather intensity changes emission rate. Minimap discovery and faction standing persist in the save blob when a caller writes version 3. Animals and monsters draw their atlas strips and move at the lowered `baseMoveSpeed` values.
 
 ---
 
@@ -156,7 +166,18 @@ ninja -C build
 ./bin/debug/harvest_controller_tests --run_test=HarvestCommitTests/PlayerAndNpcHarvestSameNodeOnlyOnce
 ```
 
-Those cases reported no errors. The Branch/PR gate (`ctest --test-dir build --output-on-failure -LE benchmark`, cppcheck, clang-tidy, ASan, TSan, Release benches) was not re-run after the later inventory, harvest, and tooling commits.
+Those cases reported no errors. After the atlas landing:
+
+```bash
+ninja -C build
+./bin/debug/entity_data_manager_tests
+./bin/debug/resource_template_manager_json_tests
+./bin/debug/world_population_tests
+./bin/debug/ai_manager_edm_integration_tests
+./bin/debug/behavior_functionality_tests
+```
+
+Those executables reported no errors. The Branch/PR gate (`ctest --test-dir build --output-on-failure -LE benchmark`, cppcheck, clang-tidy, ASan, TSan, Release benches) was not re-run after the later inventory, harvest, tooling, and atlas commits.
 
 New or expanded test sources include `tests/BehaviorFunctionalityTest.cpp`, `tests/managers/BackgroundSimulationManagerTests.cpp`, `tests/managers/AIManagerEDMIntegrationTests.cpp`, `tests/SaveManagerTests.cpp`, `tests/controllers/HudControllerTests.cpp`, `tests/world/WorldPopulationTests.cpp`, and `tests/resources/WorldResourceManagerTests.cpp`.
 
@@ -180,6 +201,9 @@ src/managers/BackgroundSimulationManager.cpp
 ├─ coarse step                                     (10 Hz / ~1 Hz, forage commit)
 src/managers/EntityDataManager.cpp
 ├─ inventory mutex / ActorIdentity                 (validity under lock)
+├─ fallback wildlife speeds                        (match species.json / monster_types.json)
+res/img/atlas.png
+├─ creature strips                                 (wolf, bear, deer, rabbit, goblin, skeleton, slime, dragon)
 src/world/HarvestRespawn.cpp
 ├─ tick                                            (node and obstacle restore)
 src/world/WorldPopulation.cpp
@@ -197,6 +221,8 @@ tests/test_scripts/find_built_binary.sh|.bat
 ## Commit History
 
 ```bash
+cd02b61a Pack wildlife and monster sprites into the atlas and slow their travel speeds.
+8c6897be branch changelog
 3a704a2e Align leftover runners and docs with the already-built binary contract.
 26eaa68f Restore a forage shed when the harvest commit is rejected.
 2c5c0496 Close the inventory flags race and the Branch/PR static-analysis findings.
