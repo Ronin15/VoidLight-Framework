@@ -5045,19 +5045,19 @@ void EntityDataManager::initializeMonsterTypeRegistry() {
     AnimationConfig idle{0, 1, 150};
     AnimationConfig move{0, 2, 100};
 
-    m_monsterTypeRegistry["Goblin"] = {"Goblin", 40, 80, 90, 8, 40, 0, 0, 64, 32, idle, move, 0.8f, kMonsterFactionId, true};
+    m_monsterTypeRegistry["Goblin"] = {"Goblin", 40, 80, 80, 8, 40, 0, 0, 64, 32, idle, move, 0.8f, kMonsterFactionId, true};
     m_monsterTypeNameToId["Goblin"] = 0;
     m_monsterTypeIdToName.push_back("Goblin");
 
-    m_monsterTypeRegistry["Skeleton"] = {"Skeleton", 60, 60, 70, 12, 50, 0, 32, 64, 32, idle, move, 1.0f, kMonsterFactionId, true};
+    m_monsterTypeRegistry["Skeleton"] = {"Skeleton", 60, 60, 65, 12, 50, 0, 32, 64, 32, idle, move, 1.0f, kMonsterFactionId, true};
     m_monsterTypeNameToId["Skeleton"] = 1;
     m_monsterTypeIdToName.push_back("Skeleton");
 
-    m_monsterTypeRegistry["Slime"] = {"Slime", 30, 100, 50, 5, 30, 0, 64, 64, 32, idle, move, 0.6f, kMonsterFactionId, true};
+    m_monsterTypeRegistry["Slime"] = {"Slime", 30, 100, 45, 5, 30, 0, 64, 64, 32, idle, move, 0.6f, kMonsterFactionId, true};
     m_monsterTypeNameToId["Slime"] = 2;
     m_monsterTypeIdToName.push_back("Slime");
 
-    m_monsterTypeRegistry["Dragon"] = {"Dragon", 500, 200, 60, 50, 100, 0, 96, 128, 64, idle, move, 2.0f, kMonsterFactionId, true};
+    m_monsterTypeRegistry["Dragon"] = {"Dragon", 500, 200, 100, 50, 100, 0, 96, 128, 64, idle, move, 2.0f, kMonsterFactionId, true};
     m_monsterTypeNameToId["Dragon"] = 3;
     m_monsterTypeIdToName.push_back("Dragon");
 
@@ -5197,19 +5197,19 @@ void EntityDataManager::initializeSpeciesRegistry() {
     AnimationConfig idle{0, 1, 150};
     AnimationConfig move{0, 2, 100};
 
-    m_speciesRegistry["Wolf"] = {"Wolf", 60, 100, 120, 10, 40, 0, 128, 64, 32, idle, move, 1.0f, true};
+    m_speciesRegistry["Wolf"] = {"Wolf", 60, 100, 105, 10, 40, 0, 128, 64, 32, idle, move, 1.0f, true};
     m_speciesNameToId["Wolf"] = 0;
     m_speciesIdToName.push_back("Wolf");
 
-    m_speciesRegistry["Bear"] = {"Bear", 150, 80, 70, 25, 50, 0, 160, 96, 48, idle, move, 1.5f, true};
+    m_speciesRegistry["Bear"] = {"Bear", 150, 80, 75, 25, 50, 0, 160, 96, 48, idle, move, 1.5f, true};
     m_speciesNameToId["Bear"] = 1;
     m_speciesIdToName.push_back("Bear");
 
-    m_speciesRegistry["Deer"] = {"Deer", 40, 120, 130, 5, 30, 0, 208, 64, 32, idle, move, 1.1f, false};
+    m_speciesRegistry["Deer"] = {"Deer", 40, 120, 115, 5, 30, 0, 208, 64, 32, idle, move, 1.1f, false};
     m_speciesNameToId["Deer"] = 2;
     m_speciesIdToName.push_back("Deer");
 
-    m_speciesRegistry["Rabbit"] = {"Rabbit", 15, 150, 150, 2, 20, 0, 240, 32, 16, idle, move, 0.4f, false};
+    m_speciesRegistry["Rabbit"] = {"Rabbit", 15, 150, 125, 2, 20, 0, 240, 32, 16, idle, move, 0.4f, false};
     m_speciesNameToId["Rabbit"] = 3;
     m_speciesIdToName.push_back("Rabbit");
 

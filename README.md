@@ -272,11 +272,17 @@ Contributions welcome!
 ---
 
 ## Art
-All art follows the original artists' licensing terms. See their pages below for details.
-- World Tiles/Assets : [Pipoya](https://pipoya.itch.io/pipoya-rpg-tileset-32x32)
-- Slimes [patvanmackelberg](https://opengameart.org/users/patvanmackelberg)
-- Player Abigail [adythewolf](https://opengameart.org/users/adythewolf)
-- World/Various Ore deposits/ore/bars/gems [Senmou](https://opengameart.org/users/senmou)
+Bundled art stays under each artist's original license. Credit and source pages:
+
+- FREE RPG Tileset 32x32 by [Pipoya](https://pipoya.itch.io/pipoya-rpg-tileset-32x32). Commercial and personal use, editing allowed. Redistribution or resale of the tileset assets is not permitted.
+- [Slime - 2 Frame Animation 32x32](https://opengameart.org/content/slime-2-frame-animation-32x32) by patvanmackelberg, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- [Abigail Platformer Character incomplete](https://opengameart.org/content/abigail-platformer-character-incomplete) by adythewolf, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- [Various stones and ore/gem veins 16x16](https://opengameart.org/content/various-stones-and-oregem-veins-16x16) by Senmou, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- [Animated Wild Animals](https://opengameart.org/content/animated-wild-animals) by ScratchIO, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- Goblin Monster by Imogia, remixed after MoikMellah's Goblin Corps Platformer Set. [Goblin monster](https://opengameart.org/content/goblin-monster), [Goblin Corps](https://opengameart.org/content/goblin-corps-mv-platformer-set), [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- [pixel art skeleton](https://opengameart.org/content/pixel-art-skeleton) by tbbk, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- [2D Slime Animated](https://opengameart.org/content/2d-slime-animated) by SpinachChicken, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
+- [Pixel Dragon](https://opengameart.org/content/pixel-dragon) by AnvilHouse, [CC0](https://creativecommons.org/publicdomain/zero/1.0/)
 
 ## License
 

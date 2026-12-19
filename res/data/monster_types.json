@@ -6,7 +6,7 @@
       "name": "Goblin",
       "baseHealth": 50,
       "baseStamina": 80,
-      "baseMoveSpeed": 110,
+      "baseMoveSpeed": 80,
       "baseAttackDamage": 8,
       "baseAttackRange": 40,
       "idleAnim": {
@@ -28,7 +28,7 @@
       "name": "Skeleton",
       "baseHealth": 40,
       "baseStamina": 100,
-      "baseMoveSpeed": 70,
+      "baseMoveSpeed": 65,
       "baseAttackDamage": 12,
       "baseAttackRange": 50,
       "idleAnim": {
@@ -50,12 +50,12 @@
       "name": "Slime",
       "baseHealth": 30,
       "baseStamina": 60,
-      "baseMoveSpeed": 50,
+      "baseMoveSpeed": 45,
       "baseAttackDamage": 5,
       "baseAttackRange": 30,
       "idleAnim": {
         "row": 0,
-        "frameCount": 2,
+        "frameCount": 1,
         "speed": 300
       },
       "moveAnim": {
@@ -72,17 +72,17 @@
       "name": "Dragon",
       "baseHealth": 500,
       "baseStamina": 200,
-      "baseMoveSpeed": 120,
+      "baseMoveSpeed": 100,
       "baseAttackDamage": 50,
       "baseAttackRange": 100,
       "idleAnim": {
         "row": 0,
-        "frameCount": 2,
+        "frameCount": 1,
         "speed": 200
       },
       "moveAnim": {
-        "row": 1,
-        "frameCount": 4,
+        "row": 0,
+        "frameCount": 2,
         "speed": 100
       },
       "sizeMultiplier": 2.0,

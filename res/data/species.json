@@ -6,7 +6,7 @@
       "name": "Wolf",
       "baseHealth": 60,
       "baseStamina": 100,
-      "baseMoveSpeed": 140,
+      "baseMoveSpeed": 105,
       "baseAttackDamage": 15,
       "baseAttackRange": 40,
       "idleAnim": {
@@ -16,7 +16,7 @@
       },
       "moveAnim": {
         "row": 0,
-        "frameCount": 4,
+        "frameCount": 2,
         "speed": 80
       },
       "sizeMultiplier": 0.8,
@@ -28,7 +28,7 @@
       "name": "Bear",
       "baseHealth": 150,
       "baseStamina": 80,
-      "baseMoveSpeed": 80,
+      "baseMoveSpeed": 75,
       "baseAttackDamage": 30,
       "baseAttackRange": 50,
       "idleAnim": {
@@ -38,7 +38,7 @@
       },
       "moveAnim": {
         "row": 0,
-        "frameCount": 4,
+        "frameCount": 2,
         "speed": 120
       },
       "sizeMultiplier": 1.4,
@@ -50,7 +50,7 @@
       "name": "Deer",
       "baseHealth": 40,
       "baseStamina": 120,
-      "baseMoveSpeed": 160,
+      "baseMoveSpeed": 115,
       "baseAttackDamage": 5,
       "baseAttackRange": 30,
       "idleAnim": {
@@ -60,7 +60,7 @@
       },
       "moveAnim": {
         "row": 0,
-        "frameCount": 4,
+        "frameCount": 2,
         "speed": 60
       },
       "sizeMultiplier": 0.9,
@@ -72,7 +72,7 @@
       "name": "Rabbit",
       "baseHealth": 15,
       "baseStamina": 80,
-      "baseMoveSpeed": 180,
+      "baseMoveSpeed": 125,
       "baseAttackDamage": 2,
       "baseAttackRange": 20,
       "idleAnim": {
