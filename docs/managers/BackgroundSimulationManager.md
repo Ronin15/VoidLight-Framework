@@ -13,7 +13,7 @@ BackgroundSimulationManager owns one coarse step at two rates. The middle band r
 | Tier | Manager | Update Rate | Features |
 |------|---------|-------------|----------|
 | **Active** | AIManager, CollisionManager | 60 Hz | Full AI, collision, rendering |
-| **Background** | BackgroundSimulationManager | 10 Hz | Coarse step: need, decay, selector, straight-line move; no execute*, collision, or path |
+| **Background** | BackgroundSimulationManager | 10 Hz | Coarse step: need, decay, selector, straight-line move, published village travel; encounters after joins; no execute*, collision, or path |
 | **Hibernated** | BackgroundSimulationManager | ~1 Hz if tracked, else 0 Hz | Same coarse step for significance 1; anonymous stay stored |
 
 ## Simulation Tier Details
@@ -37,15 +37,16 @@ Entities in the Background tier receive reduced simulation:
 - **Fear contagion**: When AI caches are ready, the main thread publishes `publishFearContagionSnapshot` and `publishCoarseVisitSources` before each `processIndexList`. After decay, a registered NPC with valid memory pulls allied fear with `Behaviors::applyFearContagion` using that step's `dt`. Pull uses `walkAlliedInRadius` and does not require faction-index emit order. Workers read the snapshot and write only their own fear. After each join, `Behaviors::pushFearContagionToHibernated` may thread gather through `ThreadSystem`. Gather does not learn, reset, or hill-climb `SystemType::BackgroundSim`; BSM visits keep exclusive ownership of that budget state. The main thread then writes in source order, skips tracked actors and this step's stamped sources, and still writes anonymous Hibernated receivers in radius without waking them. Far visits use `FAR_INTERVAL_SECONDS`.
 - **Selector**: When AIManager is initialized, caches are published, the entity is registered, and memory is valid, each coarse step runs `tickSelectorCooldown` and `selectBehaviorIfNeeded` (no 8-way stagger).
 - **Forage**: `Behaviors::advanceCoarseForage` searches, walks straight-line, harvests, and enqueues. No path request. Finished forage commits on the main thread at the end of `update` through `AIManager::commitQueuedHarvests()` and `HarvestCommit`.
-- **Other behaviors**: Straight-line toward the behavior goal (patrol point, guard post, idle origin, wander home, chase/attack/follow target, flee away). Wander without a need entry and None coast at 0.98.
+- **Other behaviors**: Straight-line toward the behavior goal (patrol point, guard post, idle origin, wander home, chase/attack/follow last known target, flee away from a valid threat). Chase, Attack, and Flee hold velocity at zero when that last known or threat is missing. Wander without a need entry and None coast at 0.98.
 - **Need**: Every coarse-stepped NPC with an `NpcNeedData` entry calls `Behaviors::tickNeed`.
 - **Clamp**: Any integrated move, including forage travel, clamps to the pathfinder grid extents when `PathfinderManager` is initialized and the grid is positive, otherwise 32000×32000.
-- **No Collision**: Skipped. No `Behaviors::execute*`, damage, or path requests.
+- **Encounters**: After both middle and far joins, the main thread resolves encounters from this update's visit lists using live post-move positions. Collect runs only when AI caches were published this update. A living NPC visitor initiates only when `factionRowHasHostile` is true, or when the visitor is `CreatureCategory::Monster` or `CreatureCategory::Animal` and the published Slice 15 bit `isCreatureHostileTowardPlayer` is true. Collect walks `AIManager::walkLiveNpcInRadius` at `HOSTILE_ENGAGE_RANGE` (250 px, inclusive, not detection-scaled). The partner is the nearest other living `EntityKind::NPC` in that range that is not Active, when either directed faction cell is Hostile, or when the initiator's creature-hostile bit is true and the partner is `CreatureCategory::Animal`. The player is never a partner. A 0 Hz partner in range is included for this resolution only and stays 0 Hz. The main thread decides Flee vs Fight with `Behaviors::coarseFleeBeatsAttack`, using the same selector terms as `selectBehaviorIfNeeded`, including published `cautionScale`. If the victim is on the coarse clock, has valid memory, and flee score beats attack score, the pair resolves Flee with no damage; otherwise Fight. The main thread dedupes unordered pairs and commits at most one result per pair in `BackgroundSimulationManager::update`. Fight dispatches Immediate `DamageEvent` with attacker `attackDamage` and zero knockback, which runs `commitPreparedCombatEvent`, then clears the victim knockback sidecar so Active AI does not consume a coarse episode. Flee enqueues `switchBehavior(Flee)` and writes the Flee threat after `commitQueuedBehaviorTransitions`. Workers do not read neighbor memory or live neighbor positions. A tracked visitor with `factionRowHasHostile` walks straight toward `AIManager::findNearestHostileIndex` when that visit did not already close a Chase or Attack goal and the published distance to that Hostile is greater than 250 px, using positions published by `publishCoarseFrameCaches`. An anonymous visitor never takes that distant goal. The coarse selector still uses detection-scaled 250 px for Attack switches; the encounter commit uses unscaled 250 px.
+- **No Collision**: Skipped. No `Behaviors::execute*`, collision query, or path request. Off-screen harm is the main-thread encounter commit above.
 - **No Rendering**: Off-screen
 - **Update Rate**: 10 Hz (configurable), staggered across frames. Each visit uses 0.1 s. Over 0.1 s of summed `deltaTime`, every current middle creature is visited once. A `dt=0.1` call still completes one wave. The Debug time bar at mixed counts 100, 256, 500, 1000, 2500, 5000, 7500, and 10000 keeps production `dt=1/60` at avg ≤ 10.0 ms and max ≤ 20.0 ms, and forced `dt=0.1` at max ≤ 20.0 ms.
 - **State Preservation**: Behavior pools stay with EDM. A tier change does not re-init behavior.
 
-The main thread publishes AI caches with `AIManager::publishCoarseFrameCaches()` when that manager is initialized. That publish rebuilds the NPC spatial grid. Then BSM publishes move-speed scale, caution scale, and the world box once per `update` before batches (`AIManager::getEnvironmentSnapshot()` when that manager is initialized, otherwise 1). Workers read the published scales and, after that publish, may read `getEnvironmentSnapshot()` and the harvestable snapshot view. `prepareForStateTransition()` still waits, clears the index buffers, zeroes the middle and far cursor/carry, and resets the published values to 1, 1, 32000, 32000.
+The main thread publishes AI caches with `AIManager::publishCoarseFrameCaches()` when that manager is initialized. That publish rebuilds the NPC spatial grid and stamps published NPC positions. Then BSM publishes move-speed scale, caution scale, and the world box once per `update` before batches (`AIManager::getEnvironmentSnapshot()` when that manager is initialized, otherwise 1). Workers read the published scales and, after that publish, may read `getEnvironmentSnapshot()` and the harvestable snapshot view. `prepareForStateTransition()` still waits, clears the index buffers and encounter scratch, zeroes the middle and far cursor/carry, and resets the published values to 1, 1, 32000, 32000.
 
 **When to use**: Entities outside the visible area but still in the "active world" zone. Maintains world consistency (NPCs continue a patrol route, need keeps growing) without full simulation cost.
 
@@ -53,7 +54,7 @@ The main thread publishes AI caches with `AIManager::publishCoarseFrameCaches()`
 ```cpp
 // Coarse step used by the 10 Hz middle band and the ~1 Hz far tracked band
 void BackgroundSimulationManager::simulateCoarseNPC(float dt, size_t index);
-// Need, decay, selector, straight-line move / advanceCoarseForage. No execute*.
+// Need, decay, selector, straight-line move / advanceCoarseForage, published village travel. No execute*.
 ```
 
 ### Hibernated Tier
@@ -149,9 +150,9 @@ GameEngine::update()
             └─► Phase 2: Coarse step (10 Hz middle, ~1 Hz far tracked)
                 ├─► Publish AI caches, scales, and world box (main thread)
                 ├─► publishFearContagionSnapshot and publishCoarseVisitSources (before each index-list)
-                ├─► simulateCoarseNPC (decay, contagion pull, selector, move)
+                ├─► simulateCoarseNPC (decay, contagion pull, selector, move, published village travel)
                 ├─► pushFearContagionToHibernated (after each index-list join)
-                └─► commitQueuedHarvests (HarvestCommit), then commitQueuedBehaviorTransitions
+                └─► collectCoarseEncounters, then commitCoarseEncounters (Immediate DamageEvent or Flee switch), then commitQueuedHarvests (HarvestCommit), then commitQueuedBehaviorTransitions, then Flee threat writes
 ```
 
 ## Public API Reference

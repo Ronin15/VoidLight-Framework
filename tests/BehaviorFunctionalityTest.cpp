@@ -30,6 +30,7 @@
 #include "events/TimeEvent.hpp"
 #include "events/WeatherEvent.hpp"
 #include "world/HarvestCommit.hpp"
+#include "world/NpcSpawn.hpp"
 #include "world/WorldData.hpp"
 #include <algorithm>
 #include <array>
@@ -6285,6 +6286,60 @@ BOOST_AUTO_TEST_CASE(TestHibernatedNeighborReceivesFearAndStaysHibernated) {
 
     destroyNpc(edm, source);
     destroyNpc(edm, receiver);
+}
+
+BOOST_AUTO_TEST_CASE(TestCoarseEncounterDoesNotCallExecuteOrPath) {
+    auto& edm = EntityDataManager::Instance();
+    auto& bgsm = BackgroundSimulationManager::Instance();
+
+    EntityHandle monster = VoidLight::spawnMonster(Vector2D(1500.0f, 200.0f), "Goblin", "Scout");
+    EntityHandle villager = VoidLight::spawnNpc(Vector2D(1600.0f, 200.0f), "Human", "Villager");
+    BOOST_REQUIRE(monster.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    const size_t monsterIdx = edm.getIndex(monster);
+    const size_t villagerIdx = edm.getIndex(villager);
+    edm.getCharacterDataByIndex(monsterIdx).moveSpeed = 0.0f;
+    edm.getCharacterDataByIndex(villagerIdx).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(monsterIdx)) {
+        edm.getBehaviorData(monsterIdx).moveSpeed = 0.0f;
+    }
+    if (edm.hasBehaviorData(villagerIdx)) {
+        edm.getBehaviorData(villagerIdx).moveSpeed = 0.0f;
+    }
+    auto& monsterMem = edm.getMemoryData(monsterIdx);
+    monsterMem.personality.aggression = 0.9f;
+    monsterMem.personality.bravery = 0.9f;
+    monsterMem.emotions.fear = 0.0f;
+    auto& villagerMem = edm.getMemoryData(villagerIdx);
+    villagerMem.personality.aggression = 0.9f;
+    villagerMem.personality.bravery = 0.9f;
+    villagerMem.emotions.fear = 0.0f;
+
+    bgsm.setActiveRadius(500.0f);
+    bgsm.setBackgroundRadius(1000.0f);
+    bgsm.invalidateTiers();
+    bgsm.update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm.getHotData(monster).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    std::vector<EventManager::DeferredEvent> damageEvents;
+    Behaviors::collectDeferredDamageEvents(damageEvents);
+    damageEvents.clear();
+
+    const float villagerHealth = edm.getCharacterDataByIndex(villagerIdx).health;
+    bgsm.update(Vector2D(0.0f, 0.0f), 1.0f);
+
+    BOOST_CHECK_LT(edm.getCharacterDataByIndex(villagerIdx).health, villagerHealth);
+    BOOST_CHECK(!edm.getPathData(monsterIdx).hasPath);
+    BOOST_CHECK(!edm.getPathData(villagerIdx).hasPath);
+    BOOST_CHECK_EQUAL(edm.getPathData(monsterIdx).pathRequestPending.load(), 0);
+    BOOST_CHECK_EQUAL(edm.getPathData(villagerIdx).pathRequestPending.load(), 0);
+    Behaviors::collectDeferredDamageEvents(damageEvents);
+    BOOST_CHECK(damageEvents.empty());
+
+    edm.destroyEntity(monster);
+    edm.destroyEntity(villager);
+    edm.processDestructionQueue();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

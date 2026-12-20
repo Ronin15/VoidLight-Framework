@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <memory>
 #include <unordered_map>
 
@@ -188,6 +189,8 @@ bool AIManager::init() {
         m_coarseVisitSourceStamp.reserve(INITIAL_CAPACITY);
         m_spatialIndexBuffer.reserve(INITIAL_CAPACITY);
         m_spatialScanRank.reserve(INITIAL_CAPACITY);
+        m_publishedNpcPositions.reserve(INITIAL_CAPACITY);
+        m_publishedNpcValid.reserve(INITIAL_CAPACITY);
         m_consumptionChanges.reserve(8);
 
         resetFactionStances();
@@ -359,6 +362,8 @@ void AIManager::clean() {
         m_npcSpatialGrid.clear();
         m_spatialIndexBuffer.clear();
         m_spatialScanRank.clear();
+        m_publishedNpcPositions.clear();
+        m_publishedNpcValid.clear();
         clearCoarseVisitSources();
     }
 
@@ -413,6 +418,8 @@ void AIManager::prepareForStateTransition() {
         m_npcSpatialGrid.clear();
         m_spatialIndexBuffer.clear();
         m_spatialScanRank.clear();
+        m_publishedNpcPositions.clear();
+        m_publishedNpcValid.clear();
         clearCoarseVisitSources();
 
         AI_INFO_IF(entityCount > 0,
@@ -1956,7 +1963,9 @@ void AIManager::rebuildNpcSpatialGrid() {
         m_spatialIndexBuffer.push_back(edmIdx);
     }
 
-    m_npcSpatialGrid.rebuild(m_spatialIndexBuffer, [&edm](size_t edmIdx) {
+    m_publishedNpcPositions.assign(slotCount, Vector2D{});
+    m_publishedNpcValid.assign(slotCount, 0);
+    m_npcSpatialGrid.rebuild(m_spatialIndexBuffer, [&edm, this](size_t edmIdx) {
         AISpatialGrid::Entry entry;
         const auto& hot = edm.getHotDataByIndex(edmIdx);
         entry.edmIndex = edmIdx;
@@ -1965,6 +1974,10 @@ void AIManager::rebuildNpcSpatialGrid() {
         entry.tier = static_cast<uint8_t>(hot.tier);
         entry.tracked = edm.isTrackedActor(edmIdx);
         entry.hasMemory = edm.hasMemoryData(edmIdx);
+        if (edmIdx < m_publishedNpcPositions.size()) {
+            m_publishedNpcPositions[edmIdx] = entry.position;
+            m_publishedNpcValid[edmIdx] = 1;
+        }
         return entry;
     });
 }
@@ -2125,6 +2138,53 @@ void AIManager::scanHostileInRadius(uint8_t fromFaction, const Vector2D& center,
     }
     emitFactionScanHits(fromFaction, FactionStance::Hostile, center, radius,
         outEdmIndices, excludePlayer);
+}
+
+size_t AIManager::findNearestHostileIndex(uint8_t fromFaction, const Vector2D& center,
+    bool excludePlayer) const {
+    if (fromFaction >= MAX_FACTIONS || !m_factionHasHostile[fromFaction]) {
+        return SIZE_MAX;
+    }
+
+    size_t nearest = SIZE_MAX;
+    float nearestDistSq = std::numeric_limits<float>::max();
+    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+        if (m_factionStances[fromFaction][faction] != FactionStance::Hostile) {
+            continue;
+        }
+        for (size_t edmIdx : m_factionEdmIndices[faction]) {
+            if (edmIdx >= m_edmToStorageIndex.size()) {
+                continue;
+            }
+            const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+            if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                continue;
+            }
+            if (edmIdx >= m_publishedNpcValid.size() || m_publishedNpcValid[edmIdx] == 0) {
+                continue;
+            }
+            if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX &&
+                edmIdx == m_cachedPlayerEdmIdx) {
+                continue;
+            }
+            const float distSq =
+                Vector2D::distanceSquared(center, m_publishedNpcPositions[edmIdx]);
+            if (distSq < nearestDistSq ||
+                (distSq == nearestDistSq && edmIdx < nearest)) {
+                nearestDistSq = distSq;
+                nearest = edmIdx;
+            }
+        }
+    }
+    return nearest;
+}
+
+bool AIManager::getPublishedNpcPosition(size_t edmIndex, Vector2D& outPosition) const {
+    if (edmIndex >= m_publishedNpcValid.size() || m_publishedNpcValid[edmIndex] == 0) {
+        return false;
+    }
+    outPosition = m_publishedNpcPositions[edmIndex];
+    return true;
 }
 
 void AIManager::addToIndices(size_t edmIndex, BehaviorType behaviorType) {
@@ -2735,6 +2795,8 @@ void AIManager::resetBehaviors() {
     m_npcSpatialGrid.clear();
     m_spatialIndexBuffer.clear();
     m_spatialScanRank.clear();
+    m_publishedNpcPositions.clear();
+    m_publishedNpcValid.clear();
     clearCoarseVisitSources();
     resetFactionStances();
 

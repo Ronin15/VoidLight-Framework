@@ -11,13 +11,16 @@
 #include "core/Logger.hpp"
 #include "core/ThreadSystem.hpp"
 #include "core/WorkerBudget.hpp"
+#include "events/EntityEvents.hpp"
 #include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
+#include "managers/EventManager.hpp"
 #include "managers/PathfinderManager.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <format>
+#include <limits>
 
 namespace {
 
@@ -89,6 +92,32 @@ void coastVelocity(TransformData& transform, float deltaTime) {
     }
 }
 
+bool onCoarseClock(EntityDataManager& edm, size_t index) {
+    const auto& hot = edm.getHotDataByIndex(index);
+    if (hot.tier == SimulationTier::Background) {
+        return true;
+    }
+    return hot.tier == SimulationTier::Hibernated && edm.isTrackedActor(index);
+}
+
+bool coarseEncounterHostile(AIManager& ai, EntityDataManager& edm, size_t initiator,
+    size_t partner) {
+    const CharacterData& initiatorChar = edm.getCharacterDataByIndex(initiator);
+    const CharacterData& partnerChar = edm.getCharacterDataByIndex(partner);
+    if (ai.isHostileTo(initiatorChar.faction, partnerChar.faction) ||
+        ai.isHostileTo(partnerChar.faction, initiatorChar.faction)) {
+        return true;
+    }
+    return ai.isCreatureHostileTowardPlayer(initiator) &&
+        partnerChar.category == CreatureCategory::Animal;
+}
+
+uint64_t packEncounterPair(size_t lhs, size_t rhs) {
+    const size_t lo = std::min(lhs, rhs);
+    const size_t hi = std::max(lhs, rhs);
+    return (static_cast<uint64_t>(lo) << 32) | static_cast<uint32_t>(hi);
+}
+
 } // namespace
 
 
@@ -132,6 +161,8 @@ bool BackgroundSimulationManager::init() {
     m_middleVisitIndices.reserve(10000);
     m_farTrackedIndices.reserve(10000);
     m_farVisitIndices.reserve(10000);
+    m_encounterIntents.reserve(1024);
+    m_seenEncounterPairs.reserve(1024);
     m_batchFutures.reserve(16); // Reasonable batch count
 
     m_initialized.store(true, std::memory_order_release);
@@ -165,6 +196,10 @@ void BackgroundSimulationManager::clean() {
     m_farVisitIndices.shrink_to_fit();
     m_farCursor = 0;
     m_farVisitCarry = 0.0f;
+    m_encounterIntents.clear();
+    m_encounterIntents.shrink_to_fit();
+    m_seenEncounterPairs.clear();
+    m_seenEncounterPairs.shrink_to_fit();
     m_farListDirty = true;
     m_aiCachesReady = false;
 
@@ -188,6 +223,8 @@ void BackgroundSimulationManager::prepareForStateTransition() {
     m_farVisitIndices.clear();
     m_farCursor = 0;
     m_farVisitCarry = 0.0f;
+    m_encounterIntents.clear();
+    m_seenEncounterPairs.clear();
     m_farListDirty = true;
     m_aiCachesReady = false;
     m_tiersDirty.store(true, std::memory_order_release);
@@ -241,6 +278,9 @@ void BackgroundSimulationManager::update(const Vector2D& referencePoint, float d
     }
 
     m_aiCachesReady = false;
+    m_encounterIntents.clear();
+    m_middleVisitIndices.clear();
+    m_farVisitIndices.clear();
     if (AIManager::Instance().isInitialized()) {
         AIManager::Instance().publishCoarseFrameCaches();
         m_aiCachesReady = true;
@@ -252,6 +292,7 @@ void BackgroundSimulationManager::update(const Vector2D& referencePoint, float d
         processFarTracked(deltaTime);
     }
 
+    collectCoarseEncounters();
     commitCoarseCommandBus();
 }
 
@@ -417,10 +458,14 @@ void BackgroundSimulationManager::processFarTracked(float deltaTime) {
 
 void BackgroundSimulationManager::commitCoarseCommandBus() {
     if (!AIManager::Instance().isInitialized()) {
+        m_encounterIntents.clear();
         return;
     }
+    commitCoarseEncounters();
     AIManager::Instance().commitQueuedHarvests();
     AIManager::Instance().commitQueuedBehaviorTransitions();
+    applyCoarseFleeThreats();
+    m_encounterIntents.clear();
 }
 
 void BackgroundSimulationManager::waitForAsyncCompletion() {
@@ -618,6 +663,7 @@ void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t inde
 
     const float speed = coarseMoveSpeed(edm, index, m_moveSpeedScale);
     bool integrated = false;
+    bool combatGoalClosed = false;
 
     switch (configRef.type) {
         case BehaviorType::Patrol: {
@@ -710,17 +756,10 @@ void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t inde
         }
         case BehaviorType::Chase: {
             const VoidLight::ChaseStateData& chase = edm.getChaseState(configRef.index);
-            bool haveGoal = false;
-            Vector2D goal{};
             if (chase.isChasing) {
-                goal = chase.lastKnownTargetPos;
-                haveGoal = true;
-            } else if (aiReady && AIManager::Instance().isCoarsePlayerValid()) {
-                goal = AIManager::Instance().getCoarsePlayerPosition();
-                haveGoal = true;
-            }
-            if (haveGoal) {
-                integrated = !integrateToward(transform, goal, speed, deltaTime, 0.001f);
+                combatGoalClosed = true;
+                integrated = !integrateToward(
+                    transform, chase.lastKnownTargetPos, speed, deltaTime, 0.001f);
             } else {
                 transform.velocity = Vector2D(0.0f, 0.0f);
             }
@@ -728,17 +767,10 @@ void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t inde
         }
         case BehaviorType::Attack: {
             const VoidLight::AttackStateData& attack = edm.getAttackState(configRef.index);
-            Vector2D goal{};
-            bool haveGoal = false;
             if (attack.hasTarget) {
-                goal = attack.lastTargetPosition;
-                haveGoal = true;
-            } else if (aiReady && AIManager::Instance().isCoarsePlayerValid()) {
-                goal = AIManager::Instance().getCoarsePlayerPosition();
-                haveGoal = true;
-            }
-            if (haveGoal) {
-                integrated = !integrateToward(transform, goal, speed, deltaTime, 0.001f);
+                combatGoalClosed = true;
+                integrated = !integrateToward(
+                    transform, attack.lastTargetPosition, speed, deltaTime, 0.001f);
             } else {
                 transform.velocity = Vector2D(0.0f, 0.0f);
             }
@@ -746,17 +778,8 @@ void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t inde
         }
         case BehaviorType::Flee: {
             const VoidLight::FleeStateData& flee = edm.getFleeState(configRef.index);
-            bool haveThreat = false;
-            Vector2D threat{};
             if (flee.hasValidThreat) {
-                threat = flee.lastThreatPosition;
-                haveThreat = true;
-            } else if (aiReady && AIManager::Instance().isCoarsePlayerValid()) {
-                threat = AIManager::Instance().getCoarsePlayerPosition();
-                haveThreat = true;
-            }
-            if (haveThreat) {
-                Vector2D away = transform.position - threat;
+                Vector2D away = transform.position - flee.lastThreatPosition;
                 if (away.lengthSquared() <= 0.0001f) {
                     away = Vector2D(1.0f, 0.0f);
                 }
@@ -784,8 +807,220 @@ void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t inde
             break;
     }
 
+    if (aiReady && registered) {
+        tryCoarseVillageTravel(deltaTime, index, combatGoalClosed, integrated);
+    }
+
     if (integrated) {
         clampBackgroundPosition(transform, hot, m_worldWidth, m_worldHeight);
+    }
+}
+
+void BackgroundSimulationManager::tryCoarseVillageTravel(float deltaTime, size_t index,
+    bool combatGoalClosed, bool& integrated) {
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const CharacterData& character = edm.getCharacterDataByIndex(index);
+    const bool factionInRange = character.faction < AIManager::MAX_FACTIONS;
+    const bool hasHostileInRow = factionInRange && ai.factionRowHasHostile(character.faction);
+    if (combatGoalClosed || !hasHostileInRow || !edm.isTrackedActor(index)) {
+        return;
+    }
+
+    Vector2D publishedSelf{};
+    if (!ai.getPublishedNpcPosition(index, publishedSelf)) {
+        return;
+    }
+    const size_t hostile = ai.findNearestHostileIndex(character.faction, publishedSelf, true);
+    if (hostile == SIZE_MAX) {
+        return;
+    }
+    Vector2D goal{};
+    if (!ai.getPublishedNpcPosition(hostile, goal)) {
+        return;
+    }
+    const float rangeSq =
+        Behaviors::HOSTILE_ENGAGE_RANGE * Behaviors::HOSTILE_ENGAGE_RANGE;
+    if (Vector2D::distanceSquared(publishedSelf, goal) <= rangeSq) {
+        return;
+    }
+
+    auto& transform = edm.getHotDataByIndex(index).transform;
+    const float speed = coarseMoveSpeed(edm, index, m_moveSpeedScale);
+    integrated = !integrateToward(transform, goal, speed, deltaTime, 0.001f);
+}
+
+void BackgroundSimulationManager::collectCoarseEncounters() {
+    if (!m_aiCachesReady) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const auto considerVisitor = [&](size_t index) {
+        const auto& hot = edm.getHotDataByIndex(index);
+        if (!hot.isAlive() || hot.kind != EntityKind::NPC) {
+            return;
+        }
+        const CharacterData& character = edm.getCharacterDataByIndex(index);
+        const bool factionInRange = character.faction < AIManager::MAX_FACTIONS;
+        const bool hasHostileInRow =
+            factionInRange && ai.factionRowHasHostile(character.faction);
+        const bool wildlife = character.category == CreatureCategory::Monster ||
+            character.category == CreatureCategory::Animal;
+        const bool creatureHostileTowardPlayer =
+            wildlife && ai.isCreatureHostileTowardPlayer(index);
+        if (!hasHostileInRow && !creatureHostileTowardPlayer) {
+            return;
+        }
+
+        const Vector2D& center = hot.transform.position;
+        size_t partner = SIZE_MAX;
+        float partnerDistSq = std::numeric_limits<float>::max();
+        ai.walkLiveNpcInRadius(center, Behaviors::HOSTILE_ENGAGE_RANGE,
+            [&](const AISpatialGrid::Entry& entry) {
+                const size_t candidate = entry.edmIndex;
+                if (candidate == index) {
+                    return;
+                }
+                const auto& candidateHot = edm.getHotDataByIndex(candidate);
+                if (!candidateHot.isAlive() || candidateHot.kind != EntityKind::NPC) {
+                    return;
+                }
+                if (candidateHot.tier == SimulationTier::Active) {
+                    return;
+                }
+                if (!coarseEncounterHostile(ai, edm, index, candidate)) {
+                    return;
+                }
+                const float distSq =
+                    Vector2D::distanceSquared(center, candidateHot.transform.position);
+                if (distSq < partnerDistSq ||
+                    (distSq == partnerDistSq && candidate < partner)) {
+                    partnerDistSq = distSq;
+                    partner = candidate;
+                }
+            });
+        if (partner == SIZE_MAX) {
+            return;
+        }
+
+        CoarseEncounterIntent intent;
+        intent.attackerIndex = index;
+        intent.victimIndex = partner;
+        intent.damage = character.attackDamage;
+        intent.flee = false;
+        m_encounterIntents.push_back(intent);
+    };
+
+    for (size_t index : m_middleVisitIndices) {
+        considerVisitor(index);
+    }
+    for (size_t index : m_farVisitIndices) {
+        considerVisitor(index);
+    }
+}
+
+void BackgroundSimulationManager::commitCoarseEncounters() {
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    auto& events = EventManager::Instance();
+    m_seenEncounterPairs.clear();
+
+    size_t write = 0;
+    for (const CoarseEncounterIntent& intent : m_encounterIntents) {
+        const size_t attacker = intent.attackerIndex;
+        const size_t victim = intent.victimIndex;
+        if (attacker == SIZE_MAX || victim == SIZE_MAX || attacker == victim) {
+            continue;
+        }
+        const uint64_t pairKey = packEncounterPair(attacker, victim);
+        if (std::find(m_seenEncounterPairs.begin(), m_seenEncounterPairs.end(), pairKey) !=
+            m_seenEncounterPairs.end()) {
+            continue;
+        }
+
+        if (attacker >= edm.getHotDataArray().size() ||
+            victim >= edm.getHotDataArray().size()) {
+            continue;
+        }
+        const auto& attackerHot = edm.getHotDataByIndex(attacker);
+        const auto& victimHot = edm.getHotDataByIndex(victim);
+        if (!attackerHot.isAlive() || !victimHot.isAlive()) {
+            continue;
+        }
+        if (attackerHot.kind != EntityKind::NPC || victimHot.kind != EntityKind::NPC) {
+            continue;
+        }
+        if (victimHot.tier == SimulationTier::Active) {
+            continue;
+        }
+        const EntityHandle attackerHandle = edm.getHandle(attacker);
+        const EntityHandle victimHandle = edm.getHandle(victim);
+        if (!attackerHandle.isValid() || !victimHandle.isValid() ||
+            attackerHandle.isPlayer() || victimHandle.isPlayer()) {
+            continue;
+        }
+        const float rangeSq =
+            Behaviors::HOSTILE_ENGAGE_RANGE * Behaviors::HOSTILE_ENGAGE_RANGE;
+        if (Vector2D::distanceSquared(
+                attackerHot.transform.position, victimHot.transform.position) > rangeSq) {
+            continue;
+        }
+        if (!coarseEncounterHostile(ai, edm, attacker, victim)) {
+            continue;
+        }
+
+        m_seenEncounterPairs.push_back(pairKey);
+        CoarseEncounterIntent resolved = intent;
+        resolved.flee = onCoarseClock(edm, victim) && edm.hasMemoryData(victim) &&
+            Behaviors::coarseFleeBeatsAttack(edm.getMemoryData(victim),
+                edm.getCharacterDataByIndex(victim), m_cautionScale);
+        if (resolved.flee) {
+            if (edm.getBehaviorConfigRef(victim).type != BehaviorType::Flee) {
+                Behaviors::switchBehavior(victim, BehaviorType::Flee);
+            }
+            m_encounterIntents[write++] = resolved;
+            continue;
+        }
+
+        if (!events.isInitialized()) {
+            continue;
+        }
+        auto damageEvent = events.acquireDamageEvent();
+        damageEvent->configure(
+            attackerHandle, victimHandle, resolved.damage, Vector2D(0.0f, 0.0f));
+        events.dispatchEvent(damageEvent, EventManager::DispatchMode::Immediate);
+        edm.clearKnockback(victim);
+    }
+    m_encounterIntents.resize(write);
+}
+
+void BackgroundSimulationManager::applyCoarseFleeThreats() {
+    auto& edm = EntityDataManager::Instance();
+    for (const CoarseEncounterIntent& intent : m_encounterIntents) {
+        if (!intent.flee) {
+            continue;
+        }
+        const size_t attacker = intent.attackerIndex;
+        const size_t victim = intent.victimIndex;
+        if (attacker >= edm.getHotDataArray().size() ||
+            victim >= edm.getHotDataArray().size()) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(victim).isAlive()) {
+            continue;
+        }
+        if (edm.getBehaviorConfigRef(victim).type != BehaviorType::Flee) {
+            continue;
+        }
+        const BehaviorConfigRef ref = edm.getBehaviorConfigRef(victim);
+        VoidLight::FleeStateData& flee = edm.getFleeState(ref.index);
+        flee.lastThreatPosition = edm.getHotDataByIndex(attacker).transform.position;
+        flee.hasValidThreat = true;
+        if (edm.hasMemoryData(victim)) {
+            edm.getMemoryData(victim).lastTarget = edm.getHandle(attacker);
+        }
     }
 }
 

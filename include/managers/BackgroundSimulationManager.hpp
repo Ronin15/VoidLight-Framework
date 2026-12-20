@@ -18,7 +18,8 @@
  * - Background: 10 Hz coarse step, staggered across frames like far tracked.
  *   Each visit uses 0.1 s. A dt=0.1 call still completes one wave. Need,
  *   emotional decay, and the selector run when their owners are up;
- *   movement is straight-line. No execute*, collision, or path request.
+ *   movement is straight-line, then one encounter intent. No execute*,
+ *   collision, or path request.
  * - Hibernated: Tracked individuals take the same coarse step at about 1 Hz,
  *   staggered. Anonymous hibernated creatures stay at 0 Hz.
  *
@@ -35,6 +36,7 @@
 #include "utils/Vector2D.hpp"
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <future>
 #include <mutex>
@@ -236,6 +238,9 @@ private:
     void processMiddleBand(float deltaTime);
     void processFarTracked(float deltaTime);
     void commitCoarseCommandBus();
+    void collectCoarseEncounters();
+    void commitCoarseEncounters();
+    void applyCoarseFleeThreats();
 
     // Main thread, before the joined batch. Workers only read the result.
     void publishBackgroundFrameCaches();
@@ -244,11 +249,20 @@ private:
     void processSingleThreaded(float deltaTime, const std::vector<size_t>& indices);
     void processMultiThreaded(float deltaTime, const std::vector<size_t>& indices,
         size_t batchCount, size_t batchSize);
+    struct CoarseEncounterIntent {
+        size_t attackerIndex{SIZE_MAX};
+        size_t victimIndex{SIZE_MAX};
+        float damage{0.0f};
+        bool flee{false};
+    };
+
     void processBatch(float deltaTime, const std::vector<size_t>& indices,
         size_t startIdx, size_t endIdx);
 
     void simulateCoarseNPC(float deltaTime, size_t index);
     void simulateItem(float deltaTime, size_t index);
+    void tryCoarseVillageTravel(float deltaTime, size_t index, bool combatGoalClosed,
+        bool& integrated);
 
     // Configuration
     // Default radii based on 1920x1080 logical resolution:
@@ -293,6 +307,8 @@ private:
     std::vector<size_t> m_farVisitIndices;
     size_t m_farCursor{0};
     float m_farVisitCarry{0.0f};
+    std::vector<CoarseEncounterIntent> m_encounterIntents;
+    std::vector<uint64_t> m_seenEncounterPairs;
     uint64_t m_seenIdentityEpoch{0};
     bool m_farListDirty{true};
     bool m_aiCachesReady{false};

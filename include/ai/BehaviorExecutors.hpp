@@ -228,6 +228,9 @@ constexpr float COMBAT_TIMEOUT_SECONDS = 5.0f;
 // by ctx.envSnapshot.detectionScale; nothing acquires beyond that range.
 constexpr float HOSTILE_ENGAGE_RANGE = 250.0f;
 
+[[nodiscard]] bool coarseFleeBeatsAttack(const NPCMemoryData& memory,
+    const CharacterData& character, float cautionScale);
+
 // Survival need policy (civilian Idle/Wander NPCs). EDM stores NpcNeedData only.
 // Need pressure growth per second; reaches the forage threshold after ~126 s.
 inline constexpr float NEED_PRESSURE_PER_SECOND = 1.0f / 180.0f;

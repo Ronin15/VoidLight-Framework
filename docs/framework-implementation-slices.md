@@ -1194,30 +1194,30 @@ Current foundation:
 
 Architecture notes:
 
-- The encounter test lives in the coarse step. A creature already on that clock, within a short range of another, with a Hostile stance or a Hostile creature score, produces one main-thread damage commit. A 0 Hz target in that range is included for the resolution only, then returns to 0 Hz. An anonymous monster does not cross the map; a tracked one does.
-- That commit is the hit Slice 21's quiet timer resets on, and the prey hit Slice 19's hunger reads. No path request, no collision world, no projectile. One commit per pair per coarse tick.
+- After both middle and far joins, the main thread pairs visitors from that update at 250 px, unscaled. A living NPC on the coarse clock initiates when its faction row has a Hostile cell, or when it is a Monster or Animal with a Hostile creature score toward the player. The partner is another living NPC that is not Active. Pairing is either directed Hostile stance, or a Hostile creature score on the initiator when the partner is an Animal. One main-thread Fight or Flee commit follows. A 0 Hz target in that range is included for the resolution only, then stays 0 Hz. An anonymous monster does not cross the map; a tracked visitor with a Hostile row walks toward the nearest Hostile-stance creature.
+- That commit is the hit Slice 21's quiet timer resets on, and the prey hit Slice 19's hunger reads. No path request, no collision world, no projectile. One commit per pair per `BackgroundSimulationManager::update`.
 - The player is never resolved here. The player stays on the Active combat path.
 - Out of scope: formation combat, siege, a new damage formula.
 
 Checklist:
 
-- [ ] Design: range, who may pair, and the single commit
-- [ ] A far tracked monster and a far villager in range resolve one damage commit
-- [ ] A 0 Hz deer in range is included for that commit only, then returns to 0 Hz
-- [ ] A far anonymous monster does not travel to the fight
-- [ ] No path request and no collision query from the coarse step
-- [ ] Owning docs updated (`docs/managers/BackgroundSimulationManager.md`, `docs/ai/AIManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: range, who may pair, and the single commit
+- [x] A far tracked monster and a far villager in range resolve one damage commit
+- [x] A 0 Hz deer in range is included for that commit only, then returns to 0 Hz
+- [x] A far anonymous monster does not travel to the fight
+- [x] No path request and no collision query from the coarse step
+- [x] Owning docs updated (`docs/managers/BackgroundSimulationManager.md`, `docs/ai/AIManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] A tracked monster and a villager left in the far band lose health while the player is elsewhere
-- [ ] The same pair inside the near band still uses the Active combat path
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `background_simulation_manager_tests`, `behavior_functionality_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] A tracked monster and a villager left in the far band lose health while the player is elsewhere
+- [x] The same pair inside the near band still uses the Active combat path
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `background_simulation_manager_tests`, `behavior_functionality_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 13 and 15. Scheduled after Slice 17.
+Status: Landed in the working tree. Debug bench met the mixed-count bar. Not committed. Depends on Slices 13 and 15. Scheduled after Slice 17.
 
 ## Slice 19: Creature hunger
 

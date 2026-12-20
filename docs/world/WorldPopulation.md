@@ -133,6 +133,6 @@ stay anonymous. Factories store identity only when the caller passes
 Factories do not decide significance.
 
 Far-band membership reads `isTrackedActor`
-(`src/managers/BackgroundSimulationManager.cpp:289`). Anonymous far deer and
+(`src/managers/BackgroundSimulationManager.cpp:330`). Anonymous far deer and
 rabbit stay 0 Hz. A later caller may still pass an identity into
 `createAnimal`.

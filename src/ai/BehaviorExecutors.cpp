@@ -341,6 +341,19 @@ float scoreForOverrideType(BehaviorType type, float fleeScore, float attackScore
 
 } // namespace
 
+bool coarseFleeBeatsAttack(const NPCMemoryData& memory,
+    const CharacterData& character, float cautionScale) {
+    const float maxHealth = std::max(character.maxHealth, 1e-3f);
+    const float healthFrac = clamp01(character.health / maxHealth);
+    const float caution = std::max(0.0f, cautionScale);
+    const float fleeRaw = std::max(memory.emotions.fear, 1.0f - healthFrac);
+    const float fleeScore =
+        clamp01(fleeRaw * (1.0f - memory.personality.bravery) * caution);
+    const float attackScore = clamp01(
+        memory.personality.aggression * (0.5f + 0.5f * memory.emotions.aggression));
+    return fleeScore > attackScore;
+}
+
 bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
     if (ctx.memoryData.selectorCooldown > 0.0f) {
         return false;

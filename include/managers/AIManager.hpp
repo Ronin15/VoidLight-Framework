@@ -333,6 +333,20 @@ public:
         std::vector<size_t>& outEdmIndices,
         bool excludePlayer = true) const;
     /**
+     * @brief Nearest registered NPC whose faction is Hostile from fromFaction.
+     *        Walks Hostile faction lists against positions published by
+     *        publishCoarseFrameCaches. Skips unpublished, unregistered, and
+     *        optionally the player. Returns SIZE_MAX when none exist.
+     *        No allocation. Safe for worker reads after publish.
+     */
+    [[nodiscard]] size_t findNearestHostileIndex(uint8_t fromFaction, const Vector2D& center,
+        bool excludePlayer = true) const;
+    /**
+     * @brief Position published for edmIndex by publishCoarseFrameCaches.
+     *        False when the slot was not in that publish. Worker-safe after publish.
+     */
+    [[nodiscard]] bool getPublishedNpcPosition(size_t edmIndex, Vector2D& outPosition) const;
+    /**
      * @brief Visit allied entities in radius without a sorted hit list.
      * Same membership as scanAlliedInRadius. Visitor receives the published
      * grid entry, or an equivalent fill when the grid is empty. Safe for
@@ -341,6 +355,13 @@ public:
     template <typename Visitor>
     void walkAlliedInRadius(uint8_t fromFaction, const Vector2D& center, float radius,
         Visitor&& visitor, bool excludePlayer = true) const;
+    /**
+     * @brief Visit every registered living NPC in radius using live positions.
+     *        Main thread only, after BSM batches have joined.
+     */
+    template <typename Visitor>
+    void walkLiveNpcInRadius(const Vector2D& center, float radius, Visitor&& visitor,
+        bool excludePlayer = true) const;
 
     // Global controls
     void setGlobalPause(bool paused);
@@ -600,6 +621,8 @@ private:
     // Main-thread rebuild from live AI-registered indices; workers query after publish.
     AISpatialGrid m_npcSpatialGrid;
     std::vector<size_t> m_spatialIndexBuffer;
+    std::vector<Vector2D> m_publishedNpcPositions;
+    std::vector<uint8_t> m_publishedNpcValid;
     // Faction-index walk rank for each EDM slot. UINT32_MAX = not in a faction list.
     std::vector<uint32_t> m_spatialScanRank;
     std::vector<VoidLight::AICommandBus::BehaviorMessageCommand> m_pendingBehaviorMessages;
@@ -732,6 +755,38 @@ void AIManager::walkAlliedInRadius(uint8_t fromFaction, const Vector2D& center,
             }
             visitor(entry);
         });
+}
+
+template <typename Visitor>
+void AIManager::walkLiveNpcInRadius(const Vector2D& center, float radius, Visitor&& visitor,
+    bool excludePlayer) const {
+    auto& edm = EntityDataManager::Instance();
+    const float radiusSq = radius * radius;
+    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+        for (size_t edmIdx : m_factionEdmIndices[faction]) {
+            if (edmIdx >= m_edmToStorageIndex.size()) {
+                continue;
+            }
+            const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+            if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                continue;
+            }
+            const auto& hotData = edm.getHotDataByIndex(edmIdx);
+            if (!hotData.isAlive()) {
+                continue;
+            }
+            if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX &&
+                edmIdx == m_cachedPlayerEdmIdx) {
+                continue;
+            }
+            const float distSq =
+                Vector2D::distanceSquared(center, hotData.transform.position);
+            if (distSq > radiusSq) {
+                continue;
+            }
+            visitor(fillAlliedWalkEntry(edmIdx));
+        }
+    }
 }
 
 #endif // AI_MANAGER_HPP
