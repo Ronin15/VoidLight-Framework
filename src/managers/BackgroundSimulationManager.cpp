@@ -7,6 +7,7 @@
 #include "ai/BehaviorExecutors.hpp"
 #include "ai/BehaviorStateData.hpp"
 #include "ai/EnvironmentModifiers.hpp"
+#include "ai/KinFollow.hpp"
 #include "ai/FactionStance.hpp"
 #include "core/Logger.hpp"
 #include "core/ThreadSystem.hpp"
@@ -827,10 +828,10 @@ void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t inde
                     break;
                 }
                 case BehaviorType::Follow: {
-                    const VoidLight::FollowStateData& follow = edm.getFollowState(configRef.index);
-                    if (follow.isFollowing) {
+                    Vector2D followGoal{};
+                    if (Behaviors::tryCoarseKinFollowGoal(index, followGoal)) {
                         integrated = !integrateToward(
-                            transform, follow.lastTargetPosition, speed, deltaTime, 0.001f);
+                            transform, followGoal, speed, deltaTime, 0.001f);
                     } else {
                         transform.velocity = Vector2D(0.0f, 0.0f);
                     }

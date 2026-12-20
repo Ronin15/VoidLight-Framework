@@ -35,6 +35,8 @@ This page catalogs the behavior families and the configuration style. Modes are 
   - movement uses `moveSpeedScale`; `safeDistance` and the 1.2× exit radius use `cautionScale`
 - `Follow`
   - formation or distance-preserving follower behavior
+  - kin-follow bind, keep, retarget, and Wander fallback live in `Behaviors::` (`include/ai/KinFollow.hpp`); see [Kin follow](#kin-follow)
+  - Active execution still reads `NPCMemoryData::lastTarget` and paths toward the follow offset
 - `Forage`
   - need-driven harvesting for civilian NPCs (see [Survival Need and Forage](#survival-need-and-forage))
   - phases: `Searching` → `Moving` → `Harvesting` → `AwaitingCommit`
@@ -123,6 +125,26 @@ EDM stores `NpcNeedData` in a `SparseSidecar` (pressure, retry cooldown, leash h
 - **Night home:** Idle merchants stay Idle all day. Night Idle still anchors to `need.home` through `merchantIdleAnchorsToHome`. Wander merchants switch to Idle at night; `initIdle` then anchors that leashed merchant to `need.home`. Assign-time `homeRole` and `homeConfigs` stay the assign-time snapshot.
 - **Active and coarse:** both call `selectBehaviorIfNeeded`. The coarse step already uses that selector, so Active and coarse share one table. Period comes from the published `EnvironmentSnapshot`. RoleSchedule takes `TimePeriod` as an argument and does not call `GameTimeManager`.
 - **Save:** the derived bias is not saved. Actor restore recreates the class and `suggestedBehavior`. The next selector tick after publish applies the live period.
+
+## Kin follow
+
+`Behaviors::` in `include/ai/KinFollow.hpp` / `src/ai/KinFollow.cpp` owns kin-follow. EDM stores `homeRole`, role and species ids, Follow config/state, and runtime `NPCMemoryData::lastTarget`. Callers invoke that owner. They do not copy its eligibility, radius, or fallback. There is no new behavior type. The leader id is not saved.
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `KIN_FOLLOW_BIND_RADIUS` | `512 px` | acquire / keep radius (16 tiles at `TILE_SIZE` 32) |
+
+- **Eligibility:** all of these must hold: `CreatureCategory::Animal`, assign-time `homeRole == Follow`, and that animal role’s authored `suggestedBehavior` is `Follow`. Shipped Pup is that role (`res/data/animal_roles.json`). Humanoids (`CreatureCategory::NPC`) and monsters never bind, even if a later class or variant authors Follow. A later `assignBehavior` that changes `homeRole` turns kin-follow off.
+- **Leaders:** a living `Animal` of the same `typeId`, whose animal-role name is `Adult` or `Alpha`. Pups are not leaders. On an exact distance tie, the smaller EDM index wins.
+- **Keep vs scan:** keep the current `lastTarget` while it is living, same species, Adult or Alpha, and still within `KIN_FOLLOW_BIND_RADIUS`. Otherwise scan the nearest leader in that radius. No leader: clear `lastTarget` and `switchBehavior(Wander)`. `homeRole` stays Follow. Kin-follow never calls `assignBehavior` for that fallback.
+- **Clock:** bind only while the pup is Active, Background, or Hibernated and tracked. Anonymous Hibernated stays 0 Hz and is not bound on that clock.
+- **Role table:** `AIManager::init` calls `Behaviors::rebuildKinFollowRoleTables()` after `rebuildRoleScheduleTables()`. The rebuild walks the EDM animal-role registry into a dense `subtypeId` table (suggested-Follow bit, Adult/Alpha leader bit). After that rebuild the table is immutable until the next AI init. Workers read it. If EDM is not initialized, the rebuild clears the table and returns.
+- **When bind runs:** both `AIManager::assignBehavior` overloads call `bindKinFollow(edmIndex, true)` after `m_entitiesMutex` is released. That spawn/restore path walks `walkLiveNpcInRadius` on the main thread before the next publish, so a reused slot cannot scan last frame’s published grid. `selectBehaviorIfNeeded`, `restoreHomeRole`, `executeFollow`, and the coarse Follow case call `bindKinFollow` with the default and walk `walkPublishedNpcInRadius` after publish. An empty published grid falls back to live registered positions.
+- **Selector:** after `refreshScarcityGoal`, an eligible pup currently on Follow still calls `bindKinFollow` while `selectorCooldown > 0`, so a dead or missing leader is repaired during cooldown. Otherwise bind runs only when combat, flee, and hunger do not own the motive. This is the one selector enter into Follow, and only for eligible animals. Wander→Follow enter respects cooldown and arms 2.0 s. A handled kin-follow home return does not also `restoreHomeRole` onto Follow. Scarcity travel is civilian-only. Animals have no class schedule; `scheduledHomeRole` returns assign-time `homeRole`.
+- **Home restore:** `restoreHomeRole` calls `bindKinFollow` for an eligible pup and returns. It does not restore Follow without a leader.
+- **Active Follow:** after the combat/fear preamble, `executeFollow` calls `bindKinFollow` when `lastTarget` is missing or dead, before the Follow `updateInterval` throttle. The near band then uses the existing Follow executor.
+- **Coarse Follow:** `tryCoarseKinFollowGoal` repairs the leader, then writes `leaderPos - normalize(leaderPos - pupPos) * followDistance` (Follow default 100). Inside `followDistance`, the goal is the pup’s current position. `BackgroundSimulationManager` `integrateToward` that point and does not request a path. No leader: velocity zero. A non-eligible Follow on the coarse step also returns false and holds velocity at zero.
+- **Save:** `lastTarget` is runtime memory. Capture omits Follow targets. Restore recreates the animal; factory `suggestedBehavior` Follow; spawn bind recomputes the leader. Populate still spawns Adult only.
 
 ## Messages and Transitions
 

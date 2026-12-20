@@ -40,11 +40,12 @@ block per category. Animals spawn on `PLAINS`, `FOREST`, and `SWAMP`
 wildlife on `OCEAN`, `MOUNTAIN`, `DESERT`, or `CELESTIAL`.
 
 Animal kinds come from `getSpeciesIds()`, round-robin, role `"Adult"` only
-(`:296`, `:328-344`). Monster kinds come from `getMonsterTypeIds()` with
+(`:296`, `:328-344`). Populate does not spawn Pups. Monster kinds come from `getMonsterTypeIds()` with
 `"Dragon"` and `"Boss"` dropped (`:165-167`, `:297-303`), round-robin, variant
 `"Scout"` (`:380-382`). Scout already keeps the Boss variant out. Empty
 registry skips that category. Populate does not override behavior, so
-factory JSON `suggestedBehavior` stays: Adult Wander, Scout Chase.
+factory JSON `suggestedBehavior` stays: Adult Wander, Scout Chase. Kin-follow
+does not change that Adult-only spawn set.
 
 Wildlife handles append to the same `outHandles` vector. `WorldManager`
 stores that vector on `worldId`. Unload clears wildlife with that world's
@@ -173,7 +174,8 @@ and `needPressure` is the need sidecar when an entry exists; otherwise
 `AIManager::getPlayerStanding` for that faction when a live player exists,
 otherwise 0. Anonymous creatures have no sidecar entry and are not
 captured. Follow targets, scarcity goals, role-schedule bias, inventories,
-health, and behavior snapshots are not captured.
+health, and behavior snapshots are not captured. `TrackedActorSaveRecord`
+has no Follow target field.
 
 `VoidLight::restoreTrackedActors(blob, currentWorldId, outHandles)` runs on
 the main thread, once, before populate (`:455-545`). `outHandles` is
@@ -190,8 +192,13 @@ need and wildlife score, restore replaces: wildlife
 `Behaviors::restoreNeedPressure` when `hasNeed == 1`. Humanoid
 `relationScore` is not written onto a creature sidecar; humanoid player
 relation stays Slice 16 faction standing. Behavior comes back as factory
-`suggestedBehavior`. The next selector tick after publish applies the live
-period bias. This restore recreates every record.
+`suggestedBehavior`. Restore recreates a tracked Pup through `createAnimal`,
+which auto-registers Follow; `AIManager::assignBehavior` then
+`bindKinFollow(..., true)` walks the live herd on the main thread and
+recomputes the nearest same-species Adult or Alpha within 512 px. The
+leader id is not in the blob. A restored villager does not gain a Follow
+`lastTarget` from that rule. The next selector tick after publish applies
+the live period bias. This restore recreates every record.
 
 Save-load caller order (tests now; production later):
 

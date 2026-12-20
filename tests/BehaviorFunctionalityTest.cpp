@@ -19,6 +19,7 @@
 #include "ai/AICommandBus.hpp"
 #include "ai/BehaviorExecutors.hpp"
 #include "ai/EnvironmentModifiers.hpp"
+#include "ai/KinFollow.hpp"
 #include "core/ThreadSystem.hpp"
 #include "controllers/world/HarvestController.hpp"
 #include "entities/Player.hpp"
@@ -7508,6 +7509,296 @@ BOOST_AUTO_TEST_CASE(RoleScheduleScarcityBeatsNightSchedule) {
         step(coarseRef);
     }
     BOOST_CHECK_LT(Vector2D::distance(positionOf(farmer), needOf(farmer).home), startToHome);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// Slice 24: kin follow. A Pup binds the nearest same-species Adult or Alpha.
+struct KinFollowFixture : RoleScheduleFixture {
+    KinFollowFixture() {
+        playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+        AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+    }
+
+    static EntityHandle lastTargetOf(EntityHandle handle) {
+        return EntityDataManager::Instance().getMemoryData(indexOf(handle)).lastTarget;
+    }
+
+    static void pinStill(EntityHandle handle) {
+        auto& edm = EntityDataManager::Instance();
+        const size_t index = indexOf(handle);
+        edm.getCharacterDataByIndex(index).moveSpeed = 0.0f;
+        if (edm.hasBehaviorData(index)) {
+            edm.getBehaviorData(index).moveSpeed = 0.0f;
+        }
+    }
+
+    static void destroyActor(EntityHandle handle) {
+        auto& edm = EntityDataManager::Instance();
+        edm.destroyEntity(handle);
+        edm.processDestructionQueue();
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(KinFollowTests, KinFollowFixture)
+
+BOOST_AUTO_TEST_CASE(KinFollowPupBindsNearestSameSpeciesAdult) {
+    auto& edm = EntityDataManager::Instance();
+    const EntityHandle adultA = edm.createAnimal(Vector2D(600.0f, 600.0f), "Deer", "Adult");
+    const EntityHandle adultB = edm.createAnimal(Vector2D(700.0f, 600.0f), "Deer", "Adult");
+    const EntityHandle wolfAdult = edm.createAnimal(Vector2D(640.0f, 620.0f), "Wolf", "Adult");
+    const EntityHandle pup = edm.createAnimal(Vector2D(620.0f, 600.0f), "Deer", "Pup");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    BOOST_REQUIRE(wolfAdult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    pinStill(adultA);
+    pinStill(adultB);
+    pinStill(wolfAdult);
+    pinStill(pup);
+
+    const Vector2D home(600.0f, 600.0f);
+    step(home);
+
+    BOOST_CHECK(behaviorOf(pup) == BehaviorType::Follow);
+    BOOST_CHECK(lastTargetOf(pup) == adultA);
+    BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+    BOOST_CHECK(lastTargetOf(pup) != wolfAdult);
+    BOOST_CHECK(lastTargetOf(pup) != adultB);
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowLeaderDeathRetargetsOrWanders) {
+    auto& edm = EntityDataManager::Instance();
+    const EntityHandle adultA = edm.createAnimal(Vector2D(600.0f, 600.0f), "Deer", "Adult");
+    const EntityHandle adultB = edm.createAnimal(Vector2D(700.0f, 600.0f), "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(Vector2D(620.0f, 600.0f), "Deer", "Pup");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    pinStill(adultA);
+    pinStill(adultB);
+    pinStill(pup);
+
+    const Vector2D home(600.0f, 600.0f);
+    step(home);
+    BOOST_REQUIRE(behaviorOf(pup) == BehaviorType::Follow);
+    BOOST_REQUIRE(lastTargetOf(pup) == adultA);
+
+    destroyActor(adultA);
+    bool retargeted = false;
+    for (int i = 0; i < 24; ++i) {
+        step(home);
+        if (lastTargetOf(pup) == adultB && behaviorOf(pup) == BehaviorType::Follow) {
+            retargeted = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(retargeted);
+    BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+
+    destroyActor(adultB);
+    bool wandered = false;
+    for (int i = 0; i < 24; ++i) {
+        step(home);
+        if (behaviorOf(pup) == BehaviorType::Wander) {
+            wandered = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(wandered);
+    BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+    BOOST_CHECK(!lastTargetOf(pup).isValid());
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowNoLeaderInRadiusWanders) {
+    auto& edm = EntityDataManager::Instance();
+    const EntityHandle adult = edm.createAnimal(Vector2D(100.0f, 100.0f), "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(Vector2D(700.0f, 100.0f), "Deer", "Pup");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    pinStill(adult);
+    pinStill(pup);
+    BOOST_CHECK_GT(Vector2D::distance(positionOf(pup), positionOf(adult)),
+        Behaviors::KIN_FOLLOW_BIND_RADIUS);
+
+    const Vector2D home(400.0f, 100.0f);
+    bool wandered = false;
+    for (int i = 0; i < 16; ++i) {
+        step(home);
+        if (behaviorOf(pup) == BehaviorType::Wander) {
+            wandered = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(wandered);
+    BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowHumanoidNeverBinds) {
+    auto& edm = EntityDataManager::Instance();
+    const EntityHandle villager =
+        edm.createNPCWithRaceClass(Vector2D(600.0f, 600.0f), "Human", "Villager");
+    const EntityHandle neighbor =
+        edm.createNPCWithRaceClass(Vector2D(640.0f, 600.0f), "Human", "Villager");
+    BOOST_REQUIRE(villager.isValid());
+    BOOST_REQUIRE(neighbor.isValid());
+    pinStill(villager);
+    pinStill(neighbor);
+
+    const BehaviorType assigned = behaviorOf(villager);
+    const Vector2D home(600.0f, 600.0f);
+    for (int i = 0; i < 16; ++i) {
+        step(home);
+    }
+    BOOST_CHECK(behaviorOf(villager) == assigned);
+    BOOST_CHECK(behaviorOf(villager) != BehaviorType::Follow);
+    BOOST_CHECK(!lastTargetOf(villager).isValid());
+
+    AIManager::Instance().assignBehavior(villager, "Follow");
+    step(home);
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Follow);
+    BOOST_CHECK(lastTargetOf(villager) != neighbor);
+    BOOST_CHECK(!lastTargetOf(villager).isValid());
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowCoarseStepStaysWithAdult) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D adultPos(600.0f, 600.0f);
+    const Vector2D pupPos(780.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(adultPos, "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(pupPos, "Deer", "Pup");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    pinStill(adult);
+
+    const Vector2D coarseRef(600.0f, 2400.0f);
+    const float startDistance = Vector2D::distance(positionOf(pup), positionOf(adult));
+    BOOST_CHECK_CLOSE(startDistance, 180.0f, 0.1f);
+
+    step(coarseRef);
+    BOOST_CHECK(edm.getHotDataByIndex(indexOf(pup)).tier == SimulationTier::Background);
+    BOOST_CHECK(edm.getHotDataByIndex(indexOf(adult)).tier == SimulationTier::Background);
+
+    bool bound = false;
+    for (int i = 0; i < 16; ++i) {
+        step(coarseRef);
+        if (behaviorOf(pup) == BehaviorType::Follow && lastTargetOf(pup) == adult) {
+            bound = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(bound);
+
+    const float afterInterval = Vector2D::distance(positionOf(pup), positionOf(adult));
+    BOOST_CHECK_LE(afterInterval, startDistance);
+
+    bool closed = afterInterval <= 150.0f;
+    for (int i = 0; i < 80 && !closed; ++i) {
+        step(coarseRef);
+        closed = Vector2D::distance(positionOf(pup), positionOf(adult)) <= 150.0f;
+    }
+    BOOST_CHECK(closed);
+    BOOST_CHECK(behaviorOf(pup) == BehaviorType::Follow);
+    BOOST_CHECK(lastTargetOf(pup) == adult);
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowPredatorHungerStillPreempts) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(home, "Wolf", "Adult");
+    const EntityHandle pup = edm.createAnimal(home + Vector2D(40.0f, 0.0f), "Wolf", "Pup");
+    const EntityHandle deer = edm.createAnimal(home + Vector2D(80.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    pinStill(adult);
+    pinStill(pup);
+    pinStill(deer);
+    BOOST_REQUIRE(edm.hasNpcNeed(indexOf(pup)));
+
+    step(home);
+    BOOST_REQUIRE(behaviorOf(pup) == BehaviorType::Follow);
+    BOOST_REQUIRE(lastTargetOf(pup) == adult);
+
+    edm.setNpcNeedPressure(indexOf(pup), 0.7f);
+    bool hunted = false;
+    for (int i = 0; i < 24; ++i) {
+        step(home);
+        if (behaviorOf(pup) == BehaviorType::Attack) {
+            hunted = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(hunted);
+
+    destroyActor(deer);
+    edm.setNpcNeedPressure(indexOf(pup), 0.0f);
+    bool restored = false;
+    for (int i = 0; i < 100; ++i) {
+        step(home);
+        if (behaviorOf(pup) == BehaviorType::Follow && lastTargetOf(pup) == adult) {
+            restored = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(restored);
+    BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowReusedSlotBindsSameFrameAdult) {
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const EntityHandle occupantA = edm.createAnimal(Vector2D(200.0f, 200.0f), "Deer", "Adult");
+    const EntityHandle occupantB = edm.createAnimal(Vector2D(240.0f, 200.0f), "Deer", "Adult");
+    BOOST_REQUIRE(occupantA.isValid());
+    BOOST_REQUIRE(occupantB.isValid());
+    const size_t slotA = indexOf(occupantA);
+    const size_t slotB = indexOf(occupantB);
+
+    ai.publishCoarseFrameCaches();
+    Vector2D published{};
+    BOOST_REQUIRE(ai.getPublishedNpcPosition(slotA, published));
+    BOOST_REQUIRE(ai.getPublishedNpcPosition(slotB, published));
+
+    destroyActor(occupantA);
+    destroyActor(occupantB);
+
+    const EntityHandle adult = edm.createAnimal(Vector2D(600.0f, 600.0f), "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(Vector2D(620.0f, 600.0f), "Deer", "Pup");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    BOOST_CHECK(indexOf(adult) == slotA || indexOf(adult) == slotB);
+    BOOST_CHECK(indexOf(pup) == slotA || indexOf(pup) == slotB);
+
+    // Spawn bind runs at create, before the next publish.
+    BOOST_CHECK(lastTargetOf(pup) == adult);
+    BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+    BOOST_CHECK(behaviorOf(pup) == BehaviorType::Follow);
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowAnonymousHibernatedPupStaysPut) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D adultPos(2400.0f, 2400.0f);
+    const Vector2D pupPos(2440.0f, 2400.0f);
+    const EntityHandle adult = edm.createAnimal(adultPos, "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(pupPos, "Deer", "Pup");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    BOOST_REQUIRE(!edm.isTrackedActor(indexOf(adult)));
+    BOOST_REQUIRE(!edm.isTrackedActor(indexOf(pup)));
+
+    const Vector2D farRef(100.0f, 100.0f);
+    step(farRef);
+    BOOST_REQUIRE(edm.getHotDataByIndex(indexOf(pup)).tier == SimulationTier::Hibernated);
+    BOOST_REQUIRE(edm.getHotDataByIndex(indexOf(adult)).tier == SimulationTier::Hibernated);
+
+    const Vector2D start = positionOf(pup);
+    for (int i = 0; i < 16; ++i) {
+        step(farRef);
+    }
+    BOOST_CHECK(edm.getHotDataByIndex(indexOf(pup)).tier == SimulationTier::Hibernated);
+    BOOST_CHECK_CLOSE(positionOf(pup).getX(), start.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(positionOf(pup).getY(), start.getY(), 0.01f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

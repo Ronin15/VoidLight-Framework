@@ -70,7 +70,7 @@ aiMgr.assignBehavior(handle, cfg);
 ```
 
 Do not use a `clone()`-based behavior instance model.
-`assignBehavior(...)` stores the config in EDM's per-variant dense config pool and creates the matching per-variant state slot. Runtime dispatch uses `BehaviorConfigRef`, not a virtual behavior object. Both overloads also snapshot the assigned config into `EntityStorage::homeConfigs` (and `homeDefaultConfig`), write `CharacterData::homeRole` / `behaviorType`, and call `syncNeedForRole`. `getHomeConfig` / `homeWasDefaultConfig` expose that snapshot. `Behaviors::restoreHomeRole` uses it when the scheduled bias equals assign-time `homeRole`.
+`assignBehavior(...)` stores the config in EDM's per-variant dense config pool and creates the matching per-variant state slot. Runtime dispatch uses `BehaviorConfigRef`, not a virtual behavior object. Both overloads also snapshot the assigned config into `EntityStorage::homeConfigs` (and `homeDefaultConfig`), write `CharacterData::homeRole` / `behaviorType`, and call `syncNeedForRole`. After `m_entitiesMutex` is released, both overloads call `Behaviors::bindKinFollow(edmIndex, true)` so spawn and restore bind walk the live herd on the main thread. `getHomeConfig` / `homeWasDefaultConfig` expose that snapshot. `Behaviors::restoreHomeRole` uses it when the scheduled bias equals assign-time `homeRole`. Kin-follow policy lives in `Behaviors::` (`docs/ai/BehaviorModes.md`).
 
 ## Spatial Queries
 
@@ -84,7 +84,7 @@ Branch-local helper APIs:
 - `findNearestHostileIndex(...)` — nearest registered NPC on a Hostile cell of the caller's row; skips unpublished, unregistered, and optionally the player. Walks Hostile faction lists against positions published by `publishCoarseFrameCaches`, with no allocation. Safe for worker reads after that publish. Used by the coarse tracked village travel in `BackgroundSimulationManager`
 - `getPublishedNpcPosition(...)` — position stamped for an EDM index by `publishCoarseFrameCaches`. Worker-safe after publish
 - `walkPublishedNpcInRadius(...)` — visits registered living NPCs in radius using published positions. If the grid is empty it walks registered live NPCs with live positions. No prey filter. Worker-safe after publish. The need module filters prey
-- `walkLiveNpcInRadius(...)` — visits every registered living NPC in radius using live positions. Main thread only, after BSM batches have joined. Coarse encounters use this walk at `HOSTILE_ENGAGE_RANGE`
+- `walkLiveNpcInRadius(...)` — visits every registered living NPC in radius using live positions. Main thread only. Coarse encounters use this walk at `HOSTILE_ENGAGE_RANGE` after BSM batches have joined. Spawn and restore kin-follow bind use this walk before the next publish
 
 Both faction scans read the incrementally maintained faction index (AI-registered, alive entities; not tier-filtered) and are safe for worker reads during batches. When the published `AISpatialGrid` is live, the scan queries that grid and then applies the same alive, storage, stance, and player filters; emit order stays the faction-index walk. When the grid is empty, the scan walks the faction lists. `scanActiveIndicesInRadius` stays the Active-only linear scan (`src/managers/AIManager.cpp:1260`).
 
@@ -203,7 +203,7 @@ Workers never read standing or the creature score. `publishCoarseFrameCaches()` 
 
 A persistent `EventTypeId::Weather` handler (also registered in `init()`, not from `GamePlayState`) stores only the last weather type; weather params (intensity, visibility) are not read, because the weather rows already encode visibility. Default until the first event is Clear. `prepareForStateTransition()` and `clean()` reset cached weather and the snapshot to identity (`period` Day). The handler stays registered across transitions and is removed only in `clean()`.
 
-`init()` requires `PathfinderManager`, `CollisionManager`, and `EntityDataManager` to be initialized. After `registerDefaultBehaviors()`, it calls `Behaviors::rebuildRoleScheduleTables()`. Production `GameEngine::init` waits for those three managers before queuing `AIManager::init`.
+`init()` requires `PathfinderManager`, `CollisionManager`, and `EntityDataManager` to be initialized. After `registerDefaultBehaviors()`, it calls `Behaviors::rebuildRoleScheduleTables()`, then `Behaviors::rebuildKinFollowRoleTables()`. Production `GameEngine::init` waits for those three managers before queuing `AIManager::init`.
 
 Combine is `combineEnvironmentScales(TimePeriod, WeatherType)`: `timeScale * weatherScale`, each output clamped to `[0.25, 1.5]`. There is no visibility multiply (Slice 6R WP5). `Custom` weather uses Clear scales. Tables live in `src/ai/EnvironmentModifiers.cpp`.
 

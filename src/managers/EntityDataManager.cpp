@@ -502,6 +502,25 @@ void EntityDataManager::clean() {
     m_sidecarPerEntityHooks.clear();
     m_sidecarResetHooks.clear();
 
+    m_raceRegistry.clear();
+    m_classRegistry.clear();
+    m_raceNameToId.clear();
+    m_classNameToId.clear();
+    m_raceIdToName.clear();
+    m_classIdToName.clear();
+    m_monsterTypeRegistry.clear();
+    m_monsterVariantRegistry.clear();
+    m_monsterTypeNameToId.clear();
+    m_monsterVariantNameToId.clear();
+    m_monsterTypeIdToName.clear();
+    m_monsterVariantIdToName.clear();
+    m_speciesRegistry.clear();
+    m_animalRoleRegistry.clear();
+    m_speciesNameToId.clear();
+    m_animalRoleNameToId.clear();
+    m_speciesIdToName.clear();
+    m_animalRoleIdToName.clear();
+
     ENTITY_INFO("EntityDataManager shutdown complete");
 }
 
@@ -4825,6 +4844,9 @@ EntityHandle EntityDataManager::getHandle(size_t index) const {
 // ============================================================================
 
 void EntityDataManager::initializeRaceRegistry() {
+    m_raceRegistry.clear();
+    m_raceNameToId.clear();
+    m_raceIdToName.clear();
     const std::string jsonPath = VoidLight::ResourcePath::resolve("res/data/races.json");
     JsonReader reader;
 
@@ -4941,6 +4963,9 @@ void EntityDataManager::initializeRaceRegistry() {
 }
 
 void EntityDataManager::initializeClassRegistry() {
+    m_classRegistry.clear();
+    m_classNameToId.clear();
+    m_classIdToName.clear();
     const std::string jsonPath = VoidLight::ResourcePath::resolve("res/data/classes.json");
     JsonReader reader;
 
@@ -5053,6 +5078,9 @@ void EntityDataManager::initializeClassRegistry() {
 }
 
 void EntityDataManager::initializeMonsterTypeRegistry() {
+    m_monsterTypeRegistry.clear();
+    m_monsterTypeNameToId.clear();
+    m_monsterTypeIdToName.clear();
     const std::string jsonPath = VoidLight::ResourcePath::resolve("res/data/monster_types.json");
     JsonReader reader;
 
@@ -5148,6 +5176,9 @@ void EntityDataManager::initializeMonsterTypeRegistry() {
 }
 
 void EntityDataManager::initializeMonsterVariantRegistry() {
+    m_monsterVariantRegistry.clear();
+    m_monsterVariantNameToId.clear();
+    m_monsterVariantIdToName.clear();
     const std::string jsonPath = VoidLight::ResourcePath::resolve("res/data/monster_variants.json");
     JsonReader reader;
 
@@ -5207,6 +5238,9 @@ void EntityDataManager::initializeMonsterVariantRegistry() {
 }
 
 void EntityDataManager::initializeSpeciesRegistry() {
+    m_speciesRegistry.clear();
+    m_speciesNameToId.clear();
+    m_speciesIdToName.clear();
     const std::string jsonPath = VoidLight::ResourcePath::resolve("res/data/species.json");
     JsonReader reader;
 
@@ -5300,6 +5334,9 @@ void EntityDataManager::initializeSpeciesRegistry() {
 }
 
 void EntityDataManager::initializeAnimalRoleRegistry() {
+    m_animalRoleRegistry.clear();
+    m_animalRoleNameToId.clear();
+    m_animalRoleIdToName.clear();
     const std::string jsonPath = VoidLight::ResourcePath::resolve("res/data/animal_roles.json");
     JsonReader reader;
 

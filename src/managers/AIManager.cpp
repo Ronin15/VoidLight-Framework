@@ -6,6 +6,7 @@
 #include "managers/AIManager.hpp"
 #include "ai/AICommandBus.hpp"
 #include "ai/BehaviorExecutors.hpp"
+#include "ai/KinFollow.hpp"
 #include "ai/RoleSchedule.hpp"
 #include "ai/internal/Crowd.hpp"
 #include "core/Logger.hpp"
@@ -310,6 +311,7 @@ bool AIManager::init() {
         // Register default behaviors (Idle, Wander, Chase, Guard, Attack, Flee, Follow)
         registerDefaultBehaviors();
         Behaviors::rebuildRoleScheduleTables();
+        Behaviors::rebuildKinFollowRoleTables();
 
         AI_INFO("AIManager initialized successfully");
         return true;
@@ -934,6 +936,8 @@ void AIManager::assignBehavior(EntityHandle handle,
     syncNpcCollisionTowardPlayer(edmIndex);
 
     m_totalAssignmentCount.fetch_add(1, std::memory_order_relaxed);
+    lock.unlock();
+    Behaviors::bindKinFollow(edmIndex, true);
 }
 
 void AIManager::assignBehavior(EntityHandle handle,
@@ -1025,6 +1029,8 @@ void AIManager::assignBehavior(EntityHandle handle,
     syncNpcCollisionTowardPlayer(edmIndex);
 
     m_totalAssignmentCount.fetch_add(1, std::memory_order_relaxed);
+    lock.unlock();
+    Behaviors::bindKinFollow(edmIndex, true);
 }
 
 VoidLight::BehaviorConfigData AIManager::getHomeConfig(size_t edmIndex) const {

@@ -1429,23 +1429,23 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: bind radius, retarget on death, and the coarse-step offset
-- [ ] A Pup follows the nearest same-species adult
-- [ ] The adult's death binds a different adult, or Wander when none remain
-- [ ] A humanoid is never bound by this rule
-- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/world/WorldPopulation.md`)
-- [ ] Tests updated in the same change
+- [x] Design: bind radius, retarget on death, and the coarse-step offset
+- [x] A Pup follows the nearest same-species adult
+- [x] The adult's death binds a different adult, or Wander when none remain
+- [x] A humanoid is never bound by this rule
+- [x] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/world/WorldPopulation.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] A Pup stays with an adult across a coarse-step interval
-- [ ] Killing that adult moves the Pup to the other adult
-- [ ] A villager does not start following
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `world_population_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] A Pup stays with an adult across a coarse-step interval
+- [x] Killing that adult moves the Pup to the other adult
+- [x] A villager does not start following
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `behavior_functionality_tests`, `world_population_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 13 and 15. Scheduled after Slice 23.
+Status: Landed, not committed. KinFollow binds the nearest same-species Adult or Alpha within 512 px; no leader Wanders and `homeRole` stays Follow. Depends on Slices 13 and 15. Scheduled after Slice 23.
 
 ## Slice 25: Death facts
 

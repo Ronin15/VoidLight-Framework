@@ -5,6 +5,7 @@
 
 #include "ai/BehaviorExecutors.hpp"
 #include "ai/AICommandBus.hpp"
+#include "ai/KinFollow.hpp"
 #include "ai/RoleSchedule.hpp"
 #include "core/ThreadSystem.hpp"
 #include "core/WorkerBudget.hpp"
@@ -283,6 +284,10 @@ void tickSelectorCooldown(NPCMemoryData& memory, float dt) {
 }
 
 void restoreHomeRole(size_t edmIndex) {
+    if (kinFollowEligible(edmIndex)) {
+        (void)bindKinFollow(edmIndex);
+        return;
+    }
     auto& edm = EntityDataManager::Instance();
     auto& ai = AIManager::Instance();
     const auto& charData = edm.getCharacterDataByIndex(edmIndex);
@@ -358,7 +363,15 @@ bool coarseFleeBeatsAttack(const NPCMemoryData& memory,
 
 bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
     refreshScarcityGoal(ctx);
+    const bool kinEligible = kinFollowEligible(ctx.edmIndex);
     if (ctx.memoryData.selectorCooldown > 0.0f) {
+        if (kinEligible &&
+            EntityDataManager::Instance().getBehaviorConfigRef(ctx.edmIndex).type ==
+                BehaviorType::Follow) {
+            if (bindKinFollow(ctx.edmIndex)) {
+                ctx.memoryData.selectorCooldown = SELECTOR_COOLDOWN_SECONDS;
+            }
+        }
         return false;
     }
 
@@ -419,9 +432,24 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
         ctx.memoryData.selectorCooldown = SELECTOR_COOLDOWN_SECONDS;
     };
 
+    const bool huntOwns =
+        huntRaw >= 1.0f && attackRaw < 1.0f && fleeScore < huntRaw;
+    const bool liveCombatHold =
+        attackRaw >= 1.0f || huntRaw >= 1.0f ||
+        isUnderRecentAttack(ctx, RETALIATION_KEEP_SECONDS);
+    const bool combatFleeHungerOwns = huntOwns || liveCombatHold ||
+        overrideScore >= homeScore + SELECTOR_HYSTERESIS;
+
+    bool kinFollowHandledHome = false;
+    if (kinEligible && !combatFleeHungerOwns) {
+        if (bindKinFollow(ctx.edmIndex)) {
+            armCooldown();
+            return true;
+        }
+        kinFollowHandledHome = true;
+    }
+
     if (atHome) {
-        const bool huntOwns =
-            huntRaw >= 1.0f && attackRaw < 1.0f && fleeScore < huntRaw;
         if (huntOwns || overrideScore >= homeScore + SELECTOR_HYSTERESIS) {
             switchBehavior(ctx.edmIndex,
                 huntOwns ? BehaviorType::Attack : overrideType);
@@ -433,10 +461,6 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
 
     // Hold temporary combat while a live Hostile engage remains and/or while
     // inside the retaliation window (Allied standing still keeps Attack/Chase).
-    const bool liveCombatHold =
-        attackRaw >= 1.0f || huntRaw >= 1.0f ||
-        isUnderRecentAttack(ctx, RETALIATION_KEEP_SECONDS);
-
     if (isScoredOverrideType(currentType)) {
         // Keep Attack while engage/retaliation is live so tryEngage / selector
         // Attack is not undone by personality-scaled scores against the home
@@ -450,6 +474,9 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
             (currentType == BehaviorType::Forage) && forageScore > 0.0f;
         if (!holdCombat && !holdForageEpisode &&
             homeScore >= overrideScore + SELECTOR_HYSTERESIS) {
+            if (kinFollowHandledHome) {
+                return false;
+            }
             restoreHomeRole(ctx.edmIndex);
             armCooldown();
             return true;
@@ -477,6 +504,9 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
         homeRole != BehaviorType::COUNT &&
         homeScore >= overrideScore + SELECTOR_HYSTERESIS && currentType != homeRole) {
         if (scarcityTravelOwns(ctx)) {
+            return false;
+        }
+        if (kinFollowHandledHome) {
             return false;
         }
         restoreHomeRole(ctx.edmIndex);

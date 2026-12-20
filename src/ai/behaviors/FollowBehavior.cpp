@@ -4,6 +4,7 @@
  */
 
 #include "ai/BehaviorExecutors.hpp"
+#include "ai/KinFollow.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/PathfinderManager.hpp"
 
@@ -79,6 +80,18 @@ void executeFollow(BehaviorContext& ctx, const VoidLight::FollowBehaviorConfig& 
     if (shouldFleeFromFear(ctx)) {
         switchBehavior(ctx.edmIndex, BehaviorType::Flee);
         return;
+    }
+
+    bool leaderAlive = false;
+    if (ctx.memoryData.lastTarget.isValid()) {
+        auto& edm = EntityDataManager::Instance();
+        const size_t targetIdx = edm.getIndex(ctx.memoryData.lastTarget);
+        if (targetIdx != SIZE_MAX && edm.getHotDataByIndex(targetIdx).isAlive()) {
+            leaderAlive = true;
+        }
+    }
+    if (!leaderAlive) {
+        (void)bindKinFollow(ctx.edmIndex);
     }
 
     // Throttle follow movement logic — responsive but not every frame

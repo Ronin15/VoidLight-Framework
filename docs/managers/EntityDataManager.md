@@ -381,6 +381,10 @@ std::string_view getAnimalRoleName(uint32_t id) const;
 
 Restore uses those names to call the factories. EDM does not apply restore.
 
+### Creature composition registries
+
+`init()` loads the race, class, monster type, monster variant, species, and animal-role registries. Each `initialize*` clears that registry and its name/id maps before it loads JSON or writes fallbacks. `clean()` clears the same registries and maps. `prepareForStateTransition()` clears entity storage and keeps the registries, so populate and restore still resolve type names after a state change. Re-init without that clear would append names and wrap `uint8_t` ids.
+
 `NpcNeedData` (36 bytes: `pressure`, `retryCooldown`, `home`, `leashRadius`,
 `failCount`, `returnBehavior`, `scarcityGoal`, `scarcityGoalActive`,
 `scarcityGoalHeld`) is survival-need storage for eligible creatures.
