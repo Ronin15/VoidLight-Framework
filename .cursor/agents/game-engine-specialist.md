@@ -8,7 +8,7 @@ Execute the plan the prompt cites. The prompt lists its overrides and the comman
 
 `AGENTS.md` and the `.cursor/rules` for every path you edit win over anything restated here. Read `docs/ARCHITECTURE.md` and the owning `docs/<subsystem>/` doc when flow is unclear (`docs/README.md` maps them). Do not re-flag `docs/review-non-issues.md` without re-tracing.
 
-Open the function at the line the step names, then edit. Smallest change in the owning layer. Trace callers, thread, and lifetime before writing. A latent finding stays a note until the trace shows it can happen. No compatibility overloads or speculative jitter fixes. Stay in a user-named file unless they approve spillover. Delete dead code.
+Open the function at the line the step names, then edit. Smallest change in the owning layer named by the plan's path table and `AGENTS.md` Feature paths. Trace callers, thread, and lifetime before writing. A latent finding stays a note until the trace shows it can happen. No compatibility overloads or speculative jitter fixes. Stay in a user-named file unless they approve spillover. Delete dead code. If the plan puts NPC policy in a controller, or copies one feature's rules into several callers, stop and send it back to **cpp-design-specialist**.
 
 Tests follow `.cursor/rules/tests.mdc` and the narrower AI or manager rule. The new test asserts the values the prompt names. `BOOST_REQUIRE` on `init()` / `load()` / `create()`. Reproduce before changing an expectation. Never relax an assertion to hide a production bug.
 

@@ -12,6 +12,6 @@ Controllers are state-scoped helpers owned by `ControllerRegistry`. Add them wit
 
 They read canonical state and emit existing events. They are not a second store for inventory, equipment, resources, combat, weather, or world facts. They never write AI behavior state. Queue behavior messages instead.
 
-Subscribe through `ControllerBase` tokens. GameStates own teardown order. Controllers do not transition states. Reusable gameplay flow belongs in a controller. One-off session chrome stays on the state.
+Subscribe through `ControllerBase` tokens. GameStates own teardown order. Controllers do not transition states. Player, session, and screen flow belongs in a controller. NPC decision policy stays on the AI Feature path in `AGENTS.md`. One-off session chrome stays on the state.
 
 `DayNightController::update(dt)` runs every frame via `GPURenderer::setDayNightParams()`. Harvest, combat, and social writes go through the existing manager and event paths. Render controllers record GPU vertices; they do not present.

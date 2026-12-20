@@ -391,25 +391,16 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
     }
 
     const BehaviorType currentType = edm.getBehaviorConfigRef(ctx.edmIndex).type;
-    float forageRaw = 0.0f;
-    if (const NpcNeedData* need =
-            ctx.needs.get(static_cast<uint32_t>(ctx.edmIndex))) {
-        if (need->pressure >= FORAGE_ENTER_THRESHOLD && need->retryCooldown <= 0.0f) {
-            if (hasForageCandidate(ctx)) {
-                forageRaw = need->pressure;
-            } else if (currentType == BehaviorType::Forage) {
-                // Mid-episode with no candidate: keep forage motive high so the
-                // selector does not restore home before Forage's scarcity backoff.
-                forageRaw = need->pressure;
-            }
-        }
-    }
+    const NeedMotiveScores motives = scoreNeedMotives(ctx);
+    const float forageRaw = motives.forageRaw;
+    const float huntRaw = motives.huntRaw;
 
     constexpr float homeRaw = 0.5f;
     const float fleeScore =
         clamp01(fleeRaw * (1.0f - personality.bravery) * caution);
-    const float attackScore = clamp01(
+    const float combatAttackScore = clamp01(
         attackRaw * personality.aggression * (0.5f + 0.5f * emotions.aggression));
+    const float attackScore = std::max(combatAttackScore, huntRaw);
     const float forageScore = forageRaw;
     const float homeScore = clamp01(homeRaw + 0.5f * personality.loyalty);
 
@@ -426,8 +417,11 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
     };
 
     if (atHome) {
-        if (overrideScore >= homeScore + SELECTOR_HYSTERESIS) {
-            switchBehavior(ctx.edmIndex, overrideType);
+        const bool huntOwns =
+            huntRaw >= 1.0f && attackRaw < 1.0f && fleeScore < huntRaw;
+        if (huntOwns || overrideScore >= homeScore + SELECTOR_HYSTERESIS) {
+            switchBehavior(ctx.edmIndex,
+                huntOwns ? BehaviorType::Attack : overrideType);
             armCooldown();
             return true;
         }
@@ -437,7 +431,8 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
     // Hold temporary combat while a live Hostile engage remains and/or while
     // inside the retaliation window (Allied standing still keeps Attack/Chase).
     const bool liveCombatHold =
-        attackRaw >= 1.0f || isUnderRecentAttack(ctx, RETALIATION_KEEP_SECONDS);
+        attackRaw >= 1.0f || huntRaw >= 1.0f ||
+        isUnderRecentAttack(ctx, RETALIATION_KEEP_SECONDS);
 
     if (isScoredOverrideType(currentType)) {
         // Keep Attack while engage/retaliation is live so tryEngage / selector

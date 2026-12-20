@@ -82,9 +82,10 @@ Branch-local helper APIs:
 - `scanHostileInRadius(...)` — factions whose directed stance from the caller is Hostile; returns empty immediately when `factionRowHasHostile()` is false, so cost is proportional to Hostile-faction membership, not all active entities. Used by `tryEngageHostileInRange` and Attack `tryAcquireTarget`
 - `findNearestHostileIndex(...)` — nearest registered NPC on a Hostile cell of the caller's row; skips unpublished, unregistered, and optionally the player. Walks Hostile faction lists against positions published by `publishCoarseFrameCaches`, with no allocation. Safe for worker reads after that publish. Used by the coarse tracked village travel in `BackgroundSimulationManager`
 - `getPublishedNpcPosition(...)` — position stamped for an EDM index by `publishCoarseFrameCaches`. Worker-safe after publish
+- `walkPublishedNpcInRadius(...)` — visits registered living NPCs in radius using published positions. If the grid is empty it walks registered live NPCs with live positions. No prey filter. Worker-safe after publish. The need module filters prey
 - `walkLiveNpcInRadius(...)` — visits every registered living NPC in radius using live positions. Main thread only, after BSM batches have joined. Coarse encounters use this walk at `HOSTILE_ENGAGE_RANGE`
 
-Both faction scans read the incrementally maintained faction index (AI-registered, alive entities; not tier-filtered) and are safe for worker reads during batches. When the published `AISpatialGrid` is live, the scan queries that grid and then applies the same alive, storage, stance, and player filters; emit order stays the faction-index walk. When the grid is empty, the scan walks the faction lists. `scanActiveIndicesInRadius` stays the Active-only linear scan (`src/managers/AIManager.cpp:1251`).
+Both faction scans read the incrementally maintained faction index (AI-registered, alive entities; not tier-filtered) and are safe for worker reads during batches. When the published `AISpatialGrid` is live, the scan queries that grid and then applies the same alive, storage, stance, and player filters; emit order stays the faction-index walk. When the grid is empty, the scan walks the faction lists. `scanActiveIndicesInRadius` stays the Active-only linear scan (`src/managers/AIManager.cpp:1253`).
 
 Fear contagion does not use those ordered scans. `walkAlliedInRadius` visits the same allied membership on the live grid, or the same linear faction walk when the grid is empty, and skips the rank sort and caller hit vector. Grid entries carry faction, tier, tracked, and memory flags filled at rebuild. `publishCoarseFrameCaches()` rebuilds the grid on the main thread from live AI-registered indices and stamps `m_publishedNpcPositions` / `m_publishedNpcValid` for those same live indices. The grid and those published position arrays clear on AI `clean`, `prepareForStateTransition`, and `resetBehaviors`.
 
@@ -101,7 +102,7 @@ Defaults after `resetFactionStances()`:
 - `stance[i][i] = Allied`
 - `kMonsterFactionId` (14) is Hostile toward factions 0–13 and Neutral toward `kAnimalFactionId` (15)
 - every other pair is Neutral, including animals toward everyone else and humanoid factions toward monsters and animals
-- Those cells are written directly (`src/managers/AIManager.cpp:1370-1381`). Reset does not call `setStance` and emits nothing. `refreshFactionHasHostile` then runs for every row (`:1382-1384`), so `m_factionHasHostile[14]` is true and `scanHostileInRadius` from faction 14 does not take the empty early-out (`:2136`). Humanoid rows and the animal row have no Hostile cell, so their flags stay false
+- Those cells are written directly (`src/managers/AIManager.cpp:1372-1383`). Reset does not call `setStance` and emits nothing. `refreshFactionHasHostile` then runs for every row (`:1384-1386`), so `m_factionHasHostile[14]` is true and `scanHostileInRadius` from faction 14 does not take the empty early-out (`:2138`). Humanoid rows and the animal row have no Hostile cell, so their flags stay false
 
 Public APIs (main-thread writes; workers bind a const-ref `BehaviorContext` row plus a per-faction hostile flag, or `scanAlliedInRadius` / `scanHostileInRadius`):
 
@@ -114,13 +115,14 @@ Out-of-range gets return Neutral / false. Out-of-range or diagonal sets/worsen a
 
 `resetFactionStances()` runs from `init()`, `prepareForStateTransition()`, `clean()`, and `resetBehaviors()`.
 
-Coarse encounters reuse this stance table and the published creature-score bit. Pairing reads `isHostileTo` in either direction, or `isCreatureHostileTowardPlayer` on a Monster or Animal initiator when the partner is an Animal. The table itself is unchanged. Immediate coarse `DamageEvent` commits reuse the persistent Combat handler below.
+Coarse encounters reuse this stance table and the published creature-score bit. Pairing reads `isHostileTo` in either direction, then `Behaviors::isCoarseNeedEncounter` when the initiator is hunt-ready and the partner is prey, then `isCreatureHostileTowardPlayer` on a non-hunter Monster or Animal initiator when the partner is an Animal. The table itself is unchanged. Immediate coarse `DamageEvent` commits reuse the persistent Combat handler below.
 
 A persistent `EventTypeId::Combat` handler (registered in `init()` when `EventManager` is already initialized) runs after the committed `DamageEvent` (`damage > 0`):
 
+- After the damage and index checks, and before player-incident or same-faction returns, the handler calls `Behaviors::dropNeedOnPreyHit`. A hunter hit on prey resets that hunter's need through `Behaviors::satisfyNeed`.
 - Player attacker → `recordPlayerIncident(wasLethal() ? Kill : Assault, player, victim)`. No stance write.
 - Player victim → no stance or standing change (the NPC's retaliation comes from `memoryData.lastAttacker`).
-- NPC vs NPC with different in-range factions → both directions Hostile, with the territory settlement at the victim. Same-faction hits write nothing.
+- NPC vs NPC with different in-range factions → both directions Hostile, with the territory settlement at the victim. Same-faction hits write no stance.
 
 The handler is not unregistered on state transition; `clean()` removes it.
 
@@ -159,25 +161,25 @@ FactionStance getPlayerCreatureRelation(size_t edmIndex) const;
 
 All writes are main-thread only in gameplay. Load-time seed and identity write run on the load worker inside LoadingState's exclusive window, same as `assignBehavior` / populate. Humanoid deltas: Assault `-10` (only while the relation is not already Hostile), Kill `-30` (always), Theft `-25`, Gift `+15`. Standing and creature scores clamp to `[-100, 100]`; the relation is derived: `<= -50` Hostile, `>= +50` Allied, else Neutral.
 
-`assignBehavior` seeds a Monster or Animal score when the sidecar is absent (`src/managers/AIManager.cpp:907`, `:998`, `:1505-1530`). Re-assign does not overwrite a live score. Seed looks up kind data by `CharacterData::typeId`. A Monster seeds `-50` when `MonsterTypeInfo::hostileToPlayer` is true, else `0`. Missing JSON `hostileToPlayer` loads as true (`src/managers/EntityDataManager.cpp:5030`). A missing type row also seeds Hostile. An Animal seeds `-50` when `SpeciesInfo::predator` is true, else `0`. Missing JSON `predator` loads as false (`:5182`). No species or monster name is special-cased in the seed path. After seed, `syncNpcCollisionTowardPlayer` sets `Layer_Enemy` from that creature's score.
+`assignBehavior` seeds a Monster or Animal score when the sidecar is absent (`src/managers/AIManager.cpp:909`, `:1000`, `:1507-1531`). Re-assign does not overwrite a live score. Seed looks up kind data by `CharacterData::typeId`. A Monster seeds `-50` when `MonsterTypeInfo::hostileToPlayer` is true, else `0`. Missing JSON `hostileToPlayer` loads as true (`src/managers/EntityDataManager.cpp:5030`). A missing type row also seeds Hostile. An Animal seeds `-50` when `SpeciesInfo::predator` is true, else `0`. Missing JSON `predator` loads as false (`:5183`). No species or monster name is special-cased in the seed path. After seed, `syncNpcCollisionTowardPlayer` sets `Layer_Enemy` from that creature's score.
 
-`recordPlayerIncident` is a no-op for an invalid or non-`EntityKind::Player` player, or a non-`EntityKind::NPC` target. When `CreatureCategory` is `Monster` or `Animal`, it writes that creature's score and returns before the faction read (`src/managers/AIManager.cpp:1429-1432`). The gate is category, not faction id, so a goblin overridden onto faction 1 still does not move Warrior standing. Wildlife Assault sets the score to `PLAYER_STANDING_HOSTILE_AT` (`-50`) while the creature is not already Hostile (`:1546-1550`). Humanoid Assault stays `-10`. Kill, Theft, and Gift use the same deltas as faction standing. A Monster or Animal incident writes no `PlayerFactionStanding`, so factions 1, 2, 14, and 15 stay at 0 unless another writer moves them. A humanoid faction `>= MAX_FACTIONS` is a no-op. Kind stays `EntityKind::NPC`. Settlement id comes from `queryTerritoryAtPixel` at the NPC.
+`recordPlayerIncident` is a no-op for an invalid or non-`EntityKind::Player` player, or a non-`EntityKind::NPC` target. When `CreatureCategory` is `Monster` or `Animal`, it writes that creature's score and returns before the faction read (`src/managers/AIManager.cpp:1431-1434`). The gate is category, not faction id, so a goblin overridden onto faction 1 still does not move Warrior standing. Wildlife Assault sets the score to `PLAYER_STANDING_HOSTILE_AT` (`-50`) while the creature is not already Hostile (`:1548-1552`). Humanoid Assault stays `-10`. Kill, Theft, and Gift use the same deltas as faction standing. A Monster or Animal incident writes no `PlayerFactionStanding`, so factions 1, 2, 14, and 15 stay at 0 unless another writer moves them. A humanoid faction `>= MAX_FACTIONS` is a no-op. Kind stays `EntityKind::NPC`. Settlement id comes from `queryTerritoryAtPixel` at the NPC.
 
-After a Monster or Animal direct write actually changes the victim's score, `applyWitnessedCreatureIncident` runs on the main thread in the same incident call (`src/managers/AIManager.cpp:1572-1591`, `:1594-1694`). The pass still runs when that score change leaves the victim's derived relation unchanged. Each living same-kind creature in `PLAYER_INCIDENT_WITNESS_RADIUS` (`250` px, inclusive, the `Behaviors::HOSTILE_ENGAGE_RANGE` constant, not detection-scaled) adds half of the victim's applied delta (`PLAYER_INCIDENT_WITNESS_NUMERATOR` / `PLAYER_INCIDENT_WITNESS_DENOMINATOR`, toward-zero) to its own score. Same clamp `[-100, 100]` and thresholds (`<= -50` Hostile, `>= +50` Allied). Applied delta is `next - current` after the victim write. Kill `-30` witnesses `-15`; Theft `-25` witnesses `-12`; Gift `+15` witnesses `+7`; wildlife Assault from `0` applies `-50` and witnesses `-25`. Wildlife Assault sets the score to `-50` from any non-Hostile value, so a gifted deer at `90` applies `-140` and witnesses `-70`. If the half truncates to `0`, that witness is a no-op. Same-kind is `category` plus `typeId` (`monsterTypeId` / `speciesId`); `subtypeId` and faction are ignored, so Goblin Scout and Goblin Brute witness each other, and deer and wolf do not. The pass skips the victim, dead creatures, and unregistered indices. All four incidents witness. The witness uses the victim's applied delta after the Slice 15 write, not the humanoid Assault `-10`. A no-op direct write (Assault while already Hostile, or a clamp that leaves the score unchanged) skips the pass. Humanoid incidents stay on faction standing and do not witness. `adjustPlayerStanding` and `restorePlayerFactionStanding` do not witness.
+After a Monster or Animal direct write actually changes the victim's score, `applyWitnessedCreatureIncident` runs on the main thread in the same incident call (`src/managers/AIManager.cpp:1574-1593`, `:1596-1696`). The pass still runs when that score change leaves the victim's derived relation unchanged. Each living same-kind creature in `PLAYER_INCIDENT_WITNESS_RADIUS` (`250` px, inclusive, the `Behaviors::HOSTILE_ENGAGE_RANGE` constant, not detection-scaled) adds half of the victim's applied delta (`PLAYER_INCIDENT_WITNESS_NUMERATOR` / `PLAYER_INCIDENT_WITNESS_DENOMINATOR`, toward-zero) to its own score. Same clamp `[-100, 100]` and thresholds (`<= -50` Hostile, `>= +50` Allied). Applied delta is `next - current` after the victim write. Kill `-30` witnesses `-15`; Theft `-25` witnesses `-12`; Gift `+15` witnesses `+7`; wildlife Assault from `0` applies `-50` and witnesses `-25`. Wildlife Assault sets the score to `-50` from any non-Hostile value, so a gifted deer at `90` applies `-140` and witnesses `-70`. If the half truncates to `0`, that witness is a no-op. Same-kind is `category` plus `typeId` (`monsterTypeId` / `speciesId`); `subtypeId` and faction are ignored, so Goblin Scout and Goblin Brute witness each other, and deer and wolf do not. The pass skips the victim, dead creatures, and unregistered indices. All four incidents witness. The witness uses the victim's applied delta after the Slice 15 write, not the humanoid Assault `-10`. A no-op direct write (Assault while already Hostile, or a clamp that leaves the score unchanged) skips the pass. Humanoid incidents stay on faction standing and do not witness. `adjustPlayerStanding` and `restorePlayerFactionStanding` do not witness.
 
 The pass reuses the existing AI spatial membership. When `m_npcSpatialGrid` is live it calls `queryRadius` around the victim's live EDM position; hit membership and positions are the last `rebuildNpcSpatialGrid`. The victim need not be in the rebuilt grid, and the pass reads victim `category`, `typeId`, and position without requiring the victim to be alive, so a lethal victim still centers the scan. When the grid is empty (tests, first frames, `clean` / `prepareForStateTransition` / `resetBehaviors` clear) it walks `m_storage.edmIndices` with live EDM positions and the same alive + registered filter as the rebuild. It does not rebuild the grid inside the incident. A 0 Hz / Hibernated creature in radius still receives the sidecar write (seeded with `seedPlayerCreatureRelationIfAbsent` if missing) and is not woken: no `setSimulationTier`, no `assignBehavior`, no Active/coarse buffer. Collision resync is allowed. Per witness whose derived relation changes, and only for the current player handle, `syncNpcCollisionTowardPlayer` runs for that witness and `StanceChangedEvent` emits at the witness position. `m_creatureHostileTowardPlayer` refreshes on the next `publishCoarseFrameCaches()`, same lag as a direct Slice 15 write.
 
-`adjustPlayerStanding` (`:1465`, tests and debug R) has no category gate. It still applies a raw delta, including to factions 14 and 15, through `applyPlayerStandingDelta` with settlement 0. Wildlife collision and `hostileTowardPlayer` ignore factions 14 and 15.
+`adjustPlayerStanding` (`:1467`, tests and debug R) has no category gate. It still applies a raw delta, including to factions 14 and 15, through `applyPlayerStandingDelta` with settlement 0. Wildlife collision and `hostileTowardPlayer` ignore factions 14 and 15.
 
-`restorePlayerFactionStanding` (`:1718-1751`) is the load write. Main thread only. It is a no-op unless `player` is a live `EntityKind::Player` and `scores.size()` is 16. Empty `savedWorldId`, or a mismatch with `currentWorldId`, replaces all 16 scores with 0. Otherwise each score is clamped to `[PLAYER_STANDING_MIN, PLAYER_STANDING_MAX]` (`[-100, 100]`) and the sidecar row is replaced through `EntityDataManager::replacePlayerFactionStanding`. Restore does not call `addPlayerFactionStanding` or `adjustPlayerStanding`, so a second restore of the same blob stays at the saved scores. If `player` already matches `m_playerHandle`, restore resyncs all 16 humanoid factions with `syncFactionCollisionTowardPlayer`. Restore does not walk `PlayerCreatureRelation`, does not write that sidecar, and does not emit `StanceChangedEvent`. Wildlife scores stay off this path; a new spawn still seeds from kind data. `SaveGameManager` returns the standing blob; the caller unpacks `worldId` and the 16 scores. `GamePlayState` does not call restore. Production order, when a caller exists: restore, then `setPlayerHandle`.
+`restorePlayerFactionStanding` (`:1720-1753`) is the load write. Main thread only. It is a no-op unless `player` is a live `EntityKind::Player` and `scores.size()` is 16. Empty `savedWorldId`, or a mismatch with `currentWorldId`, replaces all 16 scores with 0. Otherwise each score is clamped to `[PLAYER_STANDING_MIN, PLAYER_STANDING_MAX]` (`[-100, 100]`) and the sidecar row is replaced through `EntityDataManager::replacePlayerFactionStanding`. Restore does not call `addPlayerFactionStanding` or `adjustPlayerStanding`, so a second restore of the same blob stays at the saved scores. If `player` already matches `m_playerHandle`, restore resyncs all 16 humanoid factions with `syncFactionCollisionTowardPlayer`. Restore does not walk `PlayerCreatureRelation`, does not write that sidecar, and does not emit `StanceChangedEvent`. Wildlife scores stay off this path; a new spawn still seeds from kind data. `SaveGameManager` returns the standing blob; the caller unpacks `worldId` and the 16 scores. `GamePlayState` does not call restore. Production order, when a caller exists: restore, then `setPlayerHandle`.
 
-`syncNpcCollisionTowardPlayer` (`:1757-1782`): `CreatureCategory::NPC` uses `getPlayerRelation(faction)`; Monster and Animal use `getPlayerCreatureRelation(edmIndex) == Hostile`. `syncFactionCollisionTowardPlayer` (`:1784-1800`) skips Monster and Animal members so a faction-1 standing change cannot overwrite a goblin overridden onto faction 1. Create still defaults to not-Enemy; seed then syncs from the score. `setPlayerHandle` resyncs all 16 factions, then walks the creature-score sidecar and resyncs those indices (`:1071-1084`). `GamePlayState` creates the player after load and calls `setPlayerHandle`.
+`syncNpcCollisionTowardPlayer` (`:1759-1784`): `CreatureCategory::NPC` uses `getPlayerRelation(faction)`; Monster and Animal use `getPlayerCreatureRelation(edmIndex) == Hostile`. `syncFactionCollisionTowardPlayer` (`:1786-1803`) skips Monster and Animal members so a faction-1 standing change cannot overwrite a goblin overridden onto faction 1. Create still defaults to not-Enemy; seed then syncs from the score. `setPlayerHandle` resyncs all 16 factions, then walks the creature-score sidecar and resyncs those indices (`:1073-1086`). `GamePlayState` creates the player after load and calls `setPlayerHandle`.
 
 When a humanoid delta changes the derived relation, AIManager resyncs that faction's collision (current player handle only) and emits `StanceChangedEvent` with `isTowardPlayer() == true`, `fromFaction` = the NPC faction, `towardFaction = NO_FACTION`, old/new relation, and the incident settlement. A wildlife relation change resyncs that creature's collision only and emits the same event with `fromFaction` = the creature's faction id.
 
 Producers: the combat handler (Assault/Kill), `SocialController::reportTheft` (player thief → Theft), and `SocialController::recordGift` (Gift). None writes the stance table.
 
-Workers never read standing or the creature score. `publishCoarseFrameCaches()` rebuilds `m_playerHostileByFaction` from the player sidecar and fills `m_creatureHostileTowardPlayer` from the creature-score dense list (`:1907-1925`). `processBatch` and BSM set the by-value `BehaviorContext::hostileTowardPlayer` from the creature bit for Monster/Animal, otherwise from the faction bit (`:3031`, `src/managers/BackgroundSimulationManager.cpp:644`, `:715`). `clean()` and `prepareForStateTransition()` clear both published arrays and keep capacity (`src/managers/AIManager.cpp:342-343`, `:431-432`). `resetFactionStances()` does not touch standing or creature scores. The faction sidecar dies with the player slot. The creature sidecar dies with the creature slot (destroy, reuse, `prepareForStateTransition`, `clean`). A new player starts at 0. A new wildlife spawn seeds from kind data. Standing restore does not run on unload.
+Workers never read standing or the creature score. `publishCoarseFrameCaches()` rebuilds `m_playerHostileByFaction` from the player sidecar and fills `m_creatureHostileTowardPlayer` from the creature-score dense list (`:1909-1927`). `processBatch` and BSM set the by-value `BehaviorContext::hostileTowardPlayer` from the creature bit for Monster/Animal, otherwise from the faction bit (`:3009`, `src/managers/BackgroundSimulationManager.cpp:648`, `:735`). `clean()` and `prepareForStateTransition()` clear both published arrays and keep capacity (`src/managers/AIManager.cpp:344-345`, `:433-434`). `resetFactionStances()` does not touch standing or creature scores. The faction sidecar dies with the player slot. The creature sidecar dies with the creature slot (destroy, reuse, `prepareForStateTransition`, `clean`). A new player starts at 0. A new wildlife spawn seeds from kind data. Standing restore does not run on unload.
 
 ## Environment Snapshot
 
@@ -213,15 +215,20 @@ main-thread snapshot of the active world's harvestables:
   world. `getHarvestableSnapshot()` and `getHarvestableSnapshotRebuildCount()`
   are main-thread diagnostics.
 - `syncNeedForRole(edmIndex, type, defaultConfig)` runs at both
-  role-assignment sites. It ensures an EDM `NpcNeedData` entry only for
-  `EntityKind::NPC` with `CreatureCategory::NPC`, an Idle or Wander role, and
-  the default config (the by-name, non-preset path); a new entry is seeded via
+  role-assignment sites and calls `Behaviors::syncNeedForRole`. That module
+  ensures an EDM `NpcNeedData` entry for civilian Idle/Wander default-config
+  roles, predator animals, and `hunts` monsters. A new entry is seeded via
   `Behaviors::seedNeed` with a per-entity pressure stagger and the forage
   leash (home = current position; `MERCHANT_FORAGE_LEASH_RADIUS` for
   merchants, 0 otherwise). Existing entries are never re-seeded, so the anchor
-  survives `switchBehavior()` round trips. Any other
-  assignment (preset, explicit config, non-civilian role) removes the entry;
-  Forage assignments leave it to `initForage`.
+  survives `switchBehavior()` round trips. Civilian entries are removed on
+  preset, explicit config, or non-civilian role assigns. Hunter entries
+  survive later role assigns. Forage assignments leave the entry to
+  `initForage`.
+- `walkPublishedNpcInRadius` visits registered living NPCs in radius using
+  positions published by `publishCoarseFrameCaches`. If the grid is empty it
+  walks registered live NPCs with live positions. The need module filters
+  prey. Workers may call it after publish.
 - `commitQueuedHarvests()` drains `AICommandBus` harvest requests into the
   reusable `m_pendingHarvests`, sorts by (harvestable static index, harvester
   EDM index) so the lowest harvester index wins a contested node, and rejects
@@ -242,9 +249,10 @@ main-thread snapshot of the active world's harvestables:
   with a non-empty shed calls `Behaviors::restoreHarvestShed`; `"consumed"`
   is dispatched only for units that stayed removed, and need is left at the
   pre-shed values. On a yield it dispatches `"consumed"` for the shed, adds
-  to the NPC inventory, dispatches `"harvested"`, resets the need, and
-  calls `Behaviors::restoreHomeRole` (assign-time home config; `returnBehavior`
-  is diagnostics/fallback only when `homeRole` is None). A failed
+  to the NPC inventory, dispatches `"harvested"`, calls
+  `Behaviors::satisfyNeed`, then `Behaviors::restoreHomeRole` (assign-time
+  home config; `returnBehavior` is diagnostics/fallback only when `homeRole`
+  is None). A failed
   `addToInventory` during restore is logged inside `restoreHarvestShed`; the
   buffer then holds one change per handle for the units that stayed removed,
   and `consumeForHarvest` returns true only when the yield then fits. Workers
@@ -259,8 +267,10 @@ main-thread snapshot of the active world's harvestables:
   `AICommandBus::clearAll()` clears queued harvests. Commit-time generation
   checks cover leftovers.
 
-Need growth, the forage threshold, and backoff are `Behaviors::` policy; see
-[Behavior Modes](BehaviorModes.md#survival-need-and-forage).
+Need eligibility, growth, threshold, forage vs hunt motive, prey test, and
+pressure reset live in the need module; see
+[Behavior Modes](BehaviorModes.md#survival-need-and-forage). The persistent
+Combat handler calls `Behaviors::dropNeedOnPreyHit` on a hunter-prey hit.
 
 ## Combat and Memory Integration
 

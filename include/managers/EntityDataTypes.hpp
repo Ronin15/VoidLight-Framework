@@ -105,16 +105,17 @@ struct PlayerFactionStanding {
 static_assert(sizeof(PlayerFactionStanding) == 16);
 
 /**
- * @brief Survival need state for civilian NPCs. Stored in SparseSidecar<NpcNeedData>.
+ * @brief Survival need state for eligible creatures. Stored in SparseSidecar<NpcNeedData>.
  *
- * Storage only: growth rate, forage threshold, and retry backoff are
- * Behaviors:: policy. Entries are created on the main thread (AIManager role
- * assignment, Forage init) and may be removed on the main thread by role
- * assignment (AIManager::syncNeedForRole), outside AI batches. Forage roles
- * always keep their entry: syncNeedForRole skips Forage, and reassignment away
- * from Forage changes the behavior first. The owning entity's worker may
- * mutate its own entry via SparseSidecar::get(). home/leashRadius are seeded
- * once when the entry is created (Behaviors::seedNeed) and are read-only after.
+ * Storage only: eligibility, seed, growth, threshold, forage vs hunt motive,
+ * prey test, and pressure reset live in the need module (Behaviors:: in
+ * include/ai/CreatureNeed.hpp). Entries are created on the main thread
+ * (role assignment through the need module, Forage init) and may be removed
+ * on the main thread by role assignment, outside AI batches. Forage roles
+ * always keep their entry. Hunter entries survive later role assigns. The
+ * owning entity's worker may mutate its own entry via SparseSidecar::get().
+ * home/leashRadius are seeded once when the entry is created
+ * (Behaviors::seedNeed) and are read-only after.
  */
 struct NpcNeedData {
     float pressure{0.0f}; // 4 bytes: need pressure in [0, 1]
@@ -746,6 +747,9 @@ struct MonsterTypeInfo {
     // Kind-data seed for the per-creature player score. Missing JSON key
     // defaults Hostile. AIManager seeds -50 when true, else 0.
     bool hostileToPlayer{true};
+
+    // Kind-data hunt flag. Missing JSON key defaults false (no hunger).
+    bool hunts{false};
 };
 
 /**

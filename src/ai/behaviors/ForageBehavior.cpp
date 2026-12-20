@@ -31,8 +31,6 @@ constexpr float FORAGE_WAYPOINT_RADIUS = 32.0f;
 // foragers do not all scan the snapshot on the same frame.
 constexpr uint64_t FORAGE_SEARCH_STAGGER_BUCKETS = 200;
 constexpr float FORAGE_SEARCH_STAGGER_STEP = 0.001f;
-// Resolution of the per-entity need seed (entityId % buckets over the window).
-constexpr uint64_t NEED_STAGGER_BUCKETS = 1024;
 
 float searchStagger(EntityHandle::IDType entityId) {
     return static_cast<float>(entityId % FORAGE_SEARCH_STAGGER_BUCKETS) * FORAGE_SEARCH_STAGGER_STEP;
@@ -144,14 +142,6 @@ bool isTargetAvailable(const HarvestableSnapshotView& view, const Vector2D& targ
 
 namespace {
 
-void applyForageBackoff(NpcNeedData& need) {
-    const uint8_t shift = std::min(need.failCount, Behaviors::FORAGE_MAX_BACKOFF_SHIFT);
-    need.retryCooldown = Behaviors::FORAGE_RETRY_COOLDOWN * static_cast<float>(1u << shift);
-    if (need.failCount < UINT8_MAX) {
-        ++need.failCount;
-    }
-}
-
 void retarget(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfig& config,
     VoidLight::ForageStateData& state) {
     state.lastFailedTarget = state.targetHandle;
@@ -173,7 +163,7 @@ void failAttempt(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfig& co
     VoidLight::ForageStateData& state, NpcNeedData& need) {
     if (++state.failedAttempts >= Behaviors::FORAGE_MAX_FAILED_ATTEMPTS) {
         ctx.transform.velocity = Vector2D(0.0f, 0.0f);
-        applyForageBackoff(need);
+        Behaviors::applyForageBackoff(need);
         Behaviors::restoreHomeRole(ctx.edmIndex);
         return;
     }
@@ -237,60 +227,6 @@ void moveTowardTarget(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfi
 } // anonymous namespace
 
 namespace Behaviors {
-
-void tickNeed(NpcNeedData& need, float deltaTime) {
-    need.pressure = std::min(1.0f, need.pressure + NEED_PRESSURE_PER_SECOND * deltaTime);
-    if (need.retryCooldown > 0.0f) {
-        need.retryCooldown = std::max(0.0f, need.retryCooldown - deltaTime);
-    }
-}
-
-bool hasForageCandidate(const BehaviorContext& ctx) {
-    const NpcNeedData* need = ctx.needs.get(static_cast<uint32_t>(ctx.edmIndex));
-    if (!need) {
-        return false;
-    }
-    return findForageTarget(ctx.harvestables, ctx.transform.position,
-               VoidLight::HarvestCommit::SCARCITY_RADIUS, EntityHandle{}, *need) !=
-        SIZE_MAX;
-}
-
-bool shouldStartForage(BehaviorContext& ctx, BehaviorType currentType) {
-    NpcNeedData* need = ctx.needs.get(static_cast<uint32_t>(ctx.edmIndex));
-    if (!need || need->pressure < FORAGE_ENTER_THRESHOLD || need->retryCooldown > 0.0f) {
-        return false;
-    }
-
-    // Pre-check: only enter Forage when some node in range can be taken without
-    // breaking its area reserve; otherwise back off so an exhausted area causes
-    // no Forage churn.
-    if (hasForageCandidate(ctx)) {
-        need->returnBehavior = currentType;
-        switchBehavior(ctx.edmIndex, BehaviorType::Forage);
-        return true;
-    }
-
-    applyForageBackoff(*need);
-    return false;
-}
-
-void seedNeed(NpcNeedData& need, EntityHandle::IDType entityId, const Vector2D& home,
-    const CharacterData& charData) {
-    const float fraction = static_cast<float>(entityId % NEED_STAGGER_BUCKETS) /
-        static_cast<float>(NEED_STAGGER_BUCKETS);
-    need.pressure = NEED_PRESSURE_PER_SECOND * NEED_ENTRY_STAGGER_SECONDS * fraction;
-    need.home = home;
-    need.leashRadius = charData.isMerchant() ? MERCHANT_FORAGE_LEASH_RADIUS : 0.0f;
-}
-
-void abandonForageInventoryFull(size_t edmIndex, NpcNeedData& need) {
-    need.retryCooldown =
-        FORAGE_RETRY_COOLDOWN * static_cast<float>(1u << FORAGE_MAX_BACKOFF_SHIFT);
-    if (need.failCount < UINT8_MAX) {
-        ++need.failCount;
-    }
-    restoreHomeRole(edmIndex);
-}
 
 bool restoreHarvestShed(size_t edmIndex, uint32_t inventoryIndex,
     std::vector<InventoryResourceChange>& changes) {
@@ -443,13 +379,7 @@ void initForage(size_t edmIndex, const VoidLight::ForageBehaviorConfig&,
     // Cache moveSpeed from CharacterData (one-time cost)
     shared.moveSpeed = edm.getCharacterDataByIndex(edmIndex).moveSpeed;
 
-    // Forage reads its need entry through ctx.needs; guarantee it exists (main
-    // thread). A new entry is seeded like AIManager role assignment, anchoring
-    // the leash at the current position.
-    if (!edm.hasNpcNeed(edmIndex)) {
-        seedNeed(edm.ensureNpcNeed(edmIndex), edm.getHandle(edmIndex).getId(),
-            edm.getTransformByIndex(edmIndex).position, edm.getCharacterDataByIndex(edmIndex));
-    }
+    ensureForageNeed(edmIndex);
 
     state = VoidLight::ForageStateData{};
     state.targetStaticIndex = UINT32_MAX;
@@ -541,7 +471,7 @@ void executeForage(BehaviorContext& ctx, const VoidLight::ForageBehaviorConfig& 
 
             // Scarcity reaction: nothing to spare nearby. Back off and restore
             // the assign-time home role (Slice 7 single Forage-exit owner).
-            applyForageBackoff(*need);
+            Behaviors::applyForageBackoff(*need);
             restoreHomeRole(ctx.edmIndex);
             return;
         }
@@ -657,7 +587,7 @@ void advanceCoarseForage(BehaviorContext& ctx, const VoidLight::ForageBehaviorCo
                 return;
             }
 
-            applyForageBackoff(*need);
+            Behaviors::applyForageBackoff(*need);
             restoreHomeRole(ctx.edmIndex);
             return;
         }

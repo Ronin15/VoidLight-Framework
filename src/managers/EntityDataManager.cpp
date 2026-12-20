@@ -5028,6 +5028,7 @@ void EntityDataManager::initializeMonsterTypeRegistry() {
                 info.sizeMultiplier = t.hasKey("sizeMultiplier") ? static_cast<float>(t["sizeMultiplier"].asNumber()) : 1.0f;
                 info.defaultFaction = t.hasKey("defaultFaction") ? static_cast<uint8_t>(t["defaultFaction"].asInt()) : kMonsterFactionId;
                 info.hostileToPlayer = t.hasKey("hostileToPlayer") ? t["hostileToPlayer"].asBool() : true;
+                info.hunts = t.hasKey("hunts") ? t["hunts"].asBool() : false;
 
                 uint8_t typeId = static_cast<uint8_t>(m_monsterTypeIdToName.size());
                 m_monsterTypeRegistry[id] = info;

@@ -347,6 +347,15 @@ public:
      */
     [[nodiscard]] bool getPublishedNpcPosition(size_t edmIndex, Vector2D& outPosition) const;
     /**
+     * @brief Visit every registered living NPC in radius using published positions.
+     *        Uses the published grid after publishCoarseFrameCaches. If the grid
+     *        is empty, walks registered live NPCs with live positions. No prey
+     *        filter. No allocation. Safe for worker reads after publish.
+     */
+    template <typename Visitor>
+    void walkPublishedNpcInRadius(const Vector2D& center, float radius, Visitor&& visitor,
+        bool excludePlayer = true) const;
+    /**
      * @brief Visit allied entities in radius without a sorted hit list.
      * Same membership as scanAlliedInRadius. Visitor receives the published
      * grid entry, or an equivalent fill when the grid is empty. Safe for
@@ -751,6 +760,50 @@ void AIManager::walkAlliedInRadius(uint8_t fromFaction, const Vector2D& center,
         [&](const AISpatialGrid::Entry& entry) {
             if (!alliedWalkAccepts(fromFaction, entry.edmIndex, entry.faction,
                     excludePlayer)) {
+                return;
+            }
+            visitor(entry);
+        });
+}
+
+template <typename Visitor>
+void AIManager::walkPublishedNpcInRadius(const Vector2D& center, float radius,
+    Visitor&& visitor, bool excludePlayer) const {
+    auto& edm = EntityDataManager::Instance();
+    if (m_npcSpatialGrid.empty()) {
+        const float radiusSq = radius * radius;
+        for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+            for (size_t edmIdx : m_factionEdmIndices[faction]) {
+                if (edmIdx >= m_edmToStorageIndex.size()) {
+                    continue;
+                }
+                const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+                if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                    continue;
+                }
+                const auto& hotData = edm.getHotDataByIndex(edmIdx);
+                if (!hotData.isAlive()) {
+                    continue;
+                }
+                if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX &&
+                    edmIdx == m_cachedPlayerEdmIdx) {
+                    continue;
+                }
+                const float distSq =
+                    Vector2D::distanceSquared(center, hotData.transform.position);
+                if (distSq > radiusSq) {
+                    continue;
+                }
+                visitor(fillAlliedWalkEntry(edmIdx));
+            }
+        }
+        return;
+    }
+
+    m_npcSpatialGrid.queryRadius(center, radius,
+        [&](const AISpatialGrid::Entry& entry) {
+            if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX &&
+                entry.edmIndex == m_cachedPlayerEdmIdx) {
                 return;
             }
             visitor(entry);

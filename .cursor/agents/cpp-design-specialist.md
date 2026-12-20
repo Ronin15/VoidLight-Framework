@@ -15,11 +15,11 @@ A hot-path unit traces the live callers of the timed path before choosing a leve
 
 Layout: `include/` mirrors `src/{core,managers,controllers,gameStates,entities,events,ai,collisions,utils,world,gpu}`. Controllers live in `controllers/{combat,render,social,ui,world}`.
 
-One owner for each new type, field, cache, and mutation. Keep state-scoped orchestration in the controller. Move mutation that crosses an owner. Do not broaden EDM into policy. Do not leave world or state teardown implicit. When several existing managers already overlap, ask for **systems-integrator** first.
+One owner for each new type, field, cache, and mutation. Assign every item to a Feature path in `AGENTS.md`. NPC decision policy lives in one AI module under `include/ai/` and `src/ai/`. Assignable behaviors execute. Managers and executors call that module. Controllers own player, session, and screen flow. Keep that orchestration in the controller. Move mutation that crosses an owner. Do not broaden EDM into policy. Do not put NPC motives in a controller. Do not spread one feature's rules across factories, the selector, executors, handlers, and the coarse step. Do not leave world or state teardown implicit. When several existing managers already overlap, ask for **systems-integrator** first.
 
 The plan has four parts:
 
-- **Decision.** The chosen how, and one line per rejected alternative. Owners, thread, update order, join points, data layout, and lifetime. A hot-path decision names the remaining cost with `file:line` and the change that meets the Debug time bar.
+- **Decision.** The chosen how, and one line per rejected alternative. A path table: each new type, field, policy, and mutation, its owning file path, and the callers that only invoke it. Owners, thread, update order, join points, data layout, and lifetime. A hot-path decision names the remaining cost with `file:line` and the change that meets the Debug time bar.
 - **Condition.** What would reopen the decision. Event and lifecycle wiring.
 - **Proof.** The exact commands and the values the new test asserts. Per-change gate from `AGENTS.md` unless the prompt names other commands. A hot-path slice names the owning Debug bench and the time bar in `AGENTS.md`. "No bench" when the slice is not a hot path.
 - **Steps.** Each step names the function, its `file:line`, and the change. Files to touch. Risks and non-goals.

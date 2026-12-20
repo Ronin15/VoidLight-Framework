@@ -108,7 +108,11 @@ bool coarseEncounterHostile(AIManager& ai, EntityDataManager& edm, size_t initia
         ai.isHostileTo(partnerChar.faction, initiatorChar.faction)) {
         return true;
     }
-    return ai.isCreatureHostileTowardPlayer(initiator) &&
+    if (Behaviors::isCoarseNeedEncounter(initiator, partner)) {
+        return true;
+    }
+    return !Behaviors::creatureHunts(initiator) &&
+        ai.isCreatureHostileTowardPlayer(initiator) &&
         partnerChar.category == CreatureCategory::Animal;
 }
 
@@ -664,147 +668,166 @@ void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t inde
     const float speed = coarseMoveSpeed(edm, index, m_moveSpeedScale);
     bool integrated = false;
     bool combatGoalClosed = false;
+    bool huntClose = false;
+    Vector2D huntPreyPos{};
+    if (aiReady && registered) {
+        const float huntRange = Behaviors::HOSTILE_ENGAGE_RANGE *
+            AIManager::Instance().getEnvironmentSnapshot().detectionScale;
+        huntClose = Behaviors::tryCoarseHuntClose(index, huntRange, huntPreyPos);
+        if (huntClose && configRef.type == BehaviorType::Attack) {
+            VoidLight::AttackStateData& attack = edm.getAttackState(configRef.index);
+            attack.hasTarget = true;
+            attack.lastTargetPosition = huntPreyPos;
+        }
+    }
 
-    switch (configRef.type) {
-        case BehaviorType::Patrol: {
-            VoidLight::PatrolStateData& patrol = edm.getPatrolState(configRef.index);
-            const VoidLight::PatrolBehaviorConfig& config = edm.getPatrolConfig(configRef.index);
-            const Vector2D target = patrol.patrolTargets[patrol.currentPatrolIndex % 4];
-            const float dwell = applyCautionScale(config.waypointCooldown, m_cautionScale);
-            if (integrateToward(transform, target, speed, deltaTime, config.waypointReachedRadius)) {
-                patrol.patrolMoveTimer += deltaTime;
-                if (patrol.patrolMoveTimer >= dwell) {
-                    patrol.currentPatrolIndex = (patrol.currentPatrolIndex + 1) % 4;
-                    patrol.patrolMoveTimer = 0.0f;
-                    patrol.currentPatrolTarget = patrol.patrolTargets[patrol.currentPatrolIndex];
+    if (huntClose && configRef.type != BehaviorType::Attack) {
+        combatGoalClosed = true;
+        integrated = !integrateToward(transform, huntPreyPos, speed, deltaTime, 0.001f);
+    } else {
+        switch (configRef.type) {
+            case BehaviorType::Patrol: {
+                VoidLight::PatrolStateData& patrol = edm.getPatrolState(configRef.index);
+                const VoidLight::PatrolBehaviorConfig& config = edm.getPatrolConfig(configRef.index);
+                const Vector2D target = patrol.patrolTargets[patrol.currentPatrolIndex % 4];
+                const float dwell = applyCautionScale(config.waypointCooldown, m_cautionScale);
+                if (integrateToward(transform, target, speed, deltaTime, config.waypointReachedRadius)) {
+                    patrol.patrolMoveTimer += deltaTime;
+                    if (patrol.patrolMoveTimer >= dwell) {
+                        patrol.currentPatrolIndex = (patrol.currentPatrolIndex + 1) % 4;
+                        patrol.patrolMoveTimer = 0.0f;
+                        patrol.currentPatrolTarget = patrol.patrolTargets[patrol.currentPatrolIndex];
+                    }
+                } else {
+                    integrated = true;
                 }
-            } else {
-                integrated = true;
+                break;
             }
-            break;
-        }
-        case BehaviorType::Forage: {
-            auto& behaviorData = edm.getBehaviorData(index);
-            auto& memoryData = edm.getMemoryData(index);
-            const CharacterData& characterData = edm.getCharacterDataByIndex(index);
-            PathData* pathData = &edm.getPathData(index);
-            const bool factionInRange = characterData.faction < AIManager::MAX_FACTIONS;
-            const auto& stanceRow = (aiReady && factionInRange)
-                ? AIManager::Instance().getFactionStanceRow(characterData.faction)
-                : kNeutralFactionStanceRow;
-            EnvironmentSnapshot env{};
-            HarvestableSnapshotView harvestables{};
-            EntityHandle playerHandle{};
-            Vector2D playerPos{};
-            Vector2D playerVel{};
-            bool playerValid = false;
-            float gameTime = 0.0f;
-            bool hostileTowardPlayer = false;
-            bool hasHostileInRow = false;
-            if (aiReady) {
-                auto& ai = AIManager::Instance();
-                env = ai.getEnvironmentSnapshot();
-                harvestables = ai.getHarvestableSnapshotView();
-                playerHandle = ai.getCoarsePlayerHandle();
-                playerPos = ai.getCoarsePlayerPosition();
-                playerVel = ai.getCoarsePlayerVelocity();
-                playerValid = ai.isCoarsePlayerValid();
-                gameTime = ai.getCoarseGameTime();
-                const bool wildlife = characterData.category == CreatureCategory::Monster ||
-                    characterData.category == CreatureCategory::Animal;
-                hostileTowardPlayer = playerValid && (wildlife ? ai.isCreatureHostileTowardPlayer(index) : (factionInRange && ai.isFactionHostileTowardPlayer(characterData.faction)));
-                hasHostileInRow = factionInRange && ai.factionRowHasHostile(characterData.faction);
+            case BehaviorType::Forage: {
+                auto& behaviorData = edm.getBehaviorData(index);
+                auto& memoryData = edm.getMemoryData(index);
+                const CharacterData& characterData = edm.getCharacterDataByIndex(index);
+                PathData* pathData = &edm.getPathData(index);
+                const bool factionInRange = characterData.faction < AIManager::MAX_FACTIONS;
+                const auto& stanceRow = (aiReady && factionInRange)
+                    ? AIManager::Instance().getFactionStanceRow(characterData.faction)
+                    : kNeutralFactionStanceRow;
+                EnvironmentSnapshot env{};
+                HarvestableSnapshotView harvestables{};
+                EntityHandle playerHandle{};
+                Vector2D playerPos{};
+                Vector2D playerVel{};
+                bool playerValid = false;
+                float gameTime = 0.0f;
+                bool hostileTowardPlayer = false;
+                bool hasHostileInRow = false;
+                if (aiReady) {
+                    auto& ai = AIManager::Instance();
+                    env = ai.getEnvironmentSnapshot();
+                    harvestables = ai.getHarvestableSnapshotView();
+                    playerHandle = ai.getCoarsePlayerHandle();
+                    playerPos = ai.getCoarsePlayerPosition();
+                    playerVel = ai.getCoarsePlayerVelocity();
+                    playerValid = ai.isCoarsePlayerValid();
+                    gameTime = ai.getCoarseGameTime();
+                    const bool wildlife = characterData.category == CreatureCategory::Monster ||
+                        characterData.category == CreatureCategory::Animal;
+                    hostileTowardPlayer = playerValid && (wildlife ? ai.isCreatureHostileTowardPlayer(index) : (factionInRange && ai.isFactionHostileTowardPlayer(characterData.faction)));
+                    hasHostileInRow = factionInRange && ai.factionRowHasHostile(characterData.faction);
+                }
+                env.moveSpeedScale = m_moveSpeedScale;
+                BehaviorContext ctx(
+                    transform, hot, edm.getHandle(index).getId(), index, deltaTime,
+                    playerHandle, playerPos, playerVel, playerValid,
+                    behaviorData, pathData, memoryData, characterData,
+                    0.0f, 0.0f, m_worldWidth, m_worldHeight, true, gameTime,
+                    stanceRow, hostileTowardPlayer, hasHostileInRow,
+                    edm.knockbackSidecar(), edm.npcNeedSidecar(), env, harvestables);
+                Behaviors::advanceCoarseForage(ctx, edm.getForageConfig(configRef.index),
+                    edm.getForageState(configRef.index));
+                if (transform.velocity.lengthSquared() > 0.0f) {
+                    transform.position = transform.position + (transform.velocity * deltaTime);
+                    integrated = true;
+                }
+                break;
             }
-            env.moveSpeedScale = m_moveSpeedScale;
-            BehaviorContext ctx(
-                transform, hot, edm.getHandle(index).getId(), index, deltaTime,
-                playerHandle, playerPos, playerVel, playerValid,
-                behaviorData, pathData, memoryData, characterData,
-                0.0f, 0.0f, m_worldWidth, m_worldHeight, true, gameTime,
-                stanceRow, hostileTowardPlayer, hasHostileInRow,
-                edm.knockbackSidecar(), edm.npcNeedSidecar(), env, harvestables);
-            Behaviors::advanceCoarseForage(ctx, edm.getForageConfig(configRef.index),
-                edm.getForageState(configRef.index));
-            if (transform.velocity.lengthSquared() > 0.0f) {
-                transform.position = transform.position + (transform.velocity * deltaTime);
-                integrated = true;
+            case BehaviorType::Guard: {
+                const Vector2D goal = edm.getGuardState(configRef.index).assignedPosition;
+                integrated = !integrateToward(transform, goal, speed, deltaTime, GUARD_ARRIVAL_RADIUS);
+                break;
             }
-            break;
-        }
-        case BehaviorType::Guard: {
-            const Vector2D goal = edm.getGuardState(configRef.index).assignedPosition;
-            integrated = !integrateToward(transform, goal, speed, deltaTime, GUARD_ARRIVAL_RADIUS);
-            break;
-        }
-        case BehaviorType::Idle: {
-            const VoidLight::IdleStateData& idle = edm.getIdleState(configRef.index);
-            if (idle.initialized) {
-                integrated = !integrateToward(transform, idle.originalPosition, speed, deltaTime, 0.001f);
-            } else {
-                transform.velocity = Vector2D(0.0f, 0.0f);
+            case BehaviorType::Idle: {
+                const VoidLight::IdleStateData& idle = edm.getIdleState(configRef.index);
+                if (idle.initialized) {
+                    integrated = !integrateToward(transform, idle.originalPosition, speed, deltaTime, 0.001f);
+                } else {
+                    transform.velocity = Vector2D(0.0f, 0.0f);
+                }
+                break;
             }
-            break;
-        }
-        case BehaviorType::Wander: {
-            if (const NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(index))) {
-                integrated = !integrateToward(transform, need->home, speed, deltaTime, 0.001f);
-            } else {
+            case BehaviorType::Wander: {
+                if (Behaviors::coarseWanderUsesNeedHome(index)) {
+                    const NpcNeedData* need =
+                        edm.npcNeedSidecar().get(static_cast<uint32_t>(index));
+                    integrated = !integrateToward(transform, need->home, speed, deltaTime, 0.001f);
+                } else {
+                    coastVelocity(transform, deltaTime);
+                    integrated = true;
+                }
+                break;
+            }
+            case BehaviorType::Chase: {
+                const VoidLight::ChaseStateData& chase = edm.getChaseState(configRef.index);
+                if (chase.isChasing) {
+                    combatGoalClosed = true;
+                    integrated = !integrateToward(
+                        transform, chase.lastKnownTargetPos, speed, deltaTime, 0.001f);
+                } else {
+                    transform.velocity = Vector2D(0.0f, 0.0f);
+                }
+                break;
+            }
+            case BehaviorType::Attack: {
+                const VoidLight::AttackStateData& attack = edm.getAttackState(configRef.index);
+                if (attack.hasTarget) {
+                    combatGoalClosed = true;
+                    integrated = !integrateToward(
+                        transform, attack.lastTargetPosition, speed, deltaTime, 0.001f);
+                } else {
+                    transform.velocity = Vector2D(0.0f, 0.0f);
+                }
+                break;
+            }
+            case BehaviorType::Flee: {
+                const VoidLight::FleeStateData& flee = edm.getFleeState(configRef.index);
+                if (flee.hasValidThreat) {
+                    Vector2D away = transform.position - flee.lastThreatPosition;
+                    if (away.lengthSquared() <= 0.0001f) {
+                        away = Vector2D(1.0f, 0.0f);
+                    }
+                    const float step = std::max(speed * deltaTime, 1.0f);
+                    const Vector2D goal = transform.position + away.normalized() * step;
+                    integrated = !integrateToward(transform, goal, speed, deltaTime, 0.001f);
+                } else {
+                    transform.velocity = Vector2D(0.0f, 0.0f);
+                }
+                break;
+            }
+            case BehaviorType::Follow: {
+                const VoidLight::FollowStateData& follow = edm.getFollowState(configRef.index);
+                if (follow.isFollowing) {
+                    integrated = !integrateToward(
+                        transform, follow.lastTargetPosition, speed, deltaTime, 0.001f);
+                } else {
+                    transform.velocity = Vector2D(0.0f, 0.0f);
+                }
+                break;
+            }
+            default:
                 coastVelocity(transform, deltaTime);
                 integrated = true;
-            }
-            break;
+                break;
         }
-        case BehaviorType::Chase: {
-            const VoidLight::ChaseStateData& chase = edm.getChaseState(configRef.index);
-            if (chase.isChasing) {
-                combatGoalClosed = true;
-                integrated = !integrateToward(
-                    transform, chase.lastKnownTargetPos, speed, deltaTime, 0.001f);
-            } else {
-                transform.velocity = Vector2D(0.0f, 0.0f);
-            }
-            break;
-        }
-        case BehaviorType::Attack: {
-            const VoidLight::AttackStateData& attack = edm.getAttackState(configRef.index);
-            if (attack.hasTarget) {
-                combatGoalClosed = true;
-                integrated = !integrateToward(
-                    transform, attack.lastTargetPosition, speed, deltaTime, 0.001f);
-            } else {
-                transform.velocity = Vector2D(0.0f, 0.0f);
-            }
-            break;
-        }
-        case BehaviorType::Flee: {
-            const VoidLight::FleeStateData& flee = edm.getFleeState(configRef.index);
-            if (flee.hasValidThreat) {
-                Vector2D away = transform.position - flee.lastThreatPosition;
-                if (away.lengthSquared() <= 0.0001f) {
-                    away = Vector2D(1.0f, 0.0f);
-                }
-                const float step = std::max(speed * deltaTime, 1.0f);
-                const Vector2D goal = transform.position + away.normalized() * step;
-                integrated = !integrateToward(transform, goal, speed, deltaTime, 0.001f);
-            } else {
-                transform.velocity = Vector2D(0.0f, 0.0f);
-            }
-            break;
-        }
-        case BehaviorType::Follow: {
-            const VoidLight::FollowStateData& follow = edm.getFollowState(configRef.index);
-            if (follow.isFollowing) {
-                integrated = !integrateToward(
-                    transform, follow.lastTargetPosition, speed, deltaTime, 0.001f);
-            } else {
-                transform.velocity = Vector2D(0.0f, 0.0f);
-            }
-            break;
-        }
-        default:
-            coastVelocity(transform, deltaTime);
-            integrated = true;
-            break;
     }
 
     if (aiReady && registered) {
@@ -863,14 +886,7 @@ void BackgroundSimulationManager::collectCoarseEncounters() {
             return;
         }
         const CharacterData& character = edm.getCharacterDataByIndex(index);
-        const bool factionInRange = character.faction < AIManager::MAX_FACTIONS;
-        const bool hasHostileInRow =
-            factionInRange && ai.factionRowHasHostile(character.faction);
-        const bool wildlife = character.category == CreatureCategory::Monster ||
-            character.category == CreatureCategory::Animal;
-        const bool creatureHostileTowardPlayer =
-            wildlife && ai.isCreatureHostileTowardPlayer(index);
-        if (!hasHostileInRow && !creatureHostileTowardPlayer) {
+        if (!Behaviors::visitorMayCoarseEncounter(index)) {
             return;
         }
 

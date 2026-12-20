@@ -29,7 +29,7 @@ Performance-oriented and data-oriented: memory safety, cache efficiency, low lat
 
 ## Routing
 
-Core loop for one unit: design → implement → review → commit. The main session coordinates. It does not design the change or walk the module. It rejects a hot-path plan that does not name the remaining cost with `file:line`. The spawn prompt is the handoff: the slice item, the source paths, and any finding. Agents live in `.cursor/agents/`. Skills live in `.cursor/skills/`.
+Core loop for one unit: design → implement → review → commit. The main session coordinates. It does not design the change or walk the module. It rejects a hot-path plan that does not name the remaining cost with `file:line`. It rejects a plan that does not name the owning path for each new type, field, policy, and mutation, using Feature paths. The spawn prompt is the handoff: the slice item, the source paths, and any finding. Agents live in `.cursor/agents/`. Skills live in `.cursor/skills/`.
 
 The slice holds intent only: goal, foundation, constraints, checklist, acceptance. Design and review return their text. The main session saves it under `.cursor/reports/` (gitignored). Implement writes `<topic>-landing.md` there. Write `.cursor/reports/handoffs.md` only to resume a paused unit in a later session. Scratch logs, sanitizer captures, and gate stdout go in `.cursor/tmp/` (gitignored). Do not write those files to OS `/tmp`. After the commit, the slice Status is one line: Complete, the landed decision, and the commit. A residual that can fail a test becomes a checklist item on the next slice that touches that contract. An adjudicated won't-fix goes in `docs/review-non-issues.md`.
 
@@ -98,6 +98,35 @@ No per-frame allocations. Reuse member buffers: `reserve()` when size is known, 
 Hot-path slices prove Debug frame time. A slice that changes AI, background simulation, collision, pathfinding, events, particles, projectiles, threading, GPU, SIMD, or an EDM batch path runs the owning Debug bench at slice-complete. Production-frame average stays within the 10 ms manager budget and production-frame max stays within the 20 ms hitch threshold, at every scale count that bench already runs. A rate-limited step that lands on one frame uses that same max bar. The dev cycle measures Debug. Release benches run at the Branch/PR gate before main. A miss fails the slice: fix it in that slice, or schedule a performance slice before the next feature slice. A measurement slice may land; it does not mark the measured system ready for the next feature while the Debug times miss the bar. Hot-path design traces the live callers of the timed path and names the remaining cost with `file:line` before implement. A plan that keeps the owner's time bar and does not show how the change meets it at the bench scale counts goes back to design. After a bench miss, trace the remaining cost in the landed code before another design pass. Design does not relax the time bar.
 
 The main thread owns SDL events and rendering. Workers process batches through `ThreadSystem`. `WorkerBudget` chooses threading and batch size; report after the work. Futures finish before dependents. A manager's batches join before its update returns. Detached cross-slot work is limited to the exceptions in `docs/ARCHITECTURE.md`. No non-`thread_local` statics on workers. `alignas(64)` on contended hot atomics. SIMD goes through `include/utils/SIMDMath.hpp`: 4-wide plus a scalar tail.
+
+## Feature paths
+
+Design names the owning path for every new type, field, policy, and mutation before implement. One feature has one policy owner. Callers invoke that owner. They do not copy its rules. Game state is the persistent play runtime. `GameStates` own screen lifecycle.
+
+| Work | Path |
+| --- | --- |
+| Persistent play runtime: facts, sidecars, slots, kind registries | EDM: `include/managers/EntityDataTypes.hpp`, `include/managers/EntityDataManager.hpp`, `src/managers/EntityDataManager.cpp` |
+| NPC decision policy: eligibility, thresholds, motives, prey, need reset | One AI module under `include/ai/` and `src/ai/`. Public names stay in `Behaviors::` |
+| Assigned NPC execution | `src/ai/behaviors/` |
+| AI batch, command commit, published caches | `AIManager` |
+| Off-screen coarse step | `BackgroundSimulationManager` calls the AI owner |
+| Player input, HUD, inventory, trade, play-screen flow | `include/controllers/`, `src/controllers/` |
+| Screen lifecycle and controller registry | `include/gameStates/`, `src/gameStates/` |
+| World load, tiles, harvest commit | existing world / `HarvestCommit` owner |
+| Harvestable spatial index and counts | `WorldResourceManager` |
+| Events, subscriptions, deferred drain | `EventManager` |
+| Collision queries and callbacks | `CollisionManager` |
+| Path requests and grid | `PathfinderManager` |
+| Projectiles | `ProjectileManager` |
+| Particles | `ParticleManager` |
+| Widget storage, layout, hit-testing | `UIManager` |
+| GPU draw | `GPURenderer`, `GPUSceneRecorder` |
+| Present | `GameEngine::present()` |
+| Worker batches and budget | `ThreadSystem`, `WorkerBudget` |
+
+NPC motives such as survival need, hunger, schedules, kin follow, and scarcity travel are AI expansion. A new controller is player-facing or session-facing flow: crafting, building, quests, loot, abilities, or a HUD that reads runtime facts. `HarvestController` stays player harvest input. A new feature expands the owner on its path.
+
+A design plan that omits the path table, puts NPC policy in a controller, or spreads one feature's rules across factories, the selector, executors, handlers, and the coarse step goes back to design.
 
 ## EDM, AI, and Controllers
 

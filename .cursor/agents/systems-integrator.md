@@ -11,7 +11,7 @@ Read `AGENTS.md`, the `.cursor/rules` for each path, `docs/ARCHITECTURE.md`, and
 
 For each system, state what it owns, what it reads, which thread it runs on, and where it sits in the update (`GameEngine` → managers → `GameStateManager` → states). Check producer, storage, and consumer for units, lifetime, and who resets the data. Look for duplicate queries, two containers for one membership, an old path still live beside its replacement, a consumer that reads before the producer commits, and caches missed on a transition or unload path.
 
-Consolidate onto the existing owner. Do not propose a new coordinator where an owner already serves the data. Controllers stay state-scoped. Policy stays out of EDM.
+Consolidate onto the existing owner on its `AGENTS.md` Feature path. Do not propose a new coordinator where an owner already serves the data. Controllers stay state-scoped. Policy stays out of EDM. Do not propose a controller for NPC policy.
 
 Report systems in scope, the current flow with `file:line`, findings with evidence, the smallest change and what gets deleted, and open questions for design.
 

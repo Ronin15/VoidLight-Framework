@@ -220,6 +220,8 @@ bool AIManager::init() {
                         return;
                     }
 
+                    (void)Behaviors::dropNeedOnPreyHit(attackerIdx, victimIdx);
+
                     // Player incidents adjust standing only; the stance
                     // table stays NPC-faction <-> NPC-faction.
                     const EntityKind attackerKind = edm.getHotDataByIndex(attackerIdx).kind;
@@ -2457,9 +2459,7 @@ void AIManager::commitQueuedHarvests() {
         }
 
         if (auto* need = needSidecar.get(static_cast<uint32_t>(harvesterIdx))) {
-            need->pressure = 0.0f;
-            need->failCount = 0;
-            need->retryCooldown = 0.0f;
+            Behaviors::satisfyNeed(*need);
             Behaviors::restoreHomeRole(harvesterIdx);
         }
     }
@@ -2574,29 +2574,7 @@ void AIManager::clearHarvestableSnapshot() {
 }
 
 void AIManager::syncNeedForRole(size_t edmIndex, BehaviorType behaviorType, bool defaultConfig) {
-    auto& edm = EntityDataManager::Instance();
-    // Forage owns its entry (initForage creates it and the executor requires it).
-    if (behaviorType == BehaviorType::Forage) {
-        return;
-    }
-    // Survival need is civilian-only: humanoid NPCs whose home role is Idle or
-    // Wander with the default config. Forage returns through switchBehavior(),
-    // which rebuilds the default config, so preset/custom configs (SmallWander,
-    // authored overrides) never forage and keep their assigned config.
-    const bool eligible = defaultConfig &&
-        (behaviorType == BehaviorType::Idle || behaviorType == BehaviorType::Wander) &&
-        edm.getHotDataByIndex(edmIndex).kind == EntityKind::NPC &&
-        edm.getCharacterDataByIndex(edmIndex).category == CreatureCategory::NPC;
-    if (!eligible) {
-        edm.removeNpcNeed(edmIndex);
-        return;
-    }
-    // The leash anchor is the position at assignment time; switchBehavior never
-    // reaches this path, so the anchor survives Forage/Flee round trips.
-    if (!edm.hasNpcNeed(edmIndex)) {
-        Behaviors::seedNeed(edm.ensureNpcNeed(edmIndex), edm.getHandle(edmIndex).getId(),
-            edm.getTransformByIndex(edmIndex).position, edm.getCharacterDataByIndex(edmIndex));
-    }
+    Behaviors::syncNeedForRole(edmIndex, behaviorType, defaultConfig);
 }
 
 void AIManager::commitQueuedBehaviorMessages() {

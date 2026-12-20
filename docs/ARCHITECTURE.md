@@ -26,6 +26,8 @@ Runtime ownership is the reverse of “managers run the game”:
 
 **Rule of thumb:** states *drive*; managers *serve*. Domain managers never advance the state graph or invent screen policy. States (or `GameStateManager` on their behalf for stack transitions) call manager services.
 
+Feature paths are in `AGENTS.md`. Game state is the persistent play runtime in EDM. `GameStates` own screen lifecycle. NPC decision policy lives in one AI module. Controllers own player, session, and screen flow.
+
 Current branch contracts:
 
 - `EventManager` is the central event hub with main-thread deferred draining, built-in combat processing, and sequence-preserved ordering across combat and non-combat queues

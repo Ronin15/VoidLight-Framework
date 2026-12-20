@@ -249,6 +249,14 @@ BOOST_AUTO_TEST_CASE(TestCreateMonsterAndAnimalAutoRegisterSuggestedBehavior) {
     BOOST_CHECK_EQUAL(animalData.homeRole, static_cast<uint8_t>(BehaviorType::Follow));
     BOOST_CHECK_EQUAL(animalData.faction, kAnimalFactionId);
     BOOST_CHECK(animalData.category == CreatureCategory::Animal);
+    BOOST_CHECK(edm->hasNpcNeed(animalIdx));
+    BOOST_CHECK(!edm->hasNpcNeed(monsterIdx));
+
+    EntityHandle deer = edm->createAnimal(Vector2D(25.0f, 10.0f), "Deer", "Adult");
+    BOOST_REQUIRE(deer.isValid());
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE_NE(deerIdx, SIZE_MAX);
+    BOOST_CHECK(!edm->hasNpcNeed(deerIdx));
 
     EntityHandle overridden = edm->createMonster(
         Vector2D(30.0f, 10.0f), "Goblin", "Scout", Sex::Unknown, 7);

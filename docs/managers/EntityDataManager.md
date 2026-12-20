@@ -200,7 +200,7 @@ EntityHandle createStaticBody(const Vector2D& position, float halfWidth, float h
 EntityHandle createTrigger(const Vector2D& position, float halfWidth, float halfHeight, TriggerTag tag, TriggerType type);
 ```
 
-`createMonster` stores `monster_types.json` `defaultFaction` (`kMonsterFactionId`, 14) unless `factionOverride != 0xFF` (`src/managers/EntityDataManager.cpp:921`). `createAnimal` stores `animal_roles.json` `defaultFaction` (`kAnimalFactionId`, 15) the same way (`:1031`). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:744`, `:825`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:4997`, `:5211`). If `monster_types.json` fails to load, the hardcoded Goblin, Skeleton, Slime, and Dragon rows use `kMonsterFactionId` (`:5016-5029`). If `animal_roles.json` fails to load, Pup, Adult, and Alpha use `kAnimalFactionId` (`:5227-5236`). The factories do not force the id. Kind stays `EntityKind::NPC` (`createNPC`, `:652`); `CreatureCategory` is `Monster` or `Animal`. `MonsterTypeInfo::hostileToPlayer` defaults true; a missing JSON key loads as true (`:4998`). Fallback monster rows pass `true` (`:5016-5029`). `SpeciesInfo::predator` defaults false; a missing JSON key loads as false (`:5150`). The factories auto-register JSON `suggestedBehavior` and store identity only when the caller passes one (`:961-966`, `:1071-1076`). They do not seed the player score or decide significance.
+`createMonster` stores `monster_types.json` `defaultFaction` (`kMonsterFactionId`, 14) unless `factionOverride != 0xFF` (`src/managers/EntityDataManager.cpp:924`). `createAnimal` stores `animal_roles.json` `defaultFaction` (`kAnimalFactionId`, 15) the same way (`:1034`). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:745`, `:829`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:5029`, `:5244`). If `monster_types.json` fails to load, the hardcoded Goblin, Skeleton, Slime, and Dragon rows use `kMonsterFactionId` (`:5049-5061`). If `animal_roles.json` fails to load, Pup, Adult, and Alpha use `kAnimalFactionId` (`:5260-5270`). The factories do not force the id. Kind stays `EntityKind::NPC` (`createNPC`, `:673`); `CreatureCategory` is `Monster` or `Animal`. `MonsterTypeInfo::hostileToPlayer` defaults true; a missing JSON key loads as true (`:5030`). Fallback monster rows pass `true` (`:5049-5061`). `SpeciesInfo::predator` defaults false; a missing JSON key loads as false (`:5183`). `MonsterTypeInfo::hunts` defaults false; a missing JSON key loads as false (`:5031`). Fallback monster rows omit `hunts` and keep that default. The factories auto-register JSON `suggestedBehavior` and store identity only when the caller passes one (`:964-969`, `:1074-1079`). They do not seed the player score, inspect `predator` or `hunts`, or decide significance.
 
 ```cpp
 // Entity destruction
@@ -362,17 +362,21 @@ inherit the previous actor id. `getHibernatedIndices()` mirrors
 `getBackgroundIndices()`.
 
 `NpcNeedData` (24 bytes: `pressure`, `retryCooldown`, `home`, `leashRadius`,
-`failCount`, `returnBehavior`) is survival-need storage for civilian NPCs.
-Storage only: growth rate, forage threshold, backoff, and the merchant leash
-value are `Behaviors::` policy (`seedNeed` writes `home`/`leashRadius` once when
-the entry is created). Entries are
-created on the main thread by `AIManager` (civilian Idle/Wander default-config
-role assignment) and `initForage`, and removed on the main thread only when
-`AIManager` reassigns the entity to a role that has no need (preset, explicit
-config, or non-civilian role). Workers never create or remove entries.
-A worker may mutate only its own entity's entry via `SparseSidecar::get()`
-(passed as `BehaviorContext::needs`). The sidecar's reset hooks clear it on
-slot reuse, destroy, `prepareForStateTransition()`, and `clean()`.
+`failCount`, `returnBehavior`) is survival-need storage for eligible creatures.
+Storage only: eligibility, seed, growth, threshold, forage vs hunt motive,
+prey test, and pressure reset live in the need module (`Behaviors::` in
+`include/ai/CreatureNeed.hpp`). `seedNeed` writes `home`/`leashRadius` once when
+the entry is created. Entries are created on the main thread by
+`Behaviors::syncNeedForRole` (civilian Idle/Wander default-config roles,
+predator animals, and `hunts` monsters) and `initForage`. A missing JSON `hunts` key loads as false. An opted-in `hunts` monster gains an entry on assign. Civilian entries are removed on the
+main thread when a civilian is reassigned to a role that has no need (preset,
+explicit config, or non-civilian role). Hunter entries survive later role
+assigns. `createMonster` and `createAnimal` still only create and call
+`registerEntity`; they do not inspect `predator` or `hunts`. Workers never
+create or remove entries. A worker may mutate only its own entity's entry via
+`SparseSidecar::get()` (passed as `BehaviorContext::needs`). The sidecar's
+reset hooks clear it on slot reuse, destroy, `prepareForStateTransition()`,
+and `clean()`.
 
 ### Player Faction Standing Sidecar
 
@@ -383,7 +387,7 @@ void replacePlayerFactionStanding(size_t edmIndex,
     const std::array<int8_t, PlayerFactionStanding::FACTION_COUNT>& scores);
 ```
 
-Storage only; the source of truth for humanoid NPC-faction relations toward the player. `replacePlayerFactionStanding` bounds-checks the index, `apply()`s the sidecar, and copies 16 scores. It does not clamp and does not apply relation policy (`src/managers/EntityDataManager.cpp:3608-3616`). Incident deltas, clamp, worldId match, and the derived Hostile/Neutral/Allied relation live on `AIManager` (main thread), including `restorePlayerFactionStanding`. Types header does not include AIManager. Cleared on slot destroy, reuse, `prepareForStateTransition()`, and `clean()`.
+Storage only; the source of truth for humanoid NPC-faction relations toward the player. `replacePlayerFactionStanding` bounds-checks the index, `apply()`s the sidecar, and copies 16 scores. It does not clamp and does not apply relation policy (`src/managers/EntityDataManager.cpp:3629-3637`). Incident deltas, clamp, worldId match, and the derived Hostile/Neutral/Allied relation live on `AIManager` (main thread), including `restorePlayerFactionStanding`. Types header does not include AIManager. Cleared on slot destroy, reuse, `prepareForStateTransition()`, and `clean()`.
 
 The player has no faction: `registerPlayer` sets `CharacterData::faction = CharacterData::NO_FACTION` (0xFF), and `setFaction` rejects `EntityKind::Player` with a warning. (The factory `factionOverride = 0xFF` "no override" parameter is unrelated.)
 
@@ -396,7 +400,7 @@ PlayerCreatureRelation& applyPlayerCreatureRelation(size_t edmIndex);
 SparseSidecar<PlayerCreatureRelation>& playerCreatureRelationSidecar() noexcept;
 ```
 
-Storage only. `PlayerCreatureRelation` is one `int8_t score` (`include/managers/EntityDataTypes.hpp:171-174`). Present means this Monster or Animal has a live player score. Humanoids have no entry. Named and anonymous wildlife use the same sidecar, keyed by the creature EDM index. Seed, clamp, thresholds, and incident deltas are `AIManager` policy. The sidecar grows with `m_hotData`, `removeAllFor` on slot free, and resets on `prepareForStateTransition()` / `clean()` (`src/managers/EntityDataManager.cpp:322-327`, `:530-531`). Slot reuse starts with no entry until the next seed.
+Storage only. `PlayerCreatureRelation` is one `int8_t score` (`include/managers/EntityDataTypes.hpp:172-174`). Present means this Monster or Animal has a live player score. Humanoids have no entry. Named and anonymous wildlife use the same sidecar, keyed by the creature EDM index. Seed, clamp, thresholds, and incident deltas are `AIManager` policy. The sidecar grows with `m_hotData`, `removeAllFor` on slot free, and resets on `prepareForStateTransition()` / `clean()` (`src/managers/EntityDataManager.cpp:322-327`, `:534`). Slot reuse starts with no entry until the next seed.
 
 ### Behavior Role Fields (Slice 7)
 

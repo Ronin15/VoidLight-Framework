@@ -50,9 +50,13 @@ Core loop for one unit: design → implement → review → commit (see "Routing
    checklist, and acceptance. Cross-read [ARCHITECTURE.md](ARCHITECTURE.md)
    and any doc linked in the slice. Do not put the design in this file.
 2. **Design** (`cpp-design-specialist`) once for a commit-sized unit whose
-   ownership, lifecycle, or structure is open. It returns the plan. The main
-   session saves `.cursor/reports/<slice>-<topic>-design.md`. A one- or
-   two-file fix with no open design goes straight to implement.
+   ownership, lifecycle, or structure is open. It returns the plan, including
+   the Feature path for each new type, field, policy, and mutation
+   (`AGENTS.md`). The main session saves
+   `.cursor/reports/<slice>-<topic>-design.md`. A plan that omits that path
+   table, puts NPC policy in a controller, or spreads one feature's rules
+   across callers goes back to design. A one- or two-file fix with no open
+   design goes straight to implement.
 3. **Implement** (`game-engine-specialist`) executes that plan in the owning
    `include/` + `src/` modules, runs the commands the plan lists, and writes
    `<topic>-landing.md`. One commit-sized unit. Doc notes go in the landing.
@@ -1238,21 +1242,21 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: template fields, who counts as prey, and the selector weight
-- [ ] Predators and opted-in monsters gain a need entry; non-predator animals do not
-- [ ] High predator pressure selects Attack against a prey animal in range on the coarse step and in the Active loop
-- [ ] A successful hunt commit lowers that pressure
-- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/managers/EntityDataManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: template fields, who counts as prey, and the selector weight
+- [x] Predators and opted-in monsters gain a need entry; non-predator animals do not
+- [x] High predator pressure selects Attack against a prey animal in range on the coarse step and in the Active loop
+- [x] A successful hunt commit lowers that pressure
+- [x] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/managers/EntityDataManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] A hungry wolf on the coarse step closes on a deer; a hungry deer does not gain a forage need
-- [ ] After a hunt commit the wolf's pressure drops
-- [ ] A villager's existing forage need is unchanged
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `background_simulation_manager_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] A hungry wolf on the coarse step closes on a deer; a hungry deer does not gain a forage need
+- [x] After a hunt commit the wolf's pressure drops
+- [x] A villager's existing forage need is unchanged
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `behavior_functionality_tests`, `background_simulation_manager_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
 Status: Not started. Depends on Slices 7, 13, and 15. Scheduled after Slice 18.
 

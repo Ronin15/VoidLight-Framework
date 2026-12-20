@@ -1738,6 +1738,8 @@ BOOST_AUTO_TEST_CASE(TestZeroHzDeerIncludedThenStaysZeroHz) {
     const size_t deerIdx = edm->getIndex(deer);
     BOOST_REQUIRE(edm->isTrackedActor(wolfIdx));
     BOOST_REQUIRE(!edm->hasActorIdentity(deerIdx));
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfIdx));
+    edm->setNpcNeedPressure(wolfIdx, 1.0f);
     pinMoveSpeed(*edm, wolfIdx, 0.0f);
     pinMoveSpeed(*edm, deerIdx, 0.0f);
 
@@ -1758,6 +1760,7 @@ BOOST_AUTO_TEST_CASE(TestZeroHzDeerIncludedThenStaysZeroHz) {
     BOOST_CHECK(!edm->hasActorIdentity(deerIdx));
     BOOST_CHECK(approxEqual(edm->getTransform(deer).position.getX(), deerPos.getX()));
     BOOST_CHECK(approxEqual(edm->getTransform(deer).position.getY(), deerPos.getY()));
+    BOOST_CHECK_EQUAL(edm->getNpcNeedPressure(wolfIdx), 0.0f);
 
     cleanEncounterManagers();
     edm->destroyEntity(wolf);
@@ -2063,6 +2066,170 @@ BOOST_AUTO_TEST_CASE(TestThreadedCoarseEncounterCommitsOneHit) {
     for (const EntityHandle& guard : guards) {
         edm->destroyEntity(guard);
     }
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHungryWolfCoarseClosesOnDeer) {
+    initEncounterManagers();
+
+    EntityHandle wolf = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1600.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm->getIndex(wolf);
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE(edm->isTrackedActor(wolfIdx));
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfIdx));
+    edm->setNpcNeedPressure(wolfIdx, 1.0f);
+    pinMoveSpeed(*edm, deerIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    const float startDist = Vector2D::distance(
+        edm->getTransform(wolf).position, edm->getTransform(deer).position);
+    BOOST_REQUIRE_GT(startDist, 40.0f);
+    BOOST_REQUIRE_LE(startDist, Behaviors::HOSTILE_ENGAGE_RANGE);
+
+    runFarSecond(*bgsm);
+
+    const float endDist = Vector2D::distance(
+        edm->getTransform(wolf).position, edm->getTransform(deer).position);
+    BOOST_CHECK_LT(endDist, startDist);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(wolf);
+    edm->destroyEntity(deer);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHuntCommitDropsWolfPressure) {
+    initEncounterManagers();
+
+    EntityHandle wolf = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1600.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm->getIndex(wolf);
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfIdx));
+    edm->setNpcNeedPressure(wolfIdx, 1.0f);
+    pinMoveSpeed(*edm, wolfIdx, 0.0f);
+    pinMoveSpeed(*edm, deerIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    const float deerHealth = edm->getCharacterDataByIndex(deerIdx).health;
+    runFarSecond(*bgsm);
+
+    BOOST_CHECK_LT(edm->getCharacterDataByIndex(deerIdx).health, deerHealth);
+    BOOST_CHECK_EQUAL(edm->getNpcNeedPressure(wolfIdx), 0.0f);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(wolf);
+    edm->destroyEntity(deer);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestSatedWolfDoesNotCoarseHuntDeer) {
+    initEncounterManagers();
+
+    EntityHandle wolf = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1600.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm->getIndex(wolf);
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfIdx));
+    edm->setNpcNeedPressure(wolfIdx, 0.0f);
+    pinMoveSpeed(*edm, wolfIdx, 0.0f);
+    pinMoveSpeed(*edm, deerIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    const float deerHealth = edm->getCharacterDataByIndex(deerIdx).health;
+    runFarSecond(*bgsm);
+
+    BOOST_CHECK_EQUAL(edm->getCharacterDataByIndex(deerIdx).health, deerHealth);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(wolf);
+    edm->destroyEntity(deer);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHuntReadyFleeingWolfDoesNotCloseOnDeer) {
+    initEncounterManagers();
+
+    EntityHandle wolf = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1600.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm->getIndex(wolf);
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE(edm->isTrackedActor(wolfIdx));
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfIdx));
+    edm->setNpcNeedPressure(wolfIdx, 1.0f);
+    pinMoveSpeed(*edm, deerIdx, 0.0f);
+
+    auto& memory = edm->getMemoryData(wolfIdx);
+    memory.personality.loyalty = 0.5f;
+    memory.personality.bravery = 0.0f;
+    memory.personality.aggression = 0.5f;
+    memory.emotions.fear = 1.0f;
+    memory.emotions.aggression = 0.0f;
+    memory.selectorCooldown = Behaviors::SELECTOR_COOLDOWN_SECONDS;
+
+    AIManager::Instance().assignBehavior(wolf, "Flee");
+    const BehaviorConfigRef wolfRef = edm->getBehaviorConfigRef(wolfIdx);
+    BOOST_REQUIRE(wolfRef.type == BehaviorType::Flee);
+    VoidLight::FleeStateData& flee = edm->getFleeState(wolfRef.index);
+    flee.hasValidThreat = true;
+    flee.lastThreatPosition = edm->getTransform(deer).position;
+    flee.isFleeing = true;
+
+    forceFarTiers(*bgsm);
+    const float startDist = Vector2D::distance(
+        edm->getTransform(wolf).position, edm->getTransform(deer).position);
+    BOOST_REQUIRE_GT(startDist, 40.0f);
+    BOOST_REQUIRE_LE(startDist, Behaviors::HOSTILE_ENGAGE_RANGE);
+    const float startX = edm->getTransform(wolf).position.getX();
+
+    runFarSecond(*bgsm);
+
+    const float endDist = Vector2D::distance(
+        edm->getTransform(wolf).position, edm->getTransform(deer).position);
+    BOOST_CHECK_GT(endDist, startDist);
+    BOOST_CHECK_LT(edm->getTransform(wolf).position.getX(), startX);
+    BOOST_CHECK_EQUAL(static_cast<int>(edm->getBehaviorConfigRef(wolfIdx).type),
+        static_cast<int>(BehaviorType::Flee));
+
+    cleanEncounterManagers();
+    edm->destroyEntity(wolf);
+    edm->destroyEntity(deer);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestNonPredatorAnimalHasNoNeedOnCoarseStep) {
+    initEncounterManagers();
+
+    ActorIdentitySpec deerSpec{};
+    EntityHandle deer = edm->createAnimal(Vector2D(1500.0f, 0.0f), "Deer", "Adult",
+        Sex::Unknown, 0xFF, deerSpec);
+    BOOST_REQUIRE(deer.isValid());
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE(edm->isTrackedActor(deerIdx));
+    BOOST_REQUIRE(!edm->hasNpcNeed(deerIdx));
+
+    forceFarTiers(*bgsm);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(deer).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+    for (int i = 0; i < 3; ++i) {
+        runFarSecond(*bgsm);
+    }
+
+    BOOST_CHECK(!edm->hasNpcNeed(deerIdx));
+    BOOST_CHECK_EQUAL(edm->getNpcNeedPressure(deerIdx), 0.0f);
+    BOOST_CHECK(edm->getBehaviorConfigRef(deerIdx).type != BehaviorType::Forage);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(deer);
     edm->processDestructionQueue();
 }
 

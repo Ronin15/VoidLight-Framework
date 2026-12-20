@@ -6344,6 +6344,256 @@ BOOST_AUTO_TEST_CASE(TestCoarseEncounterDoesNotCallExecuteOrPath) {
 
 BOOST_AUTO_TEST_SUITE_END()
 
+BOOST_FIXTURE_TEST_SUITE(CreatureHungerTests, BehaviorTestFixture)
+
+BOOST_AUTO_TEST_CASE(TestPredatorAnimalGetsNeedDeerDoesNot) {
+    auto& edm = EntityDataManager::Instance();
+
+    const EntityHandle wolf = edm.createAnimal(Vector2D(200.0f, 200.0f), "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(Vector2D(240.0f, 200.0f), "Deer", "Adult");
+    const EntityHandle goblin = edm.createMonster(Vector2D(280.0f, 200.0f), "Goblin", "Scout");
+    const EntityHandle villager =
+        edm.createNPCWithRaceClass(Vector2D(320.0f, 200.0f), "Human", "Villager");
+    const EntityHandle alpha = edm.createAnimal(Vector2D(360.0f, 200.0f), "Wolf", "Alpha");
+    const EntityHandle pup = edm.createAnimal(Vector2D(400.0f, 200.0f), "Wolf", "Pup");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    BOOST_REQUIRE(goblin.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    BOOST_REQUIRE(alpha.isValid());
+    BOOST_REQUIRE(pup.isValid());
+
+    BOOST_CHECK(edm.hasNpcNeed(edm.getIndex(wolf)));
+    BOOST_CHECK(!edm.hasNpcNeed(edm.getIndex(deer)));
+    BOOST_CHECK(!edm.hasNpcNeed(edm.getIndex(goblin)));
+    BOOST_CHECK(!Behaviors::creatureHunts(edm.getIndex(goblin)));
+    BOOST_CHECK(edm.hasNpcNeed(edm.getIndex(villager)));
+    BOOST_CHECK(edm.hasNpcNeed(edm.getIndex(alpha)));
+    BOOST_CHECK(edm.hasNpcNeed(edm.getIndex(pup)));
+    BOOST_CHECK_EQUAL(static_cast<int>(edm.getBehaviorConfigRef(edm.getIndex(alpha)).type),
+        static_cast<int>(BehaviorType::Guard));
+    BOOST_CHECK_EQUAL(static_cast<int>(edm.getBehaviorConfigRef(edm.getIndex(pup)).type),
+        static_cast<int>(BehaviorType::Follow));
+
+    edm.destroyEntity(wolf);
+    edm.destroyEntity(deer);
+    edm.destroyEntity(goblin);
+    edm.destroyEntity(villager);
+    edm.destroyEntity(alpha);
+    edm.destroyEntity(pup);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHuntsMonsterGetsNeed) {
+    auto& edm = EntityDataManager::Instance();
+    const MonsterTypeInfo* goblinType = edm.getMonsterTypeInfo("Goblin");
+    BOOST_REQUIRE(goblinType != nullptr);
+    BOOST_REQUIRE(!goblinType->hunts);
+
+    const_cast<MonsterTypeInfo*>(goblinType)->hunts = true;
+    const EntityHandle goblin = edm.createMonster(Vector2D(280.0f, 200.0f), "Goblin", "Scout");
+    const bool goblinValid = goblin.isValid();
+    const size_t goblinIdx = goblinValid ? edm.getIndex(goblin) : SIZE_MAX;
+    const bool huntsNow = goblinValid && Behaviors::creatureHunts(goblinIdx);
+    const bool hasNeed = goblinValid && edm.hasNpcNeed(goblinIdx);
+    const_cast<MonsterTypeInfo*>(goblinType)->hunts = false;
+    BOOST_REQUIRE(goblinValid);
+    BOOST_CHECK(huntsNow);
+    BOOST_CHECK(hasNeed);
+
+    edm.destroyEntity(goblin);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHungryWolfSelectsAttackAgainstDeerInRange) {
+    auto& edm = EntityDataManager::Instance();
+    playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+    AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+
+    const Vector2D wolfPos(200.0f, 200.0f);
+    const Vector2D deerPos(300.0f, 200.0f);
+    const EntityHandle wolf = VoidLight::spawnAnimal(wolfPos, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerPos, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE(edm.hasNpcNeed(wolfIdx));
+    BOOST_REQUIRE(!edm.hasNpcNeed(deerIdx));
+    edm.setNpcNeedPressure(wolfIdx, 1.0f);
+    auto& huntMemory = edm.getMemoryData(wolfIdx);
+    huntMemory.personality.loyalty = 0.5f;
+    huntMemory.personality.bravery = 0.5f;
+    huntMemory.emotions.fear = 0.0f;
+    edm.getCharacterDataByIndex(wolfIdx).moveSpeed = 0.0f;
+    edm.getCharacterDataByIndex(deerIdx).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(wolfIdx)) {
+        edm.getBehaviorData(wolfIdx).moveSpeed = 0.0f;
+    }
+    if (edm.hasBehaviorData(deerIdx)) {
+        edm.getBehaviorData(deerIdx).moveSpeed = 0.0f;
+    }
+
+    bool sawAttack = false;
+    for (int frame = 0; frame < 24; ++frame) {
+        updateAI(0.1f, wolfPos);
+        if (edm.getBehaviorConfigRef(wolfIdx).type == BehaviorType::Attack) {
+            sawAttack = true;
+            break;
+        }
+    }
+    if (sawAttack) {
+        updateAI(0.1f, wolfPos);
+    }
+
+    BOOST_CHECK(sawAttack);
+    BOOST_CHECK(edm.getBehaviorConfigRef(wolfIdx).type != BehaviorType::Forage);
+    const auto wolfRef = edm.getBehaviorConfigRef(wolfIdx);
+    const bool attackHasTarget = wolfRef.type == BehaviorType::Attack &&
+        edm.getAttackState(wolfRef.index).hasTarget;
+    BOOST_CHECK(edm.getMemoryData(wolfIdx).lastTarget == deer || attackHasTarget);
+
+    edm.destroyEntity(wolf);
+    edm.destroyEntity(deer);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestSatedWolfDoesNotHuntDeer) {
+    auto& edm = EntityDataManager::Instance();
+    playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+    AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+
+    const Vector2D wolfPos(200.0f, 200.0f);
+    const Vector2D deerPos(300.0f, 200.0f);
+    const EntityHandle wolf = VoidLight::spawnAnimal(wolfPos, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerPos, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE(edm.hasNpcNeed(wolfIdx));
+    edm.setNpcNeedPressure(wolfIdx, 0.0f);
+    auto& satedMemory = edm.getMemoryData(wolfIdx);
+    satedMemory.personality.loyalty = 0.5f;
+    satedMemory.personality.bravery = 0.5f;
+    satedMemory.emotions.fear = 0.0f;
+    edm.getCharacterDataByIndex(wolfIdx).moveSpeed = 0.0f;
+    edm.getCharacterDataByIndex(deerIdx).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(wolfIdx)) {
+        edm.getBehaviorData(wolfIdx).moveSpeed = 0.0f;
+    }
+    if (edm.hasBehaviorData(deerIdx)) {
+        edm.getBehaviorData(deerIdx).moveSpeed = 0.0f;
+    }
+
+    const float deerHealth = edm.getCharacterDataByIndex(deerIdx).health;
+    for (int frame = 0; frame < 24; ++frame) {
+        updateAI(0.1f, wolfPos);
+        EventManager::Instance().update();
+    }
+
+    BOOST_CHECK(edm.getBehaviorConfigRef(wolfIdx).type != BehaviorType::Attack);
+    BOOST_CHECK_EQUAL(edm.getCharacterDataByIndex(deerIdx).health, deerHealth);
+
+    edm.destroyEntity(wolf);
+    edm.destroyEntity(deer);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestActiveHuntHitDropsWolfPressure) {
+    auto& edm = EntityDataManager::Instance();
+    playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+    AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+
+    const Vector2D wolfPos(200.0f, 200.0f);
+    const Vector2D deerPos(230.0f, 200.0f);
+    const EntityHandle wolf = VoidLight::spawnAnimal(wolfPos, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerPos, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE(edm.hasNpcNeed(wolfIdx));
+    edm.setNpcNeedPressure(wolfIdx, 1.0f);
+    auto& huntMemory = edm.getMemoryData(wolfIdx);
+    huntMemory.personality.loyalty = 0.5f;
+    huntMemory.personality.bravery = 0.5f;
+    huntMemory.emotions.fear = 0.0f;
+    edm.getCharacterDataByIndex(deerIdx).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(deerIdx)) {
+        edm.getBehaviorData(deerIdx).moveSpeed = 0.0f;
+    }
+
+    const float deerHealth = edm.getCharacterDataByIndex(deerIdx).health;
+    bool hit = false;
+    for (int frame = 0; frame < 80; ++frame) {
+        updateAI(0.1f, wolfPos);
+        EventManager::Instance().update();
+        if (edm.getCharacterDataByIndex(deerIdx).health < deerHealth) {
+            hit = true;
+            break;
+        }
+    }
+
+    BOOST_REQUIRE(hit);
+    BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(wolfIdx), 0.0f);
+
+    edm.destroyEntity(wolf);
+    edm.destroyEntity(deer);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_FIXTURE_TEST_SUITE(CreatureHungerForageTests, ForageTestFixture)
+
+BOOST_AUTO_TEST_CASE(TestHungryDeerDoesNotForage) {
+    auto& edm = EntityDataManager::Instance();
+    clearGeneratedHarvestables();
+    createNode(Vector2D(700.0f, 600.0f));
+    createNode(Vector2D(500.0f, 800.0f));
+
+    const EntityHandle deer = edm.createAnimal(Vector2D(600.0f, 600.0f), "Deer", "Adult");
+    BOOST_REQUIRE(deer.isValid());
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE(!edm.hasNpcNeed(deerIdx));
+
+    for (int i = 0; i < 130; ++i) {
+        updateAI(1.0f, Vector2D(600.0f, 600.0f));
+    }
+
+    BOOST_CHECK(!edm.hasNpcNeed(deerIdx));
+    BOOST_CHECK(edm.getBehaviorConfigRef(deerIdx).type != BehaviorType::Forage);
+
+    edm.destroyEntity(deer);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestVillagerForageNeedUnchanged) {
+    auto& edm = EntityDataManager::Instance();
+    clearGeneratedHarvestables();
+    createNode(Vector2D(700.0f, 600.0f));
+    createNode(Vector2D(500.0f, 800.0f));
+
+    const EntityHandle villager = createCivilian(Vector2D(600.0f, 600.0f), "Villager");
+    const EntityHandle deer = edm.createAnimal(Vector2D(640.0f, 640.0f), "Deer", "Adult");
+    BOOST_REQUIRE(deer.isValid());
+    BOOST_REQUIRE(edm.hasNpcNeed(indexOf(villager)));
+    BOOST_REQUIRE(!edm.hasNpcNeed(edm.getIndex(deer)));
+
+    seedNeedBelowThreshold(villager);
+    step();
+
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Forage);
+    BOOST_CHECK(!edm.hasNpcNeed(edm.getIndex(deer)));
+    BOOST_CHECK(edm.getBehaviorConfigRef(edm.getIndex(deer)).type != BehaviorType::Forage);
+
+    edm.destroyEntity(deer);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
 // Global test summary
 BOOST_AUTO_TEST_CASE(BehaviorTestSummary) {
     BOOST_TEST_MESSAGE("=== Behavior Functionality Test Summary ===");
