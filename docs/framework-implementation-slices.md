@@ -151,8 +151,9 @@ Slice 26 (background cognition load) is complete. The Slice 13/14 coarse-step De
 Slice 15 (wildlife population) is complete. Slice 16 (persist player standing) is complete.
 Slice 17 (witnessed scores) is complete. Slice 18 (coarse encounters) is complete.
 Slice 19 (creature hunger) is complete. Slice 20 (persist tracked actors) is complete.
-Slice 21 (stance recovery) is complete. Slice 22 (scarcity relocation) is committed.
-Slices 23–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
+Slice 21 (stance recovery) is complete. Slice 22 (scarcity relocation) is complete.
+Slice 23 (role schedules) is complete.
+Slices 24–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
@@ -1371,7 +1372,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: `behavior_functionality_tests`, `world_resource_manager_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Committed as `cd21987e`. `HarvestRespawn` keeps the scarce-cell record; `AIManager` publishes copies; `CreatureNeed` stores a runtime goal on `NpcNeedData` and relocates civilians whose home is scarce. Gate: `ninja -C build`; `world_resource_manager_tests` (32 cases); `behavior_functionality_tests`; Debug `ai_scaling_benchmark` `AIScalingTests/AIEntityScaling` median 9.73 ms at 25000; Debug `background_simulation_manager_benchmark` production-frame peak avg 4.595 ms / max 11.720 ms at 10000.
+Status: Complete. `HarvestRespawn` keeps the scarce-cell record; `AIManager` publishes copies; `CreatureNeed` stores a runtime goal on `NpcNeedData` and relocates civilians whose home is scarce. Committed as `cd21987e`. Gate: `ninja -C build`; `world_resource_manager_tests` (32 cases); `behavior_functionality_tests`; Debug `ai_scaling_benchmark` `AIScalingTests/AIEntityScaling` median 9.73 ms at 25000; Debug `background_simulation_manager_benchmark` production-frame peak avg 4.595 ms / max 11.720 ms at 10000.
 
 ## Slice 23: Role schedules
 
@@ -1407,7 +1408,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: `behavior_functionality_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not committed. RoleSchedule owns the time-period home bias; missing table means no change. Depends on Slices 4, 7, and 13. Scheduled after Slice 22.
+Status: Complete. RoleSchedule owns the time-period home bias; missing table means no change. Committed as `301c68b4`. Gate: `ninja -C build`; `behavior_functionality_tests`; Debug `ai_scaling_benchmark` `AIScalingTests/AIEntityScaling` median 9.42 ms at 25000; Debug `background_simulation_manager_benchmark` production-frame peak avg 4.732 ms / max 14.245 ms at 10000.
 
 ## Slice 24: Kin follow
 
