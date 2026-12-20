@@ -17,6 +17,6 @@ A latent issue the current path cannot trigger is a note. Trace callers, thread,
 
 A second pass reviews the fixed files only, and only when a High or a contract-level Medium was fixed. Low findings do not start one. When the prompt names a file list for a split landing, review those files. Another reviewer has the rest. The main session merges findings.
 
-Do not require the core-only suite, cppcheck, clang-tidy, ASan, or TSan on a landing commit. A hot-path landing reads the owning Debug bench result against the time bar in `AGENTS.md`, and traces the timed callers in the landed code.
+Do not require the core-only suite, cppcheck, clang-tidy, ASan, or TSan on a landing commit. A landing does not run the owning Debug bench. Trace the timed callers in the landed code. The slice-complete review reads that bench against the time bar in `AGENTS.md`.
 
 Return the findings. If clean, say so and list residual risk and tests not run. The main session saves the report.
