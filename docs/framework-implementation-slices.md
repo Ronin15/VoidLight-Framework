@@ -151,7 +151,8 @@ Slice 26 (background cognition load) is complete. The Slice 13/14 coarse-step De
 Slice 15 (wildlife population) is complete. Slice 16 (persist player standing) is complete.
 Slice 17 (witnessed scores) is complete. Slice 18 (coarse encounters) is complete.
 Slice 19 (creature hunger) is complete. Slice 20 (persist tracked actors) is complete.
-Slices 21–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
+Slice 21 (stance recovery) is complete.
+Slices 22–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
@@ -1334,7 +1335,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: `ai_manager_edm_integration_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Landed and reviewed, not committed. `AIManager` owns the step back: 3600 game seconds of quiet, or one peace act, moves an armed directed cell one step toward Allied; unarmed defaults stay; recovery clocks are not saved. Gate: `ninja -C build`; `ai_manager_edm_integration_tests` (75 cases); `social_controller_tests` (46 cases); Debug `ai_scaling_benchmark` `AIScalingTests/AIEntityScaling` medians stayed under 10 ms (peak 9.46 ms at 25000). Depends on Slice 5. Scheduled after Slice 20.
+Status: Complete. `AIManager` owns the step back: 3600 game seconds of quiet, or one peace act, moves an armed directed cell one step toward Allied; unarmed defaults stay; recovery clocks are not saved. Committed as `8aad7922`. Gate: `ninja -C build`; `ai_manager_edm_integration_tests` (75 cases); `social_controller_tests` (46 cases); Debug `ai_scaling_benchmark` `AIScalingTests/AIEntityScaling` medians stayed under 10 ms (peak 9.46 ms at 25000).
 
 ## Slice 22: Scarcity relocation
 
