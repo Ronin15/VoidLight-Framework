@@ -24,6 +24,7 @@
 #include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include "world/HarvestCommit.hpp"
+#include "world/HarvestRespawn.hpp"
 #include "utils/SIMDMath.hpp"
 #include <array>
 #include <algorithm>
@@ -192,6 +193,10 @@ bool AIManager::init() {
         m_publishedNpcPositions.reserve(INITIAL_CAPACITY);
         m_publishedNpcValid.reserve(INITIAL_CAPACITY);
         m_consumptionChanges.reserve(8);
+        m_scarceAreas.reserve(64);
+        m_settlementCenters.reserve(32);
+        m_scarcityClusters.reserve(64);
+        m_settlementScratch.reserve(32);
 
         resetFactionStances();
 
@@ -530,6 +535,9 @@ void AIManager::update(float deltaTime) {
         const float cachedGameTime = m_coarseGameTime;
         const EnvironmentSnapshot cachedEnvSnapshot = m_environmentSnapshot;
         const HarvestableSnapshotView cachedHarvestables = harvestableSnapshotView();
+        const auto cachedScarceAreas = getPublishedScarceAreas();
+        const auto cachedSettlementCenters = getPublishedSettlementCenters();
+        const auto cachedScarcityClusters = getPublishedScarcityClusters();
 
         // WorkerBudget manager — used per-type bucket below.
         auto& budgetMgr = VoidLight::WorkerBudgetManager::Instance();
@@ -575,7 +583,8 @@ void AIManager::update(float deltaTime) {
                 worldWidth, worldHeight, cachedPlayerHandle,
                 cachedPlayerPosition, cachedPlayerVelocity,
                 cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
-                cachedHarvestables, frameCounter,
+                cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
+                cachedScarcityClusters, frameCounter,
                 m_singleBatchEvents,
                 m_singleBatchKnockbackClears,
                 m_singleBatchMessages);
@@ -627,12 +636,14 @@ void AIManager::update(float deltaTime) {
                     [this, i, bStart, bEnd, deltaTime, worldWidth, worldHeight,
                         cachedPlayerHandle, cachedPlayerPosition, cachedPlayerVelocity,
                         cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
-                        cachedHarvestables, frameCounter]() {
+                        cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
+                        cachedScarcityClusters, frameCounter]() {
                         processBatch(m_activeIndicesBuffer, bStart, bEnd, deltaTime,
                             worldWidth, worldHeight, cachedPlayerHandle,
                             cachedPlayerPosition, cachedPlayerVelocity,
                             cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
-                            cachedHarvestables, frameCounter,
+                            cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
+                            cachedScarcityClusters, frameCounter,
                             m_batchEventBuffers[i],
                             m_batchKnockbackClears[i],
                             m_batchMessageBuffers[i]);
@@ -2065,7 +2076,9 @@ void AIManager::publishCoarseFrameCaches() {
     m_environmentSnapshot = combineEnvironmentScales(
         hourToTimePeriod(GameTimeManager::Instance().getGameHour()),
         static_cast<WeatherType>(m_lastWeatherType));
+    const size_t rebuildsBefore = m_harvestableSnapshotRebuilds;
     refreshHarvestableSnapshot();
+    refreshScarcityPublish(m_harvestableSnapshotRebuilds != rebuildsBefore);
     rebuildNpcSpatialGrid();
 }
 
@@ -2705,6 +2718,70 @@ void AIManager::clearHarvestableSnapshot() {
     m_harvestableGridCols = 0;
     m_harvestableGridRows = 0;
     m_harvestableSnapshotVersion = UINT64_MAX;
+    m_scarceAreas.clear();
+    m_settlementCenters.clear();
+    m_scarcityClusters.clear();
+    m_settlementScratch.clear();
+}
+
+void AIManager::refreshScarcityPublish(bool snapshotRebuilt) {
+    VoidLight::HarvestRespawn::copyScarceAreas(m_scarceAreas);
+
+    m_settlementCenters.clear();
+    if (WorldManager::Instance().isInitialized()) {
+        WorldManager::Instance().copySettlements(m_settlementScratch);
+        m_settlementCenters.reserve(m_settlementScratch.size());
+        for (const VoidLight::SettlementRecord& settlement : m_settlementScratch) {
+            ScarcitySettlementCenter published;
+            published.id = settlement.id;
+            published.center = Vector2D(
+                (static_cast<float>(settlement.centerTileX) + 0.5f) * VoidLight::TILE_SIZE,
+                (static_cast<float>(settlement.centerTileY) + 0.5f) * VoidLight::TILE_SIZE);
+            m_settlementCenters.push_back(published);
+        }
+    } else {
+        m_settlementScratch.clear();
+    }
+
+    if (snapshotRebuilt || m_scarcityClusters.empty()) {
+        rebuildScarcityClusters();
+    }
+}
+
+void AIManager::rebuildScarcityClusters() {
+    m_scarcityClusters.clear();
+    if (m_harvestableSnapshot.empty() || m_harvestableCellStarts.size() < 2) {
+        return;
+    }
+
+    const HarvestableSnapshotView view = harvestableSnapshotView();
+    const size_t cellCount = static_cast<size_t>(view.cols) * view.rows;
+    m_scarcityClusters.reserve(cellCount);
+    constexpr float RADIUS_SQ =
+        VoidLight::HarvestCommit::SCARCITY_RADIUS * VoidLight::HarvestCommit::SCARCITY_RADIUS;
+    for (size_t cell = 0; cell < cellCount; ++cell) {
+        const uint32_t begin = m_harvestableCellStarts[cell];
+        const uint32_t end = m_harvestableCellStarts[cell + 1];
+        const uint32_t count = end - begin;
+        if (count < VoidLight::HarvestCommit::SCARCITY_THRESHOLD) {
+            continue;
+        }
+        Vector2D sum{};
+        for (uint32_t i = begin; i < end; ++i) {
+            sum += m_harvestableSnapshot[i].position;
+        }
+        const Vector2D centroid = sum / static_cast<float>(count);
+        bool scarce = false;
+        for (const auto& area : m_scarceAreas) {
+            if (Vector2D::distanceSquared(centroid, area.center) <= RADIUS_SQ) {
+                scarce = true;
+                break;
+            }
+        }
+        if (!scarce) {
+            m_scarcityClusters.push_back(ScarcityCluster{centroid});
+        }
+    }
 }
 
 void AIManager::syncNeedForRole(size_t edmIndex, BehaviorType behaviorType, bool defaultConfig) {
@@ -2945,6 +3022,9 @@ void AIManager::processBatch(
     float gameTime,
     EnvironmentSnapshot envSnapshot,
     const HarvestableSnapshotView& harvestables,
+    std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceAreas,
+    std::span<const ScarcitySettlementCenter> settlementCenters,
+    std::span<const ScarcityCluster> scarcityClusters,
     uint64_t frameCounter,
     std::vector<EventManager::DeferredEvent>& outEvents,
     std::vector<uint32_t>& outKnockbackClears,
@@ -3148,7 +3228,8 @@ void AIManager::processBatch(
             behaviorData, pathData, memoryData, characterData,
             0.0f, 0.0f, worldWidth, worldHeight, true, gameTime,
             stanceRow, hostileTowardPlayer, hasHostileInRow,
-            knockbackSidecar, needSidecar, envSnapshot, harvestables);
+            knockbackSidecar, needSidecar, envSnapshot, harvestables,
+            scarceAreas, settlementCenters, scarcityClusters);
 
         Behaviors::tickSelectorCooldown(memoryData, deltaTime);
         if ((edmIdx % Behaviors::SELECTOR_STAGGER_MOD) ==

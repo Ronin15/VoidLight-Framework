@@ -34,6 +34,7 @@
 #include "managers/EventManager.hpp" // For EventManager::DeferredEvent
 #include "managers/SparseSidecar.hpp" // For SparseSidecar<KnockbackData>, SparseSidecar<NpcNeedData>
 #include "world/HarvestCommit.hpp" // For HARVEST_RANGE (shared forage reach)
+#include "world/HarvestRespawn.hpp"
 #include <array>
 #include <cstdint>
 #include <span>
@@ -88,6 +89,27 @@ private:
         const float last = static_cast<float>(count - 1);
         return cell >= last ? count - 1 : static_cast<uint32_t>(cell);
     }
+};
+
+/**
+ * @brief Published settlement destination for scarcity relocation
+ *
+ * Built on the main thread by AIManager from WorldManager::copySettlements.
+ * Pixel center is (centerTile + 0.5) * TILE_SIZE. Workers read the span only.
+ */
+struct ScarcitySettlementCenter {
+    uint32_t id{0};
+    Vector2D center{};
+};
+
+/**
+ * @brief Published stocked harvestable-snapshot cluster for scarcity relocation
+ *
+ * A snapshot cell with at least SCARCITY_THRESHOLD available nodes. centroid is
+ * the mean of that cell's entries. Workers read the span only.
+ */
+struct ScarcityCluster {
+    Vector2D centroid{};
 };
 
 /**
@@ -154,6 +176,13 @@ struct BehaviorContext {
     // Read-only harvestable snapshot (main-thread built, immutable while batches run).
     HarvestableSnapshotView harvestables{};
 
+    // Published scarcity relocation views. Empty by default so existing test
+    // constructors still compile. Direct-context tests that need relocation
+    // must publish first or fill these views.
+    std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceAreas{};
+    std::span<const ScarcitySettlementCenter> settlementCenters{};
+    std::span<const ScarcityCluster> scarcityClusters{};
+
     BehaviorContext(TransformData& t, EntityHotData& h, EntityHandle::IDType id, size_t idx, float dt,
         EntityHandle pHandle, const Vector2D& pPos, const Vector2D& pVel, bool pValid,
         BehaviorData& bData, PathData* pData, NPCMemoryData& mData,
@@ -166,8 +195,11 @@ struct BehaviorContext {
         SparseSidecar<KnockbackData>& kbSidecar,
         SparseSidecar<NpcNeedData>& needSidecar,
         EnvironmentSnapshot env = {},
-        const HarvestableSnapshotView& harvestableView = {})
-        : transform(t), hotData(h), entityId(id), edmIndex(idx), deltaTime(dt), playerHandle(pHandle), playerPosition(pPos), playerVelocity(pVel), playerValid(pValid), sharedState(bData), pathData(pData), memoryData(mData), characterData(cData), worldMinX(wMinX), worldMinY(wMinY), worldMaxX(wMaxX), worldMaxY(wMaxY), worldBoundsValid(wBoundsValid), gameTime(gTime), factionStanceRow(stanceRow), hostileTowardPlayer(hostileTowardPlayerFlag), hasHostileInRow(hostileInRow), knockback(kbSidecar), needs(needSidecar), envSnapshot(env), harvestables(harvestableView) {
+        const HarvestableSnapshotView& harvestableView = {},
+        std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceView = {},
+        std::span<const ScarcitySettlementCenter> settlementView = {},
+        std::span<const ScarcityCluster> clusterView = {})
+        : transform(t), hotData(h), entityId(id), edmIndex(idx), deltaTime(dt), playerHandle(pHandle), playerPosition(pPos), playerVelocity(pVel), playerValid(pValid), sharedState(bData), pathData(pData), memoryData(mData), characterData(cData), worldMinX(wMinX), worldMinY(wMinY), worldMaxX(wMaxX), worldMaxY(wMaxY), worldBoundsValid(wBoundsValid), gameTime(gTime), factionStanceRow(stanceRow), hostileTowardPlayer(hostileTowardPlayerFlag), hasHostileInRow(hostileInRow), knockback(kbSidecar), needs(needSidecar), envSnapshot(env), harvestables(harvestableView), scarceAreas(scarceView), settlementCenters(settlementView), scarcityClusters(clusterView) {
     }
 };
 

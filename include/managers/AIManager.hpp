@@ -29,6 +29,8 @@
 #include "entities/EntityHandle.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/EventManager.hpp"
+#include "world/HarvestRespawn.hpp"
+#include "world/WorldData.hpp"
 #include <array>
 #include <atomic>
 #include <future>
@@ -459,6 +461,16 @@ public:
     [[nodiscard]] bool isCoarsePlayerValid() const noexcept { return m_coarsePlayerValid; }
     [[nodiscard]] float getCoarseGameTime() const noexcept { return m_coarseGameTime; }
     [[nodiscard]] HarvestableSnapshotView getHarvestableSnapshotView() const;
+    [[nodiscard]] std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord>
+    getPublishedScarceAreas() const {
+        return m_scarceAreas;
+    }
+    [[nodiscard]] std::span<const ScarcitySettlementCenter> getPublishedSettlementCenters() const {
+        return m_settlementCenters;
+    }
+    [[nodiscard]] std::span<const ScarcityCluster> getPublishedScarcityClusters() const {
+        return m_scarcityClusters;
+    }
     [[nodiscard]] const std::array<FactionStance, MAX_FACTIONS>& getFactionStanceRow(
         uint8_t faction) const;
 
@@ -690,6 +702,13 @@ private:
     uint64_t m_harvestableSnapshotVersion{UINT64_MAX};
     size_t m_harvestableSnapshotRebuilds{0};
 
+    // Scarcity relocation publish. Main-thread copy of HarvestRespawn, settlement
+    // centers, and stocked snapshot clusters. Workers read the spans after publish.
+    std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> m_scarceAreas;
+    std::vector<ScarcitySettlementCenter> m_settlementCenters;
+    std::vector<ScarcityCluster> m_scarcityClusters;
+    std::vector<VoidLight::SettlementRecord> m_settlementScratch;
+
     void addToIndices(size_t edmIndex, BehaviorType behaviorType);
     void removeFromIndices(size_t edmIndex, BehaviorType oldBehaviorType);
     void refreshFactionHasHostile(uint8_t faction);
@@ -717,6 +736,8 @@ private:
     void bucketHarvestableSnapshot();
     [[nodiscard]] HarvestableSnapshotView harvestableSnapshotView() const;
     void clearHarvestableSnapshot();
+    void refreshScarcityPublish(bool snapshotRebuilt);
+    void rebuildScarcityClusters();
     void syncNeedForRole(size_t edmIndex, BehaviorType behaviorType, bool defaultConfig);
     void rebuildNpcSpatialGrid();
     void emitFactionScanHits(uint8_t fromFaction, FactionStance requiredStance,
@@ -740,6 +761,9 @@ private:
         float gameTime,
         EnvironmentSnapshot envSnapshot,
         const HarvestableSnapshotView& harvestables,
+        std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceAreas,
+        std::span<const ScarcitySettlementCenter> settlementCenters,
+        std::span<const ScarcityCluster> scarcityClusters,
         uint64_t frameCounter,
         std::vector<EventManager::DeferredEvent>& outEvents,
         std::vector<uint32_t>& outKnockbackClears,

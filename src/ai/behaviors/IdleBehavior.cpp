@@ -141,10 +141,11 @@ void initIdle(size_t edmIndex, const VoidLight::IdleBehaviorConfig& config, Void
 
     Vector2D anchor = hotData.transform.position;
     // Merchant return-to-post: after home restore, walk Idle burst motion toward
-    // need.home when leashed (Slice 7).
+    // need.home when leashed (Slice 7). After scarcity arrival, keep the current
+    // position so the merchant does not walk back into a still-scarce home.
     if (charData.isMerchant()) {
         if (const NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(edmIndex))) {
-            if (need->leashRadius > 0.0f) {
+            if (Behaviors::merchantIdleAnchorsToHome(*need)) {
                 anchor = need->home;
             }
         }
@@ -206,6 +207,9 @@ void executeIdle(BehaviorContext& ctx, const VoidLight::IdleBehaviorConfig& conf
         return;
     }
     if (shouldStartForage(ctx, BehaviorType::Idle)) {
+        return;
+    }
+    if (tryActiveScarcityTravel(ctx)) {
         return;
     }
 

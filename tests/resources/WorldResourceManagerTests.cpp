@@ -8,6 +8,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <future>
 #include <memory>
 #include <string>
@@ -20,6 +22,7 @@
 #include "managers/ResourceTemplateManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include "world/HarvestCommit.hpp"
+#include "world/HarvestRespawn.hpp"
 
 // Helper function to find resource handle by name
 VoidLight::ResourceHandle
@@ -980,6 +983,108 @@ BOOST_AUTO_TEST_CASE(RespawnRestoresNodeAndBumpsVersionOnce) {
     BOOST_CHECK_EQUAL(data.currentRespawn, 0.0f);
     BOOST_CHECK_EQUAL(worldManager->getHarvestableVersion(), versionAfterCommit + 1);
     BOOST_CHECK_EQUAL(worldManager->countAvailableHarvestablesInRadius(pos, 200.0f), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(ScarceRecordEntersOnLastLocalDepletion) {
+    struct EventScope {
+        EventScope() { BOOST_REQUIRE(EventManager::Instance().init()); }
+        ~EventScope() { EventManager::Instance().clean(); }
+    } events;
+    VoidLight::HarvestRespawn::clear();
+
+    const std::string worldId = "scarce_enter_world";
+    BOOST_REQUIRE(worldManager->createWorld(worldId));
+    worldManager->setActiveWorld(worldId);
+    BOOST_REQUIRE(oreHandle.isValid());
+
+    const Vector2D firstPos(1000.0f, 1000.0f);
+    const Vector2D secondPos(1100.0f, 1000.0f);
+    const EntityHandle first = entityDataManager->createHarvestable(
+        firstPos, oreHandle, 1, 1, 30.0f, worldId);
+    const EntityHandle second = entityDataManager->createHarvestable(
+        secondPos, oreHandle, 1, 1, 30.0f, worldId);
+    BOOST_REQUIRE(first.isValid());
+    BOOST_REQUIRE(second.isValid());
+    BOOST_CHECK_EQUAL(
+        worldManager->countAvailableHarvestablesInRadius(firstPos, VoidLight::HarvestCommit::SCARCITY_RADIUS),
+        2u);
+
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(first, EntityHandle{}, 0).has_value());
+    BOOST_CHECK_EQUAL(
+        worldManager->countAvailableHarvestablesInRadius(firstPos, VoidLight::HarvestCommit::SCARCITY_RADIUS),
+        1u);
+
+    std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> scarce;
+    VoidLight::HarvestRespawn::copyScarceAreas(scarce);
+    BOOST_REQUIRE_EQUAL(scarce.size(), 1u);
+    BOOST_CHECK_EQUAL(scarce[0].cellX,
+        static_cast<int32_t>(std::floor(firstPos.getX() / VoidLight::HarvestCommit::SCARCITY_RADIUS)));
+    BOOST_CHECK_EQUAL(scarce[0].cellY,
+        static_cast<int32_t>(std::floor(firstPos.getY() / VoidLight::HarvestCommit::SCARCITY_RADIUS)));
+}
+
+BOOST_AUTO_TEST_CASE(ScarceRecordDropsWhenRespawnRefillsReserve) {
+    struct EventScope {
+        EventScope() { BOOST_REQUIRE(EventManager::Instance().init()); }
+        ~EventScope() { EventManager::Instance().clean(); }
+    } events;
+    VoidLight::HarvestRespawn::clear();
+
+    const std::string worldId = "scarce_respawn_world";
+    BOOST_REQUIRE(worldManager->createWorld(worldId));
+    worldManager->setActiveWorld(worldId);
+    BOOST_REQUIRE(oreHandle.isValid());
+
+    const Vector2D firstPos(1000.0f, 1000.0f);
+    const Vector2D secondPos(1100.0f, 1000.0f);
+    const EntityHandle first = entityDataManager->createHarvestable(
+        firstPos, oreHandle, 1, 1, 1.0f, worldId);
+    const EntityHandle second = entityDataManager->createHarvestable(
+        secondPos, oreHandle, 1, 1, 1.0f, worldId);
+    BOOST_REQUIRE(first.isValid());
+    BOOST_REQUIRE(second.isValid());
+
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(first, EntityHandle{}, 0).has_value());
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(second, EntityHandle{}, 0).has_value());
+
+    worldManager->update(1.0f);
+    BOOST_CHECK_GE(
+        worldManager->countAvailableHarvestablesInRadius(firstPos, VoidLight::HarvestCommit::SCARCITY_RADIUS),
+        2u);
+
+    std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> scarce;
+    VoidLight::HarvestRespawn::copyScarceAreas(scarce);
+    BOOST_CHECK_EQUAL(scarce.size(), 0u);
+}
+
+BOOST_AUTO_TEST_CASE(ScarceRecordClearsOnPrepareForStateTransition) {
+    struct EventScope {
+        EventScope() { BOOST_REQUIRE(EventManager::Instance().init()); }
+        ~EventScope() { EventManager::Instance().clean(); }
+    } events;
+    VoidLight::HarvestRespawn::clear();
+
+    const std::string worldId = "scarce_transition_world";
+    BOOST_REQUIRE(worldManager->createWorld(worldId));
+    worldManager->setActiveWorld(worldId);
+    BOOST_REQUIRE(oreHandle.isValid());
+
+    const Vector2D firstPos(1000.0f, 1000.0f);
+    const EntityHandle first = entityDataManager->createHarvestable(
+        firstPos, oreHandle, 1, 1, 30.0f, worldId);
+    const EntityHandle second = entityDataManager->createHarvestable(
+        Vector2D(1100.0f, 1000.0f), oreHandle, 1, 1, 30.0f, worldId);
+    BOOST_REQUIRE(first.isValid());
+    BOOST_REQUIRE(second.isValid());
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(first, EntityHandle{}, 0).has_value());
+
+    std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> scarce;
+    VoidLight::HarvestRespawn::copyScarceAreas(scarce);
+    BOOST_REQUIRE_EQUAL(scarce.size(), 1u);
+
+    worldManager->prepareForStateTransition();
+    VoidLight::HarvestRespawn::copyScarceAreas(scarce);
+    BOOST_CHECK_EQUAL(scarce.size(), 0u);
 }
 
 BOOST_AUTO_TEST_CASE(QueryCountIncrementsOnHarvestableQueries) {

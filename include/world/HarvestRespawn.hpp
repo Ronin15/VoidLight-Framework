@@ -19,13 +19,23 @@
 #include "entities/EntityHandle.hpp"
 #include "utils/Vector2D.hpp"
 #include <cstddef>
+#include <cstdint>
+#include <vector>
 
 namespace VoidLight::HarvestRespawn {
+
+struct ScarceAreaRecord {
+    int32_t cellX{0};
+    int32_t cellY{0};
+    Vector2D center{};
+};
 
 void tick(float deltaTime);
 void clear() noexcept;
 void trackDepleted(EntityHandle handle, size_t staticIndex);
 [[nodiscard]] bool tryEnterScarce(const Vector2D& position);
+// Main thread. Clears `out` first and copies the live scarce-cell record.
+void copyScarceAreas(std::vector<ScarceAreaRecord>& out);
 
 } // namespace VoidLight::HarvestRespawn
 

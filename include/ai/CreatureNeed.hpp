@@ -11,8 +11,10 @@
 #include "managers/EntityDataTypes.hpp"
 #include "utils/Vector2D.hpp"
 #include "world/HarvestCommit.hpp"
+#include "world/HarvestRespawn.hpp"
 #include "world/WorldData.hpp"
 #include <cstddef>
+#include <span>
 
 struct BehaviorContext;
 
@@ -27,6 +29,7 @@ inline constexpr uint8_t FORAGE_MAX_FAILED_ATTEMPTS = 3;
 inline constexpr float NEED_ENTRY_STAGGER_SECONDS = 30.0f;
 inline constexpr float MERCHANT_FORAGE_LEASH_RADIUS =
     static_cast<float>(VoidLight::VILLAGE_RADIUS) * VoidLight::TILE_SIZE;
+inline constexpr float SCARCITY_ARRIVAL_RADIUS = VoidLight::HarvestCommit::HARVEST_RANGE;
 
 struct NeedMotiveScores {
     float forageRaw{0.0f};
@@ -75,6 +78,23 @@ void satisfyNeed(NpcNeedData& need);
 [[nodiscard]] bool tryCoarseHuntClose(size_t index, float range, Vector2D& outPreyPos);
 
 [[nodiscard]] bool coarseWanderUsesNeedHome(size_t index);
+
+void refreshScarcityGoal(BehaviorContext& ctx);
+
+[[nodiscard]] bool scarcityTravelOwns(const BehaviorContext& ctx);
+
+[[nodiscard]] bool tryActiveScarcityTravel(BehaviorContext& ctx);
+
+[[nodiscard]] bool tryCoarseScarcityTravel(size_t index, Vector2D& outGoal);
+
+[[nodiscard]] bool civilianHomeIsScarce(const NpcNeedData& need,
+    std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceAreas);
+
+[[nodiscard]] bool forageLeashApplies(const NpcNeedData& need);
+
+// Merchant Idle return-to-post uses need.home unless arrival is holding the
+// merchant at a relocation destination while home is still scarce.
+[[nodiscard]] bool merchantIdleAnchorsToHome(const NpcNeedData& need);
 
 [[nodiscard]] bool visitorMayCoarseEncounter(size_t index);
 

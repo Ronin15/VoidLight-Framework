@@ -355,6 +355,7 @@ bool coarseFleeBeatsAttack(const NPCMemoryData& memory,
 }
 
 bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
+    refreshScarcityGoal(ctx);
     if (ctx.memoryData.selectorCooldown > 0.0f) {
         return false;
     }

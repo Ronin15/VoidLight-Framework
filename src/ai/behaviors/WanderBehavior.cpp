@@ -348,6 +348,9 @@ void executeWander(BehaviorContext& ctx, const VoidLight::WanderBehaviorConfig& 
     if (shouldStartForage(ctx, BehaviorType::Wander)) {
         return;
     }
+    if (tryActiveScarcityTravel(ctx)) {
+        return;
+    }
 
     updateTimers(state, ctx.deltaTime, ctx.pathData);
 

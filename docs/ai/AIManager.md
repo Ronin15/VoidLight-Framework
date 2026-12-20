@@ -34,7 +34,7 @@ Responsibilities:
 1. after the init/pause guard, **quiet stance recovery** (`tickFactionStanceRecovery`) on the main thread, then return if no AI-managed entities remain (see [Faction Stance](#faction-stance))
 2. **pre-batch main-thread commit** of the command bus (faction, melee fallback, queued transitions, messages) — required so workers see this frame's assignments
 3. gather active EDM indices into `m_activeIndicesBuffer`
-4. cache world bounds, then `publishCoarseFrameCaches()` fills per-frame player position, game time, `EnvironmentSnapshot`, player-hostile-by-faction, the per-creature hostile bit for Monster/Animal (`m_creatureHostileTowardPlayer`), `refreshHarvestableSnapshot()`, rebuilds the NPC spatial grid, and stamps published NPC positions (see [Harvestable Snapshot and Survival Need](#harvestable-snapshot-and-survival-need))
+4. cache world bounds, then `publishCoarseFrameCaches()` fills per-frame player position, game time, `EnvironmentSnapshot`, player-hostile-by-faction, the per-creature hostile bit for Monster/Animal (`m_creatureHostileTowardPlayer`), `refreshHarvestableSnapshot()`, copies scarce areas, settlement centers, and stocked clusters, rebuilds the NPC spatial grid, and stamps published NPC positions (see [Harvestable Snapshot and Survival Need](#harvestable-snapshot-and-survival-need))
 5. publish the fear-contagion snapshot (`publishFearContagionSnapshot`) from live registered indices with memory, sized to `getHotDataArray().size()`, so worker pull reads post-decay allied fear without racing neighbor writes. Then stamp this visit's sources with `publishCoarseVisitSources`
 6. ask `WorkerBudgetManager` for a batch strategy against the full active workload
 7. run each contiguous batch through `processBatch(...)`
@@ -230,6 +230,18 @@ main-thread snapshot of the active world's harvestables:
   Forage scans touch only the cells within 512 px (at most 3×3), not the whole
   world. `getHarvestableSnapshot()` and `getHarvestableSnapshotRebuildCount()`
   are main-thread diagnostics.
+- After `refreshHarvestableSnapshot()`, `refreshScarcityPublish` copies
+  `HarvestRespawn` scarce areas and `WorldManager::copySettlements` into
+  reusable member buffers, then rebuilds stocked clusters from the current
+  snapshot when that snapshot rebuilt or the cluster list is empty. A
+  published settlement center is `(centerTile + 0.5) * TILE_SIZE`. A
+  stocked cluster is a snapshot cell with at least `SCARCITY_THRESHOLD`
+  available nodes whose centroid is not in a scarce area. Workers and the
+  coarse step read `getPublishedScarceAreas()`,
+  `getPublishedSettlementCenters()`, and `getPublishedScarcityClusters()`.
+  They do not call `HarvestRespawn` or `WorldManager`. `clearHarvestableSnapshot`
+  clears those buffers with the harvestable snapshot on AI `clean` and
+  `prepareForStateTransition`. Relocation policy stays in the need module.
 - `syncNeedForRole(edmIndex, type, defaultConfig)` runs at both
   role-assignment sites and calls `Behaviors::syncNeedForRole`. That module
   ensures an EDM `NpcNeedData` entry for civilian Idle/Wander default-config

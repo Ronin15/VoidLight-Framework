@@ -1356,22 +1356,22 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: where the goal is stored, and how recovery clears it
-- [ ] A villager in a scarce area walks toward a stocked area on the coarse step
-- [ ] Recovery or arrival clears the goal and the home role returns
-- [ ] The event log behavior is unchanged
-- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/events/EventManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: where the goal is stored, and how recovery clears it
+- [x] A villager in a scarce area walks toward a stocked area on the coarse step
+- [x] Recovery or arrival clears the goal and the home role returns
+- [x] The event log behavior is unchanged
+- [x] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/events/EventManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] After a local depletion, a civilian leaves home and a civilian outside the area does not
-- [ ] Respawn of the reserve stops the push
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `world_resource_manager_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] After a local depletion, a civilian leaves home and a civilian outside the area does not
+- [x] Respawn of the reserve stops the push
+- [x] `ninja -C build` passes
+- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `world_resource_manager_tests` (`world_resource_manager_tests` is green; full `behavior_functionality_tests` still fails pre-existing `ForageReengageRespectsDetectionScale`)
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 6 and 13. Scheduled after Slice 21.
+Status: Landed, not committed. `HarvestRespawn` keeps the scarce-cell record; `AIManager` publishes copies; `CreatureNeed` stores a runtime goal on `NpcNeedData` and relocates civilians whose home is scarce. Depends on Slices 6 and 13.
 
 ## Slice 23: Role schedules
 

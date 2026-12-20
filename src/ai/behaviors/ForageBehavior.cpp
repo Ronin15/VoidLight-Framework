@@ -95,7 +95,7 @@ size_t findForageTarget(const HarvestableSnapshotView& view, const Vector2D& pos
     if (view.empty()) {
         return SIZE_MAX;
     }
-    const bool leashed = need.leashRadius > 0.0f;
+    const bool leashed = Behaviors::forageLeashApplies(need);
     const float leashSq = need.leashRadius * need.leashRadius;
     const CellRange cells = cellsAround(view, position, radius);
     float bestSq = radius * radius;

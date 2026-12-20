@@ -635,6 +635,15 @@ std::vector<VoidLight::SettlementRecord> WorldManager::getSettlements() const {
     return m_currentWorld->settlements;
 }
 
+void WorldManager::copySettlements(std::vector<VoidLight::SettlementRecord>& out) const {
+    std::shared_lock<std::shared_mutex> lock(m_worldMutex);
+    out.clear();
+    if (!m_currentWorld) {
+        return;
+    }
+    out = m_currentWorld->settlements;
+}
+
 bool WorldManager::markPlayerDiscovery(int tileX, int tileY) {
     std::lock_guard<std::shared_mutex> lock(m_worldMutex);
     if (!m_currentWorld) {

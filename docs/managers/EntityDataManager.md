@@ -381,12 +381,16 @@ std::string_view getAnimalRoleName(uint32_t id) const;
 
 Restore uses those names to call the factories. EDM does not apply restore.
 
-`NpcNeedData` (24 bytes: `pressure`, `retryCooldown`, `home`, `leashRadius`,
-`failCount`, `returnBehavior`) is survival-need storage for eligible creatures.
+`NpcNeedData` (36 bytes: `pressure`, `retryCooldown`, `home`, `leashRadius`,
+`failCount`, `returnBehavior`, `scarcityGoal`, `scarcityGoalActive`,
+`scarcityGoalHeld`) is survival-need storage for eligible creatures.
 Storage only: eligibility, seed, growth, threshold, forage vs hunt motive,
-prey test, and pressure reset live in the need module (`Behaviors::` in
-`include/ai/CreatureNeed.hpp`). `seedNeed` writes `home`/`leashRadius` once when
-the entry is created. Entries are created on the main thread by
+prey test, pressure reset, and scarcity relocation live in the need module
+(`Behaviors::` in `include/ai/CreatureNeed.hpp`). `seedNeed` writes
+`home`/`leashRadius` once when the entry is created and zeros the scarcity
+goal fields. `scarcityGoal`, `scarcityGoalActive`, and `scarcityGoalHeld`
+are runtime only: not saved, written by the need module. `restoreNeedPressure`
+still writes `pressure` only. Entries are created on the main thread by
 `Behaviors::syncNeedForRole` (civilian Idle/Wander default-config roles,
 predator animals, and `hunts` monsters) and `initForage`. A missing JSON `hunts` key loads as false. An opted-in `hunts` monster gains an entry on assign. Civilian entries are removed on the
 main thread when a civilian is reassigned to a role that has no need (preset,

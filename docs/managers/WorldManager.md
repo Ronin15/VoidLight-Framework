@@ -111,8 +111,10 @@ then `populateWorldEntities(restoredHandles)`. Details:
   `GamePlayState::enter()` already `setGlobalPause(false)`.
 - Public queries (shared `m_worldMutex`): `isWorldPopulated(worldId)` and
   `getPopulatedNpcCount(worldId)` for the populate registry; `getSettlements()`,
-  `findSettlementAtTile`, and `findSettlementAtPixel` for the current world
-  (same current-world rule as `getTileCopyAt`).
+  `copySettlements`, `findSettlementAtTile`, and `findSettlementAtPixel` for
+  the current world (same current-world rule as `getTileCopyAt`).
+  `copySettlements` fills a caller buffer and clears it first.
+  `AIManager` uses that copy when publishing settlement centers.
 - Discovery bits live on `WorldData`, not in this manager. `loadNewWorld`
   allocates them in `WorldGenerator::generateNoiseMaps` immediately after the
   tile grid. `unloadWorldLocked` calls `clearDiscovery()` (zeroes the bytes,

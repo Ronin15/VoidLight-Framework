@@ -336,6 +336,8 @@ public:
     [[nodiscard]] bool isWorldPopulated(const std::string& worldId) const;
     [[nodiscard]] size_t getPopulatedNpcCount(const std::string& worldId) const;
     [[nodiscard]] std::vector<VoidLight::SettlementRecord> getSettlements() const;
+    // Main thread. Fills `out` under the world lock. Clears `out` first.
+    void copySettlements(std::vector<VoidLight::SettlementRecord>& out) const;
     // Discovery lives on WorldData. These lock and forward; the 3×3 mark does not.
     [[nodiscard]] bool markPlayerDiscovery(int tileX, int tileY);
     [[nodiscard]] bool copyDiscovery(std::string& worldId, int& chunksX, int& chunksY,

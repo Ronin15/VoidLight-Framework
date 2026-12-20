@@ -30,6 +30,7 @@
 #include "events/TimeEvent.hpp"
 #include "events/WeatherEvent.hpp"
 #include "world/HarvestCommit.hpp"
+#include "world/HarvestRespawn.hpp"
 #include "world/NpcSpawn.hpp"
 #include "world/WorldData.hpp"
 #include <algorithm>
@@ -708,6 +709,7 @@ BOOST_AUTO_TEST_CASE(ForageScarcityReturnsToRole) {
     BOOST_CHECK_GT(needOf(villager).failCount, 0u);
     BOOST_CHECK_GT(needOf(villager).retryCooldown, 0.0f);
     BOOST_CHECK(!isDepleted(other));
+    BOOST_CHECK_EQUAL(needOf(villager).scarcityGoalActive, 0u);
 }
 
 BOOST_AUTO_TEST_CASE(ForageHighLoyaltyWaitsForScarcityExit) {
@@ -6590,6 +6592,520 @@ BOOST_AUTO_TEST_CASE(TestVillagerForageNeedUnchanged) {
 
     edm.destroyEntity(deer);
     edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// Slice 22: scarcity relocation. Civilians whose need.home lies in a scarce
+// area walk toward a stocked settlement or snapshot cluster. Goal is runtime.
+struct ScarcityRelocationFixture : ForageTestFixture {
+    ScarcityRelocationFixture() {
+        VoidLight::WorldGenerationConfig cfg{};
+        cfg.width = 80;
+        cfg.height = 80;
+        cfg.seed = 12345;
+        cfg.elevationFrequency = 0.05f;
+        cfg.humidityFrequency = 0.05f;
+        cfg.waterLevel = 0.3f;
+        cfg.mountainLevel = 0.7f;
+        cfg.populate = false;
+        BOOST_REQUIRE(WorldManager::Instance().loadNewWorld(cfg));
+        EventManager::Instance().update();
+        CollisionManager::Instance().setWorldBounds(0, 0, cfg.width * 32.0f, cfg.height * 32.0f);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline &&
+            !PathfinderManager::Instance().isGridReady()) {
+            PathfinderManager::Instance().update();
+            EventManager::Instance().update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        BOOST_REQUIRE(PathfinderManager::Instance().isGridReady());
+        float worldWidth = 0.0f;
+        float worldHeight = 0.0f;
+        BOOST_REQUIRE(PathfinderManager::Instance().getCachedWorldBounds(worldWidth, worldHeight));
+        BOOST_REQUIRE_GE(worldWidth, 2200.0f);
+        BOOST_REQUIRE_GE(worldHeight, 2200.0f);
+        VoidLight::HarvestRespawn::clear();
+        // EmotionPolicyTests leaves custom BSM radii on the singleton; restore
+        // the defaults so coarse placement stays Background rather than 0 Hz.
+        BackgroundSimulationManager::Instance().setActiveRadius(1650.0f);
+        BackgroundSimulationManager::Instance().setBackgroundRadius(2200.0f);
+        BackgroundSimulationManager::Instance().update(Vector2D(500.0f, 500.0f), 0.016f);
+    }
+
+    static Vector2D positionOf(EntityHandle handle) {
+        return EntityDataManager::Instance().getTransformByIndex(indexOf(handle)).position;
+    }
+
+    static void depletePlayer(EntityHandle node) {
+        BOOST_REQUIRE(VoidLight::HarvestCommit::commit(node, EntityHandle{}, 0).has_value());
+    }
+
+    static Vector2D idleAnchorOf(EntityHandle handle) {
+        auto& edm = EntityDataManager::Instance();
+        const auto ref = edm.getBehaviorConfigRef(indexOf(handle));
+        BOOST_REQUIRE(ref.type == BehaviorType::Idle);
+        return edm.getIdleState(ref.index).originalPosition;
+    }
+
+    static Vector2D settlementPixel(const VoidLight::SettlementRecord& settlement) {
+        return Vector2D(
+            (static_cast<float>(settlement.centerTileX) + 0.5f) * VoidLight::TILE_SIZE,
+            (static_cast<float>(settlement.centerTileY) + 0.5f) * VoidLight::TILE_SIZE);
+    }
+
+    static bool pointInLiveScarceArea(const Vector2D& point) {
+        std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> scarce;
+        VoidLight::HarvestRespawn::copyScarceAreas(scarce);
+        constexpr float RADIUS = VoidLight::HarvestCommit::SCARCITY_RADIUS;
+        for (const auto& area : scarce) {
+            if (Vector2D::distance(point, area.center) <= RADIUS) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Drop every remaining unscarce settlement so a later re-pick has no destination.
+    void scarUnscarceSettlements() {
+        std::vector<VoidLight::SettlementRecord> settlements;
+        WorldManager::Instance().copySettlements(settlements);
+        for (const auto& settlement : settlements) {
+            const Vector2D center = settlementPixel(settlement);
+            if (pointInLiveScarceArea(center)) {
+                continue;
+            }
+            const EntityHandle node = createNode(center);
+            createNode(center + Vector2D(40.0f, 0.0f));
+            depletePlayer(node);
+        }
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(ScarcityRelocationTests, ScarcityRelocationFixture)
+
+BOOST_AUTO_TEST_CASE(CoarseVillagerLeavesScarceHomeTowardStockedCluster) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    const Vector2D stockedA(600.0f + 3.0f * 512.0f, 600.0f);
+    const Vector2D stockedB(640.0f + 3.0f * 512.0f, 600.0f);
+    createNode(stockedA);
+    createNode(stockedB);
+    const Vector2D stockedCentroid = (stockedA + stockedB) * 0.5f;
+
+    const EntityHandle villager = createCivilian(home, "Villager");
+    const Vector2D start = positionOf(villager);
+    depletePlayer(homeA);
+    step();
+    BOOST_REQUIRE_EQUAL(scarcityEvents.size(), 1u);
+
+    const Vector2D coarseRef(home.getX(), home.getY() + 1800.0f);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(villager).scarcityGoalActive, 1u);
+
+    const float startToStocked = Vector2D::distance(start, stockedCentroid);
+    for (int i = 0; i < 40; ++i) {
+        step(coarseRef);
+    }
+    const Vector2D now = positionOf(villager);
+    BOOST_CHECK_LT(Vector2D::distance(now, stockedCentroid), startToStocked);
+    const BehaviorType role = behaviorOf(villager);
+    BOOST_CHECK(role == BehaviorType::Idle || role == BehaviorType::Wander);
+}
+
+BOOST_AUTO_TEST_CASE(CivilianOutsideScarceAreaDoesNotLeave) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    createNode(Vector2D(600.0f + 3.0f * 512.0f, 600.0f));
+    createNode(Vector2D(640.0f + 3.0f * 512.0f, 600.0f));
+
+    const EntityHandle outsider = createCivilian(Vector2D(600.0f, 1200.0f), "Villager");
+    const Vector2D start = positionOf(outsider);
+    depletePlayer(homeA);
+    for (int i = 0; i < 20; ++i) {
+        step();
+    }
+    BOOST_CHECK_EQUAL(needOf(outsider).scarcityGoalActive, 0u);
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(outsider), start), 200.0f);
+}
+
+BOOST_AUTO_TEST_CASE(RespawnClearsGoalAndHomeRoleReturns) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = EntityDataManager::Instance().createHarvestable(
+        home, oreHandle, 1, 1, 1.0f);
+    const EntityHandle homeB = EntityDataManager::Instance().createHarvestable(
+        home + Vector2D(40.0f, 0.0f), oreHandle, 1, 1, 1.0f);
+    BOOST_REQUIRE(homeA.isValid());
+    BOOST_REQUIRE(homeB.isValid());
+    createNode(Vector2D(600.0f + 3.0f * 512.0f, 600.0f));
+    createNode(Vector2D(640.0f + 3.0f * 512.0f, 600.0f));
+
+    const EntityHandle villager = createCivilian(home, "Villager");
+    const BehaviorType homeRole = behaviorOf(villager);
+    depletePlayer(homeA);
+    const Vector2D coarseRef(home.getX(), home.getY() + 1800.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(villager).scarcityGoalActive, 1u);
+
+    WorldResourceManager::Instance().update(1.0f);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(villager).scarcityGoalActive, 0u);
+    BOOST_CHECK(behaviorOf(villager) == homeRole);
+}
+
+BOOST_AUTO_TEST_CASE(ArrivalClearsGoal) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    const Vector2D stockedA(600.0f + 3.0f * 512.0f, 600.0f);
+    const Vector2D stockedB(640.0f + 3.0f * 512.0f, 600.0f);
+    createNode(stockedA);
+    createNode(stockedB);
+
+    ActorIdentitySpec identity{};
+    const EntityHandle villager = EntityDataManager::Instance().createNPCWithRaceClass(
+        home, "Human", "Villager", Sex::Unknown, 0xFF, identity);
+    BOOST_REQUIRE(villager.isValid());
+    BOOST_REQUIRE(EntityDataManager::Instance().hasNpcNeed(indexOf(villager)));
+    depletePlayer(homeA);
+    // Keep home and the relocation destination outside the Active radius so the
+    // tracked coarse traveler stays on the coarse clock through arrival.
+    const Vector2D coarseRef(2400.0f, 400.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(villager).scarcityGoalActive, 1u);
+    const Vector2D goal = needOf(villager).scarcityGoal;
+
+    bool arrived = false;
+    for (int i = 0; i < 400; ++i) {
+        step(coarseRef);
+        if (Vector2D::distance(positionOf(villager), goal) <= 48.0f) {
+            arrived = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(arrived);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(villager).scarcityGoalActive, 0u);
+    BOOST_CHECK(AIManager::Instance().getPublishedScarceAreas().size() >= 1u);
+
+    const Vector2D afterArrival = positionOf(villager);
+    const float homeDist = Vector2D::distance(afterArrival, needOf(villager).home);
+    for (int i = 0; i < 20; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_GE(Vector2D::distance(positionOf(villager), needOf(villager).home), homeDist - 8.0f);
+}
+
+BOOST_AUTO_TEST_CASE(HungryForageStillBeatsScarcity) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    const Vector2D leftoverPos = home + Vector2D(40.0f, 0.0f);
+    createNode(leftoverPos);
+    // Neighbor sits outside the scarce-cell radius so home stays scarce, and
+    // inside 512 px of the leftover so that leftover remains an NPC forage candidate.
+    createNode(leftoverPos + Vector2D(500.0f, 0.0f));
+    const Vector2D stockedA(600.0f + 3.0f * 512.0f, 600.0f);
+    const Vector2D stockedB(640.0f + 3.0f * 512.0f, 600.0f);
+    createNode(stockedA);
+    createNode(stockedB);
+    const Vector2D stockedCentroid = (stockedA + stockedB) * 0.5f;
+
+    const EntityHandle villager = createCivilian(home, "Villager");
+    const Vector2D start = positionOf(villager);
+    seedNeedBelowThreshold(villager);
+    step();
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Forage);
+
+    depletePlayer(homeA);
+    step();
+    BOOST_REQUIRE_EQUAL(scarcityEvents.size(), 1u);
+    BOOST_REQUIRE_GE(AIManager::Instance().getPublishedScarceAreas().size(), 1u);
+    BOOST_REQUIRE(Behaviors::civilianHomeIsScarce(
+        needOf(villager), AIManager::Instance().getPublishedScarceAreas()));
+    BOOST_REQUIRE_GE(needOf(villager).pressure, Behaviors::FORAGE_ENTER_THRESHOLD);
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Forage);
+
+    const float startToStocked = Vector2D::distance(start, stockedCentroid);
+    for (int i = 0; i < 8; ++i) {
+        BOOST_CHECK(behaviorOf(villager) == BehaviorType::Forage);
+        BOOST_CHECK_LT(Vector2D::distance(positionOf(villager), leftoverPos), 96.0f);
+        step();
+    }
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Forage);
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(villager), leftoverPos), 96.0f);
+    BOOST_CHECK_GE(Vector2D::distance(positionOf(villager), stockedCentroid),
+        startToStocked - 48.0f);
+}
+
+BOOST_AUTO_TEST_CASE(MerchantArrivalDoesNotWalkScarceHome) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    const Vector2D stockedA(600.0f + 3.0f * 512.0f, 600.0f);
+    const Vector2D stockedB(640.0f + 3.0f * 512.0f, 600.0f);
+    createNode(stockedA);
+    createNode(stockedB);
+
+    const EntityHandle merchant = createCivilian(home, "Blacksmith");
+    BOOST_REQUIRE(
+        EntityDataManager::Instance().getCharacterDataByIndex(indexOf(merchant)).isMerchant());
+    BOOST_REQUIRE_GT(needOf(merchant).leashRadius, 0.0f);
+    depletePlayer(homeA);
+    const Vector2D coarseRef(2400.0f, 400.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 1u);
+    const Vector2D goal = needOf(merchant).scarcityGoal;
+
+    bool arrived = false;
+    for (int i = 0; i < 400; ++i) {
+        step(coarseRef);
+        if (Vector2D::distance(positionOf(merchant), goal) <= 48.0f) {
+            arrived = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(arrived);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+    BOOST_CHECK(AIManager::Instance().getPublishedScarceAreas().size() >= 1u);
+
+    Behaviors::restoreHomeRole(indexOf(merchant));
+    step(coarseRef);
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK_GT(Vector2D::distance(idleAnchorOf(merchant), needOf(merchant).home), 48.0f);
+
+    const Vector2D afterRestore = positionOf(merchant);
+    const float homeDist = Vector2D::distance(afterRestore, needOf(merchant).home);
+    for (int i = 0; i < 20; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_GE(Vector2D::distance(positionOf(merchant), needOf(merchant).home), homeDist - 8.0f);
+}
+
+BOOST_AUTO_TEST_CASE(MerchantFailedRepickAfterArrivalDoesNotWalkScarceHome) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = EntityDataManager::Instance().createHarvestable(
+        home, oreHandle, 1, 1, 1.0f);
+    const EntityHandle homeB = EntityDataManager::Instance().createHarvestable(
+        home + Vector2D(40.0f, 0.0f), oreHandle, 1, 1, 1.0f);
+    BOOST_REQUIRE(homeA.isValid());
+    BOOST_REQUIRE(homeB.isValid());
+    const Vector2D stockedA(600.0f + 3.0f * 512.0f, 600.0f);
+    const Vector2D stockedB(640.0f + 3.0f * 512.0f, 600.0f);
+    const EntityHandle destA = createNode(stockedA);
+    const EntityHandle destB = createNode(stockedB);
+
+    const EntityHandle merchant = createCivilian(home, "Blacksmith");
+    BOOST_REQUIRE(
+        EntityDataManager::Instance().getCharacterDataByIndex(indexOf(merchant)).isMerchant());
+    depletePlayer(homeA);
+    depletePlayer(homeB);
+    const Vector2D coarseRef(2400.0f, 400.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 1u);
+    const Vector2D goal = needOf(merchant).scarcityGoal;
+
+    bool arrived = false;
+    for (int i = 0; i < 400; ++i) {
+        step(coarseRef);
+        if (Vector2D::distance(positionOf(merchant), goal) <= 48.0f) {
+            arrived = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(arrived);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+
+    depletePlayer(destA);
+    depletePlayer(destB);
+    scarUnscarceSettlements();
+    step(coarseRef);
+    BOOST_REQUIRE(Behaviors::civilianHomeIsScarce(
+        needOf(merchant), AIManager::Instance().getPublishedScarceAreas()));
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+    BOOST_CHECK(AIManager::Instance().getPublishedScarcityClusters().empty());
+
+    Behaviors::restoreHomeRole(indexOf(merchant));
+    step(coarseRef);
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+    BOOST_CHECK(!Behaviors::merchantIdleAnchorsToHome(needOf(merchant)));
+    BOOST_CHECK_GT(Vector2D::distance(idleAnchorOf(merchant), needOf(merchant).home), 48.0f);
+
+    const Vector2D afterRestore = positionOf(merchant);
+    const float homeDist = Vector2D::distance(afterRestore, needOf(merchant).home);
+    for (int i = 0; i < 20; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_GE(Vector2D::distance(positionOf(merchant), needOf(merchant).home), homeDist - 8.0f);
+
+    WorldResourceManager::Instance().update(1.0f);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 0u);
+    step(coarseRef);
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK_LE(Vector2D::distance(idleAnchorOf(merchant), needOf(merchant).home), 1.0f);
+
+    const float startToHome = Vector2D::distance(positionOf(merchant), needOf(merchant).home);
+    for (int i = 0; i < 40; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(merchant), needOf(merchant).home), startToHome);
+}
+
+BOOST_AUTO_TEST_CASE(MerchantRecoveryAfterArrivalReturnsToPost) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = EntityDataManager::Instance().createHarvestable(
+        home, oreHandle, 1, 1, 1.0f);
+    const EntityHandle homeB = EntityDataManager::Instance().createHarvestable(
+        home + Vector2D(40.0f, 0.0f), oreHandle, 1, 1, 1.0f);
+    BOOST_REQUIRE(homeA.isValid());
+    BOOST_REQUIRE(homeB.isValid());
+    createNode(Vector2D(600.0f + 3.0f * 512.0f, 600.0f));
+    createNode(Vector2D(640.0f + 3.0f * 512.0f, 600.0f));
+
+    const EntityHandle merchant = createCivilian(home, "Blacksmith");
+    BOOST_REQUIRE(
+        EntityDataManager::Instance().getCharacterDataByIndex(indexOf(merchant)).isMerchant());
+    depletePlayer(homeA);
+    depletePlayer(homeB);
+    const Vector2D coarseRef(2400.0f, 400.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 1u);
+    const Vector2D goal = needOf(merchant).scarcityGoal;
+
+    bool arrived = false;
+    for (int i = 0; i < 400; ++i) {
+        step(coarseRef);
+        if (Vector2D::distance(positionOf(merchant), goal) <= 48.0f) {
+            arrived = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(arrived);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+
+    WorldResourceManager::Instance().update(1.0f);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 0u);
+    step(coarseRef);
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK_LE(Vector2D::distance(idleAnchorOf(merchant), needOf(merchant).home), 1.0f);
+
+    const float startToHome = Vector2D::distance(positionOf(merchant), needOf(merchant).home);
+    for (int i = 0; i < 40; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(merchant), needOf(merchant).home), startToHome);
+}
+
+BOOST_AUTO_TEST_CASE(CombatBeatsScarcityTravel) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    GameTimeManager::Instance().setGameHour(12.0f);
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    createNode(Vector2D(600.0f + 3.0f * 512.0f, 600.0f));
+    createNode(Vector2D(640.0f + 3.0f * 512.0f, 600.0f));
+
+    const EntityHandle villager = createCivilian(home, "Villager");
+    EntityDataManager::Instance().setFaction(villager, 1);
+    AIManager::Instance().setStance(1, 2, FactionStance::Hostile);
+    depletePlayer(homeA);
+    step(home);
+    BOOST_REQUIRE_EQUAL(needOf(villager).scarcityGoalActive, 1u);
+
+    auto hostile = TestNPC::create(home.getX(), home.getY() + 100.0f);
+    EntityDataManager::Instance().setFaction(hostile->getHandle(), 2);
+    bool combatWon = false;
+    for (int i = 0; i < 16; ++i) {
+        step(home);
+        const BehaviorType role = behaviorOf(villager);
+        if (role == BehaviorType::Attack || role == BehaviorType::Chase ||
+            role == BehaviorType::Flee) {
+            combatWon = true;
+            break;
+        }
+    }
+    BOOST_CHECK(combatWon);
+    BOOST_CHECK(behaviorOf(villager) != BehaviorType::Forage);
+}
+
+BOOST_AUTO_TEST_CASE(PredatorAndAnonymousDeerDoNotRelocate) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    createNode(Vector2D(600.0f + 3.0f * 512.0f, 600.0f));
+    createNode(Vector2D(640.0f + 3.0f * 512.0f, 600.0f));
+
+    auto& edm = EntityDataManager::Instance();
+    const EntityHandle wolf = edm.createAnimal(home, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(home + Vector2D(20.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    BOOST_REQUIRE(edm.hasNpcNeed(indexOf(wolf)));
+    BOOST_REQUIRE(!edm.hasNpcNeed(indexOf(deer)));
+
+    depletePlayer(homeA);
+    const Vector2D coarseRef(home.getX(), home.getY() + 1800.0f);
+    for (int i = 0; i < 10; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_EQUAL(needOf(wolf).scarcityGoalActive, 0u);
+    BOOST_CHECK(!edm.hasNpcNeed(indexOf(deer)));
+}
+
+BOOST_AUTO_TEST_CASE(ActiveVillagerLeavesHome) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    const Vector2D stockedA(600.0f + 3.0f * 512.0f, 600.0f);
+    const Vector2D stockedB(640.0f + 3.0f * 512.0f, 600.0f);
+    createNode(stockedA);
+    createNode(stockedB);
+    const Vector2D stockedCentroid = (stockedA + stockedB) * 0.5f;
+
+    const EntityHandle villager = createCivilian(home, "Villager");
+    const Vector2D start = positionOf(villager);
+    depletePlayer(homeA);
+    const float startToStocked = Vector2D::distance(start, stockedCentroid);
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+    }
+    const Vector2D now = positionOf(villager);
+    BOOST_CHECK_GT(Vector2D::distance(now, start), 48.0f);
+    BOOST_CHECK_LT(Vector2D::distance(now, stockedCentroid), startToStocked);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

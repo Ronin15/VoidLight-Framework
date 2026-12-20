@@ -115,7 +115,9 @@ static_assert(sizeof(PlayerFactionStanding) == 16);
  * always keep their entry. Hunter entries survive later role assigns. The
  * owning entity's worker may mutate its own entry via SparseSidecar::get().
  * home/leashRadius are seeded once when the entry is created
- * (Behaviors::seedNeed) and are read-only after.
+ * (Behaviors::seedNeed) and are read-only after. scarcityGoal,
+ * scarcityGoalActive, and scarcityGoalHeld are runtime only: not saved,
+ * written by the need module.
  */
 struct NpcNeedData {
     float pressure{0.0f}; // 4 bytes: need pressure in [0, 1]
@@ -126,8 +128,13 @@ struct NpcNeedData {
     BehaviorType returnBehavior{BehaviorType::Idle}; // 1 byte: behavior to resume after Forage
     uint8_t padding0{0};
     uint8_t padding1{0};
+    Vector2D scarcityGoal{}; // 8 bytes: runtime relocation goal (not saved)
+    uint8_t scarcityGoalActive{0}; // 1 byte: 1 while a scarcity goal is live
+    uint8_t scarcityGoalHeld{0}; // 1 byte: 1 after arrival while home is still scarce
+    uint8_t padding3{0};
+    uint8_t padding4{0};
 };
-static_assert(sizeof(NpcNeedData) == 24);
+static_assert(sizeof(NpcNeedData) == 36);
 
 /**
  * @brief Caller-supplied identity for a factory or spawn write.
