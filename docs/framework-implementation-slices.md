@@ -152,8 +152,8 @@ Slice 15 (wildlife population) is complete. Slice 16 (persist player standing) i
 Slice 17 (witnessed scores) is complete. Slice 18 (coarse encounters) is complete.
 Slice 19 (creature hunger) is complete. Slice 20 (persist tracked actors) is complete.
 Slice 21 (stance recovery) is complete. Slice 22 (scarcity relocation) is complete.
-Slice 23 (role schedules) is complete.
-Slices 24–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
+Slice 23 (role schedules) is complete. Slice 24 (kin follow) is complete.
+Slice 25 stays scheduled. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
@@ -1445,7 +1445,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: `behavior_functionality_tests`, `world_population_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Landed, not committed. KinFollow binds the nearest same-species Adult or Alpha within 512 px; no leader Wanders and `homeRole` stays Follow. Depends on Slices 13 and 15. Scheduled after Slice 23.
+Status: Complete. KinFollow binds the nearest same-species Adult or Alpha within 512 px; no leader Wanders and `homeRole` stays Follow. Committed as `2be5cc09`. Gate: `ninja -C build`; `behavior_functionality_tests` (180 cases); `world_population_tests` (24 cases); Debug `ai_scaling_benchmark` `AIScalingTests/AIEntityScaling` median 9.79 ms at 25000; Debug `background_simulation_manager_benchmark` production-frame peak avg 4.810 ms / max 13.104 ms at 10000.
 
 ## Slice 25: Death facts
 
