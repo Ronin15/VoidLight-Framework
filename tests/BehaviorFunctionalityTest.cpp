@@ -1744,6 +1744,16 @@ std::shared_ptr<TestNPC> spawnHostileNear(EntityHandle forager, const Vector2D& 
     return hostile;
 }
 
+// setGameHour advances total game seconds. A multi-hour jump exceeds
+// STANCE_RECOVERY_QUIET_GAME_SECONDS, so the next AI update steps an armed
+// Hostile cell toward Neutral. Re-arm after each hour change so detection-scale
+// cases still see a Hostile pair. Same-value setStance does not restamp.
+void rearmHostileStance() {
+    auto& ai = AIManager::Instance();
+    ai.setStance(1, 2, FactionStance::Neutral);
+    ai.setStance(1, 2, FactionStance::Hostile);
+}
+
 void checkEngagedWithoutHarvest(ForageTestFixture& fixture, const EngageSetup& setup,
     EntityHandle hostile, int oreBefore) {
     auto& edm = EntityDataManager::Instance();
@@ -1967,15 +1977,20 @@ BOOST_AUTO_TEST_CASE(ForageReengageRespectsDetectionScale) {
     static_assert(GAP < Behaviors::HOSTILE_ENGAGE_RANGE);
 
     GameTimeManager::Instance().setGameHour(22.0f);
+    rearmHostileStance();
+    BOOST_REQUIRE(AIManager::Instance().getStance(1, 2) == FactionStance::Hostile);
     // Behind the forager (it moves +x toward its node), so the gap only grows.
     const auto hostile = spawnHostileNear(setup.forager, Vector2D(-GAP, 0.0f));
     for (int i = 0; i < 3; ++i) {
         step();
         BOOST_REQUIRE(behaviorOf(setup.forager) == BehaviorType::Forage);
+        BOOST_REQUIRE(AIManager::Instance().getStance(1, 2) == FactionStance::Hostile);
     }
     BOOST_CHECK(edm.getMemoryData(foragerIdx).lastTarget != hostile->getHandle());
 
     GameTimeManager::Instance().setGameHour(12.0f);
+    rearmHostileStance();
+    BOOST_REQUIRE(AIManager::Instance().getStance(1, 2) == FactionStance::Hostile);
     hostile->setPosition(edm.getTransformByIndex(foragerIdx).position + Vector2D(-GAP, 0.0f));
     for (int i = 0; i < 3 && behaviorOf(setup.forager) == BehaviorType::Forage; ++i) {
         step();
@@ -7106,6 +7121,393 @@ BOOST_AUTO_TEST_CASE(ActiveVillagerLeavesHome) {
     const Vector2D now = positionOf(villager);
     BOOST_CHECK_GT(Vector2D::distance(now, start), 48.0f);
     BOOST_CHECK_LT(Vector2D::distance(now, stockedCentroid), startToStocked);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// Slice 23: role schedules. Time period biases the home role from class data.
+struct RoleScheduleFixture : ForageTestFixture {
+    RoleScheduleFixture() {
+        VoidLight::WorldGenerationConfig cfg{};
+        cfg.width = 80;
+        cfg.height = 80;
+        cfg.seed = 12345;
+        cfg.elevationFrequency = 0.05f;
+        cfg.humidityFrequency = 0.05f;
+        cfg.waterLevel = 0.3f;
+        cfg.mountainLevel = 0.7f;
+        cfg.populate = false;
+        BOOST_REQUIRE(WorldManager::Instance().loadNewWorld(cfg));
+        EventManager::Instance().update();
+        CollisionManager::Instance().setWorldBounds(0, 0, cfg.width * 32.0f, cfg.height * 32.0f);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline &&
+            !PathfinderManager::Instance().isGridReady()) {
+            PathfinderManager::Instance().update();
+            EventManager::Instance().update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        BOOST_REQUIRE(PathfinderManager::Instance().isGridReady());
+        BackgroundSimulationManager::Instance().setActiveRadius(1650.0f);
+        BackgroundSimulationManager::Instance().setBackgroundRadius(2200.0f);
+        BackgroundSimulationManager::Instance().update(Vector2D(500.0f, 500.0f), 0.016f);
+        GameTimeManager::Instance().setGameHour(12.0f);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+
+    static Vector2D positionOf(EntityHandle handle) {
+        return EntityDataManager::Instance().getTransformByIndex(indexOf(handle)).position;
+    }
+
+    static void setPosition(EntityHandle handle, const Vector2D& position) {
+        EntityDataManager::Instance().getTransformByIndex(indexOf(handle)).position = position;
+    }
+
+    static void setHourAndPublish(float hour) {
+        GameTimeManager::Instance().setGameHour(hour);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+
+    static BehaviorType homeRoleOf(EntityHandle handle) {
+        return static_cast<BehaviorType>(
+            EntityDataManager::Instance().getCharacterDataByIndex(indexOf(handle)).homeRole);
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(RoleScheduleTests, RoleScheduleFixture)
+
+BOOST_AUTO_TEST_CASE(RoleScheduleMerchantIdleByDayAndHomeAtNight) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "GeneralMerchant");
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_REQUIRE(homeRoleOf(merchant) == BehaviorType::Idle);
+
+    setHourAndPublish(12.0f);
+    step(home);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK(homeRoleOf(merchant) == BehaviorType::Idle);
+
+    setHourAndPublish(22.0f);
+    step(home);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK_CLOSE(AIManager::Instance().getEnvironmentSnapshot().detectionScale, 0.55f, 0.01);
+    BOOST_CHECK(AIManager::Instance().getEnvironmentSnapshot().period == TimePeriod::Night);
+
+    const Vector2D displaced(600.0f, 760.0f);
+    setPosition(merchant, displaced);
+    const float startDistance = Vector2D::distance(displaced, needOf(merchant).home);
+    bool closed = false;
+    for (int i = 0; i < 200; ++i) {
+        step(home);
+        if (Vector2D::distance(positionOf(merchant), needOf(merchant).home) < startDistance) {
+            closed = true;
+            break;
+        }
+    }
+    BOOST_CHECK(closed);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleFarmerNightGoesHome) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle farmer = createCivilian(home, "Farmer");
+    setHourAndPublish(12.0f);
+    step(home);
+    BOOST_REQUIRE(behaviorOf(farmer) == BehaviorType::Wander);
+    BOOST_REQUIRE(homeRoleOf(farmer) == BehaviorType::Wander);
+
+    const Vector2D displaced(600.0f, 760.0f);
+    setPosition(farmer, displaced);
+    setHourAndPublish(22.0f);
+
+    bool switched = false;
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+        if (behaviorOf(farmer) == BehaviorType::Idle) {
+            switched = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(switched);
+    BOOST_CHECK(homeRoleOf(farmer) == BehaviorType::Wander);
+
+    const float startDistance = Vector2D::distance(positionOf(farmer), needOf(farmer).home);
+    bool closed = false;
+    for (int i = 0; i < 200; ++i) {
+        step(home);
+        if (Vector2D::distance(positionOf(farmer), needOf(farmer).home) < startDistance) {
+            closed = true;
+            break;
+        }
+    }
+    BOOST_CHECK(closed);
+    BOOST_CHECK(homeRoleOf(farmer) == BehaviorType::Wander);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleUnscheduledRolesDoNotChange) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle villager = createCivilian(home, "Villager");
+    const EntityHandle guard =
+        EntityDataManager::Instance().createNPCWithRaceClass(home + Vector2D(80.0f, 0.0f),
+            "Human", "Guard");
+    BOOST_REQUIRE(guard.isValid());
+
+    setHourAndPublish(12.0f);
+    for (int i = 0; i < 8; ++i) {
+        step(home);
+    }
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
+    BOOST_CHECK(behaviorOf(guard) == BehaviorType::Guard);
+
+    setHourAndPublish(22.0f);
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+    }
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
+    BOOST_CHECK(behaviorOf(guard) == BehaviorType::Guard);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleHostileContactPreemptsNightRole) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "GeneralMerchant");
+    setHourAndPublish(22.0f);
+    step(home);
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+
+    EntityDataManager::Instance().setFaction(merchant, 1);
+    AIManager::Instance().setStance(1, 2, FactionStance::Hostile);
+
+    auto hostile = TestNPC::create(home.getX(), home.getY() + 80.0f);
+    EntityDataManager::Instance().setFaction(hostile->getHandle(), 2);
+
+    bool preempted = false;
+    for (int i = 0; i < 16; ++i) {
+        step(home);
+        const BehaviorType role = behaviorOf(merchant);
+        if (role == BehaviorType::Attack || role == BehaviorType::Chase ||
+            role == BehaviorType::Flee) {
+            preempted = true;
+            break;
+        }
+    }
+    BOOST_CHECK(preempted);
+    BOOST_CHECK(behaviorOf(merchant) != BehaviorType::Idle);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleHungerBeatsNightSchedule) {
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    createNode(home + Vector2D(150.0f, 0.0f));
+    createNode(home + Vector2D(-300.0f, 0.0f));
+
+    const EntityHandle farmer = createCivilian(home, "Farmer");
+    setHourAndPublish(22.0f);
+    bool nightIdle = false;
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+        if (behaviorOf(farmer) == BehaviorType::Idle) {
+            nightIdle = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(nightIdle);
+
+    EntityDataManager::Instance().setNpcNeedPressure(indexOf(farmer), 0.7f);
+    bool foraging = false;
+    for (int i = 0; i < 16; ++i) {
+        step(home);
+        if (behaviorOf(farmer) == BehaviorType::Forage) {
+            foraging = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(foraging);
+
+    for (int i = 0; i < 8; ++i) {
+        step(home);
+        BOOST_CHECK(behaviorOf(farmer) == BehaviorType::Forage);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleCoarseAndActiveAgree) {
+    const Vector2D activeHome(600.0f, 600.0f);
+    const Vector2D coarseHome(1800.0f, 1800.0f);
+    const EntityHandle activeFarmer = createCivilian(activeHome, "Farmer");
+    ActorIdentitySpec identity{};
+    const EntityHandle coarseFarmer = EntityDataManager::Instance().createNPCWithRaceClass(
+        coarseHome, "Human", "Farmer", Sex::Unknown, 0xFF, identity);
+    BOOST_REQUIRE(coarseFarmer.isValid());
+    BOOST_REQUIRE(EntityDataManager::Instance().hasNpcNeed(indexOf(coarseFarmer)));
+
+    setHourAndPublish(12.0f);
+    const Vector2D activeRef(500.0f, 500.0f);
+    step(activeRef);
+    BOOST_REQUIRE(behaviorOf(activeFarmer) == BehaviorType::Wander);
+    BOOST_REQUIRE(behaviorOf(coarseFarmer) == BehaviorType::Wander);
+
+    setPosition(activeFarmer, activeHome + Vector2D(0.0f, 160.0f));
+    setPosition(coarseFarmer, coarseHome + Vector2D(0.0f, 160.0f));
+    setHourAndPublish(22.0f);
+
+    bool activeIdle = false;
+    bool coarseIdle = false;
+    for (int i = 0; i < 120; ++i) {
+        step(activeRef);
+        activeIdle = activeIdle || behaviorOf(activeFarmer) == BehaviorType::Idle;
+        coarseIdle = coarseIdle || behaviorOf(coarseFarmer) == BehaviorType::Idle;
+        if (activeIdle && coarseIdle) {
+            break;
+        }
+    }
+    BOOST_REQUIRE(activeIdle);
+    BOOST_REQUIRE(coarseIdle);
+    BOOST_CHECK(behaviorOf(activeFarmer) == BehaviorType::Idle);
+    BOOST_CHECK(behaviorOf(coarseFarmer) == BehaviorType::Idle);
+
+    const float activeStart =
+        Vector2D::distance(positionOf(activeFarmer), needOf(activeFarmer).home);
+    const float coarseStart =
+        Vector2D::distance(positionOf(coarseFarmer), needOf(coarseFarmer).home);
+    bool activeClosed = false;
+    bool coarseClosed = false;
+    for (int i = 0; i < 200; ++i) {
+        step(activeRef);
+        if (Vector2D::distance(positionOf(activeFarmer), needOf(activeFarmer).home) <
+            activeStart) {
+            activeClosed = true;
+        }
+        if (Vector2D::distance(positionOf(coarseFarmer), needOf(coarseFarmer).home) <
+            coarseStart) {
+            coarseClosed = true;
+        }
+        if (activeClosed && coarseClosed) {
+            break;
+        }
+    }
+    BOOST_CHECK(activeClosed);
+    BOOST_CHECK(coarseClosed);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleMissingTableKeepsAssignedRole) {
+    auto& edm = EntityDataManager::Instance();
+    const ClassInfo* guardClass = edm.getClassInfo("Guard");
+    const ClassInfo* villagerClass = edm.getClassInfo("Villager");
+    const ClassInfo* merchantClass = edm.getClassInfo("GeneralMerchant");
+    BOOST_REQUIRE(guardClass != nullptr);
+    BOOST_REQUIRE(villagerClass != nullptr);
+    BOOST_REQUIRE(merchantClass != nullptr);
+    BOOST_CHECK(!guardClass->hasSchedule);
+    BOOST_CHECK(!villagerClass->hasSchedule);
+    BOOST_CHECK(merchantClass->hasSchedule);
+
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle villager = createCivilian(home, "Villager");
+    const EntityHandle guard =
+        edm.createNPCWithRaceClass(home + Vector2D(80.0f, 0.0f), "Human", "Guard");
+    BOOST_REQUIRE(guard.isValid());
+    setHourAndPublish(22.0f);
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+    }
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
+    BOOST_CHECK(behaviorOf(guard) == BehaviorType::Guard);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+struct RoleScheduleScarcityFixture : ScarcityRelocationFixture {
+    RoleScheduleScarcityFixture() {
+        GameTimeManager::Instance().setGameHour(22.0f);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(RoleScheduleScarcityTests, RoleScheduleScarcityFixture)
+
+BOOST_AUTO_TEST_CASE(RoleScheduleScarcityBeatsNightSchedule) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = EntityDataManager::Instance().createHarvestable(
+        home, oreHandle, 1, 1, 1.0f);
+    const EntityHandle homeB = EntityDataManager::Instance().createHarvestable(
+        home + Vector2D(40.0f, 0.0f), oreHandle, 1, 1, 1.0f);
+    BOOST_REQUIRE(homeA.isValid());
+    BOOST_REQUIRE(homeB.isValid());
+    createNode(Vector2D(600.0f + 3.0f * 512.0f, 600.0f));
+    createNode(Vector2D(640.0f + 3.0f * 512.0f, 600.0f));
+
+    // Day Wander first so scarcity can own before the night Idle bias. A night
+    // Farmer still on Wander is the live path that hits the scarcityTravelOwns
+    // skip; Blacksmith is Idle in every period and never leaves atHome.
+    GameTimeManager::Instance().setGameHour(12.0f);
+    AIManager::Instance().publishCoarseFrameCaches();
+
+    const EntityHandle farmer = createCivilian(home, "Farmer");
+    BOOST_REQUIRE(
+        EntityDataManager::Instance().getCharacterDataByIndex(indexOf(farmer)).isMerchant());
+    BOOST_REQUIRE(behaviorOf(farmer) == BehaviorType::Wander);
+    depletePlayer(homeA);
+    depletePlayer(homeB);
+    const Vector2D coarseRef(2400.0f, 400.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(farmer).scarcityGoalActive, 1u);
+    BOOST_REQUIRE(behaviorOf(farmer) == BehaviorType::Wander);
+
+    GameTimeManager::Instance().setGameHour(22.0f);
+    AIManager::Instance().publishCoarseFrameCaches();
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(farmer).scarcityGoalActive, 1u);
+    const Vector2D goal = needOf(farmer).scarcityGoal;
+    BOOST_CHECK(behaviorOf(farmer) == BehaviorType::Wander);
+
+    const float startToGoal = Vector2D::distance(positionOf(farmer), goal);
+    bool closedOnGoal = false;
+    for (int i = 0; i < 40; ++i) {
+        step(coarseRef);
+        BOOST_CHECK(behaviorOf(farmer) == BehaviorType::Wander);
+        if (Vector2D::distance(positionOf(farmer), goal) < startToGoal) {
+            closedOnGoal = true;
+        }
+    }
+    BOOST_CHECK(closedOnGoal);
+    BOOST_REQUIRE_EQUAL(needOf(farmer).scarcityGoalActive, 1u);
+
+    bool arrived = false;
+    for (int i = 0; i < 400; ++i) {
+        step(coarseRef);
+        BOOST_CHECK(behaviorOf(farmer) == BehaviorType::Wander);
+        if (Vector2D::distance(positionOf(farmer), goal) <= 48.0f) {
+            arrived = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(arrived);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(farmer).scarcityGoalActive, 0u);
+    BOOST_REQUIRE_EQUAL(needOf(farmer).scarcityGoalHeld, 1u);
+
+    WorldResourceManager::Instance().update(1.0f);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(farmer).scarcityGoalActive, 0u);
+    BOOST_CHECK_EQUAL(needOf(farmer).scarcityGoalHeld, 0u);
+    bool restoredIdle = false;
+    for (int i = 0; i < 80; ++i) {
+        step(coarseRef);
+        if (behaviorOf(farmer) == BehaviorType::Idle) {
+            restoredIdle = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(restoredIdle);
+    BOOST_CHECK_LE(Vector2D::distance(idleAnchorOf(farmer), needOf(farmer).home), 1.0f);
+
+    const float startToHome = Vector2D::distance(positionOf(farmer), needOf(farmer).home);
+    for (int i = 0; i < 40; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(farmer), needOf(farmer).home), startToHome);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

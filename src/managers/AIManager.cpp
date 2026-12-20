@@ -6,6 +6,7 @@
 #include "managers/AIManager.hpp"
 #include "ai/AICommandBus.hpp"
 #include "ai/BehaviorExecutors.hpp"
+#include "ai/RoleSchedule.hpp"
 #include "ai/internal/Crowd.hpp"
 #include "core/Logger.hpp"
 #include "core/ThreadSystem.hpp"
@@ -172,6 +173,10 @@ bool AIManager::init() {
             AI_ERROR("CollisionManager must be initialized before AIManager");
             return false;
         }
+        if (!EntityDataManager::Instance().isInitialized()) {
+            AI_ERROR("EntityDataManager must be initialized before AIManager");
+            return false;
+        }
 
         // Cache manager references for hot path usage (avoid singleton lookups)
         mp_pathfinderManager = &PathfinderManager::Instance();
@@ -304,6 +309,7 @@ bool AIManager::init() {
 
         // Register default behaviors (Idle, Wander, Chase, Guard, Attack, Flee, Follow)
         registerDefaultBehaviors();
+        Behaviors::rebuildRoleScheduleTables();
 
         AI_INFO("AIManager initialized successfully");
         return true;

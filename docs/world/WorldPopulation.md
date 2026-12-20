@@ -172,8 +172,8 @@ and `needPressure` is the need sidecar when an entry exists; otherwise
 `AIManager::getPlayerCreatureScore`. A humanoid stores
 `AIManager::getPlayerStanding` for that faction when a live player exists,
 otherwise 0. Anonymous creatures have no sidecar entry and are not
-captured. Follow targets, scarcity goals, inventories, health, and behavior
-snapshots are not captured.
+captured. Follow targets, scarcity goals, role-schedule bias, inventories,
+health, and behavior snapshots are not captured.
 
 `VoidLight::restoreTrackedActors(blob, currentWorldId, outHandles)` runs on
 the main thread, once, before populate (`:455-545`). `outHandles` is
@@ -190,7 +190,8 @@ need and wildlife score, restore replaces: wildlife
 `Behaviors::restoreNeedPressure` when `hasNeed == 1`. Humanoid
 `relationScore` is not written onto a creature sidecar; humanoid player
 relation stays Slice 16 faction standing. Behavior comes back as factory
-`suggestedBehavior`. This restore recreates every record.
+`suggestedBehavior`. The next selector tick after publish applies the live
+period bias. This restore recreates every record.
 
 Save-load caller order (tests now; production later):
 

@@ -1368,10 +1368,10 @@ Acceptance checks:
 - [x] After a local depletion, a civilian leaves home and a civilian outside the area does not
 - [x] Respawn of the reserve stops the push
 - [x] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `world_resource_manager_tests` (`world_resource_manager_tests` is green; full `behavior_functionality_tests` still fails pre-existing `ForageReengageRespectsDetectionScale`)
+- [x] Targeted Boost.Test: `behavior_functionality_tests`, `world_resource_manager_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Committed as `cd21987e`. `HarvestRespawn` keeps the scarce-cell record; `AIManager` publishes copies; `CreatureNeed` stores a runtime goal on `NpcNeedData` and relocates civilians whose home is scarce. Gate: `ninja -C build`; `world_resource_manager_tests` (32 cases); Slice 22 cases in `behavior_functionality_tests`; Debug `ai_scaling_benchmark` `AIScalingTests/AIEntityScaling` median 9.73 ms at 25000; Debug `background_simulation_manager_benchmark` production-frame peak avg 4.595 ms / max 11.720 ms at 10000. Full `behavior_functionality_tests` still fails pre-existing `ForageReengageRespectsDetectionScale`.
+Status: Committed as `cd21987e`. `HarvestRespawn` keeps the scarce-cell record; `AIManager` publishes copies; `CreatureNeed` stores a runtime goal on `NpcNeedData` and relocates civilians whose home is scarce. Gate: `ninja -C build`; `world_resource_manager_tests` (32 cases); `behavior_functionality_tests`; Debug `ai_scaling_benchmark` `AIScalingTests/AIEntityScaling` median 9.73 ms at 25000; Debug `background_simulation_manager_benchmark` production-frame peak avg 4.595 ms / max 11.720 ms at 10000.
 
 ## Slice 23: Role schedules
 
@@ -1392,22 +1392,22 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: table layout and which roles ship a schedule
-- [ ] A scheduled merchant is Idle by day and at home at night, unless the selector has a stronger motive
-- [ ] A role with no table does not change across the day
-- [ ] The coarse step and the Active loop agree
-- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/ai/BehaviorExecutionPipeline.md`)
-- [ ] Tests updated in the same change
+- [x] Design: table layout and which roles ship a schedule
+- [x] A scheduled merchant is Idle by day and at home at night, unless the selector has a stronger motive
+- [x] A role with no table does not change across the day
+- [x] The coarse step and the Active loop agree
+- [x] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/ai/BehaviorExecutionPipeline.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Advancing the clock moves a scheduled NPC and leaves an unscheduled NPC in its assigned role
-- [ ] A hostile contact during the night role still preempts the schedule
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Advancing the clock moves a scheduled NPC and leaves an unscheduled NPC in its assigned role
+- [x] A hostile contact during the night role still preempts the schedule
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `behavior_functionality_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 4, 7, and 13. Scheduled after Slice 22.
+Status: Not committed. RoleSchedule owns the time-period home bias; missing table means no change. Depends on Slices 4, 7, and 13. Scheduled after Slice 22.
 
 ## Slice 24: Kin follow
 

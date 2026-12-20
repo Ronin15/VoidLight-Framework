@@ -715,6 +715,12 @@ struct ClassInfo {
 
     // Starting inventory {resourceId, quantity}
     std::vector<std::pair<std::string, int>> startingItems;
+
+    // Authored time-period home-role table. EDM stores the slots; RoleSchedule
+    // owns the bias. Missing table leaves hasSchedule false.
+    bool hasSchedule{false};
+    std::array<BehaviorType, 4> scheduleByPeriod{
+        BehaviorType::None, BehaviorType::None, BehaviorType::None, BehaviorType::None};
 };
 
 /**

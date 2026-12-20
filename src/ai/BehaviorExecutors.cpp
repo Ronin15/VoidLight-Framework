@@ -5,6 +5,7 @@
 
 #include "ai/BehaviorExecutors.hpp"
 #include "ai/AICommandBus.hpp"
+#include "ai/RoleSchedule.hpp"
 #include "core/ThreadSystem.hpp"
 #include "core/WorkerBudget.hpp"
 #include "managers/AIManager.hpp"
@@ -286,7 +287,8 @@ void restoreHomeRole(size_t edmIndex) {
     auto& ai = AIManager::Instance();
     const auto& charData = edm.getCharacterDataByIndex(edmIndex);
     if (charData.homeRole != static_cast<uint8_t>(BehaviorType::None)) {
-        const auto homeConfig = ai.getHomeConfig(edmIndex);
+        const auto homeConfig =
+            scheduledHomeConfig(edmIndex, ai.getEnvironmentSnapshot().period);
         if (homeConfig.type != BehaviorType::None &&
             homeConfig.type != BehaviorType::COUNT) {
             switchBehavior(edmIndex, homeConfig);
@@ -410,7 +412,7 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
         argmaxOverride(fleeScore, attackScore, forageScore);
 
     const BehaviorType homeRole =
-        static_cast<BehaviorType>(ctx.characterData.homeRole);
+        scheduledHomeRole(ctx.edmIndex, ctx.envSnapshot.period);
     const bool atHome = (currentType == homeRole);
 
     auto armCooldown = [&]() {
@@ -474,6 +476,9 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
     if (!liveCombatHold && homeRole != BehaviorType::None &&
         homeRole != BehaviorType::COUNT &&
         homeScore >= overrideScore + SELECTOR_HYSTERESIS && currentType != homeRole) {
+        if (scarcityTravelOwns(ctx)) {
+            return false;
+        }
         restoreHomeRole(ctx.edmIndex);
         armCooldown();
         return true;

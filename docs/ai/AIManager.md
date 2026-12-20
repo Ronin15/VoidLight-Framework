@@ -70,7 +70,7 @@ aiMgr.assignBehavior(handle, cfg);
 ```
 
 Do not use a `clone()`-based behavior instance model.
-`assignBehavior(...)` stores the config in EDM's per-variant dense config pool and creates the matching per-variant state slot. Runtime dispatch uses `BehaviorConfigRef`, not a virtual behavior object. Both overloads also snapshot the assigned config into `EntityStorage::homeConfigs` (and `homeDefaultConfig`), write `CharacterData::homeRole` / `behaviorType`, and call `syncNeedForRole`. `getHomeConfig` / `homeWasDefaultConfig` expose that snapshot for `Behaviors::restoreHomeRole`.
+`assignBehavior(...)` stores the config in EDM's per-variant dense config pool and creates the matching per-variant state slot. Runtime dispatch uses `BehaviorConfigRef`, not a virtual behavior object. Both overloads also snapshot the assigned config into `EntityStorage::homeConfigs` (and `homeDefaultConfig`), write `CharacterData::homeRole` / `behaviorType`, and call `syncNeedForRole`. `getHomeConfig` / `homeWasDefaultConfig` expose that snapshot. `Behaviors::restoreHomeRole` uses it when the scheduled bias equals assign-time `homeRole`.
 
 ## Spatial Queries
 
@@ -199,9 +199,11 @@ Workers never read standing or the creature score. `publishCoarseFrameCaches()` 
 
 ## Environment Snapshot
 
-`AIManager` owns `m_environmentSnapshot` (`detectionScale`, `moveSpeedScale`, `cautionScale`). `publishCoarseFrameCaches()` fills it on the main thread from `hourToTimePeriod(GameTimeManager::getGameHour())` and the last `EventTypeId::Weather` type. `update()` and `BackgroundSimulationManager::update()` both call that publish before their batches. `update()` then copies the snapshot by value into `processBatch` (same as `gameTime`). After that publish, BSM workers may read `getEnvironmentSnapshot()`. There is no setter.
+`AIManager` owns `m_environmentSnapshot` (`detectionScale`, `moveSpeedScale`, `cautionScale`, `period`). `publishCoarseFrameCaches()` fills it on the main thread from `hourToTimePeriod(GameTimeManager::getGameHour())` and the last `EventTypeId::Weather` type. `combineEnvironmentScales` still writes the three scales and now stores that `TimePeriod` on the snapshot. Scale math is unchanged. `update()` and `BackgroundSimulationManager::update()` both call that publish before their batches. `update()` then copies the snapshot by value into `processBatch` (same as `gameTime`). After that publish, BSM workers may read `getEnvironmentSnapshot()`. There is no setter.
 
-A persistent `EventTypeId::Weather` handler (also registered in `init()`, not from `GamePlayState`) stores only the last weather type; weather params (intensity, visibility) are not read, because the weather rows already encode visibility. Default until the first event is Clear. `prepareForStateTransition()` and `clean()` reset cached weather and the snapshot to identity. The handler stays registered across transitions and is removed only in `clean()`.
+A persistent `EventTypeId::Weather` handler (also registered in `init()`, not from `GamePlayState`) stores only the last weather type; weather params (intensity, visibility) are not read, because the weather rows already encode visibility. Default until the first event is Clear. `prepareForStateTransition()` and `clean()` reset cached weather and the snapshot to identity (`period` Day). The handler stays registered across transitions and is removed only in `clean()`.
+
+`init()` requires `PathfinderManager`, `CollisionManager`, and `EntityDataManager` to be initialized. After `registerDefaultBehaviors()`, it calls `Behaviors::rebuildRoleScheduleTables()`. Production `GameEngine::init` waits for those three managers before queuing `AIManager::init`.
 
 Combine is `combineEnvironmentScales(TimePeriod, WeatherType)`: `timeScale * weatherScale`, each output clamped to `[0.25, 1.5]`. There is no visibility multiply (Slice 6R WP5). `Custom` weather uses Clear scales. Tables live in `src/ai/EnvironmentModifiers.cpp`.
 
@@ -278,9 +280,9 @@ main-thread snapshot of the active world's harvestables:
   is dispatched only for units that stayed removed, and need is left at the
   pre-shed values. On a yield it dispatches `"consumed"` for the shed, adds
   to the NPC inventory, dispatches `"harvested"`, calls
-  `Behaviors::satisfyNeed`, then `Behaviors::restoreHomeRole` (assign-time
-  home config; `returnBehavior` is diagnostics/fallback only when `homeRole`
-  is None). A failed
+  `Behaviors::satisfyNeed`, then `Behaviors::restoreHomeRole` (scheduled
+  home config for the published period; `returnBehavior` is
+  diagnostics/fallback only when `homeRole` is None). A failed
   `addToInventory` during restore is logged inside `restoreHarvestShed`; the
   buffer then holds one change per handle for the units that stayed removed,
   and `consumeForHarvest` returns true only when the yield then fits. Workers

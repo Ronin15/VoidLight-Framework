@@ -116,6 +116,12 @@
             "defaultFaction": 0,
             "isMerchant": true,
             "emotionalResilience": 0.5,
+            "schedule": {
+                "Morning": "Idle",
+                "Day": "Idle",
+                "Evening": "Idle",
+                "Night": "Idle"
+            },
             "startingItems": [
                 {"id": "iron_sword", "quantity": 3},
                 {"id": "steel_sword", "quantity": 1},
@@ -136,6 +142,12 @@
             "defaultFaction": 0,
             "isMerchant": true,
             "emotionalResilience": 0.5,
+            "schedule": {
+                "Morning": "Idle",
+                "Day": "Idle",
+                "Evening": "Idle",
+                "Night": "Idle"
+            },
             "startingItems": [
                 {"id": "leather_armor", "quantity": 2},
                 {"id": "iron_armor", "quantity": 1},
@@ -157,6 +169,12 @@
             "defaultFaction": 0,
             "isMerchant": true,
             "emotionalResilience": 0.35,
+            "schedule": {
+                "Morning": "Idle",
+                "Day": "Idle",
+                "Evening": "Idle",
+                "Night": "Idle"
+            },
             "startingItems": [
                 {"id": "health_potion", "quantity": 10},
                 {"id": "super_health_potion", "quantity": 3},
@@ -177,6 +195,12 @@
             "defaultFaction": 0,
             "isMerchant": true,
             "emotionalResilience": 0.4,
+            "schedule": {
+                "Morning": "Idle",
+                "Day": "Idle",
+                "Evening": "Idle",
+                "Night": "Idle"
+            },
             "startingItems": [
                 {"id": "bread", "quantity": 20},
                 {"id": "meat", "quantity": 10},
@@ -197,6 +221,12 @@
             "defaultFaction": 0,
             "isMerchant": true,
             "emotionalResilience": 0.45,
+            "schedule": {
+                "Morning": "Idle",
+                "Day": "Idle",
+                "Evening": "Idle",
+                "Night": "Idle"
+            },
             "startingItems": [
                 {"id": "ale", "quantity": 20},
                 {"id": "wine", "quantity": 10},
@@ -217,6 +247,12 @@
             "defaultFaction": 0,
             "isMerchant": true,
             "emotionalResilience": 0.3,
+            "schedule": {
+                "Morning": "Idle",
+                "Day": "Idle",
+                "Evening": "Idle",
+                "Night": "Idle"
+            },
             "startingItems": [
                 {"id": "health_potion", "quantity": 5},
                 {"id": "bread", "quantity": 10},
@@ -237,6 +273,12 @@
             "defaultFaction": 0,
             "isMerchant": true,
             "emotionalResilience": 0.25,
+            "schedule": {
+                "Morning": "Idle",
+                "Day": "Idle",
+                "Evening": "Idle",
+                "Night": "Idle"
+            },
             "startingItems": [
                 {"id": "emerald", "quantity": 2},
                 {"id": "ruby", "quantity": 2},
@@ -275,6 +317,12 @@
             "defaultFaction": 0,
             "isMerchant": true,
             "emotionalResilience": 0.4,
+            "schedule": {
+                "Morning": "Wander",
+                "Day": "Wander",
+                "Evening": "Wander",
+                "Night": "Idle"
+            },
             "startingItems": [
                 {"id": "wheat", "quantity": 30},
                 {"id": "vegetables", "quantity": 20},
@@ -295,6 +343,12 @@
             "defaultFaction": 0,
             "isMerchant": true,
             "emotionalResilience": 0.5,
+            "schedule": {
+                "Morning": "Wander",
+                "Day": "Wander",
+                "Evening": "Wander",
+                "Night": "Idle"
+            },
             "startingItems": [
                 {"id": "iron_ore", "quantity": 20},
                 {"id": "copper_ore", "quantity": 15},
@@ -315,6 +369,12 @@
             "defaultFaction": 0,
             "isMerchant": true,
             "emotionalResilience": 0.5,
+            "schedule": {
+                "Morning": "Wander",
+                "Day": "Wander",
+                "Evening": "Wander",
+                "Night": "Idle"
+            },
             "startingItems": [
                 {"id": "wood", "quantity": 50},
                 {"id": "iron_axe", "quantity": 1},

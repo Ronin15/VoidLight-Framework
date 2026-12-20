@@ -350,10 +350,11 @@ void pushFearContagionToHibernated(std::span<const size_t> sources, float effect
 void tickSelectorCooldown(NPCMemoryData& memory, float dt);
 
 /**
- * @brief Restore the assign-time home role/config (Slice 7 Forage exit owner).
+ * @brief Restore the scheduled home role/config (Slice 7 Forage exit owner).
  *
- * Enqueues switchBehavior with AIManager::getHomeConfig. Falls back to
- * need.returnBehavior when homeRole is None / no storage, else Idle default.
+ * Enqueues switchBehavior with scheduledHomeConfig for the published period.
+ * Falls back to need.returnBehavior when homeRole is None / no storage, else
+ * Idle default.
  */
 void restoreHomeRole(size_t edmIndex);
 

@@ -41,6 +41,52 @@ struct AtlasRegion {
     bool found{false};
 };
 
+[[nodiscard]] BehaviorType scheduleBehaviorFromName(const std::string& name) {
+    if (name == "Idle") {
+        return BehaviorType::Idle;
+    }
+    if (name == "Wander") {
+        return BehaviorType::Wander;
+    }
+    if (name == "Guard") {
+        return BehaviorType::Guard;
+    }
+    if (name == "Patrol") {
+        return BehaviorType::Patrol;
+    }
+    if (name == "Follow") {
+        return BehaviorType::Follow;
+    }
+    if (name == "Chase") {
+        return BehaviorType::Chase;
+    }
+    if (name == "Attack") {
+        return BehaviorType::Attack;
+    }
+    if (name == "Flee") {
+        return BehaviorType::Flee;
+    }
+    return BehaviorType::None;
+}
+
+void loadClassSchedule(const JsonValue& classJson, ClassInfo& info) {
+    if (!classJson.hasKey("schedule") || !classJson["schedule"].isObject()) {
+        return;
+    }
+    info.hasSchedule = true;
+    const JsonValue& schedule = classJson["schedule"];
+    const auto readSlot = [&](const char* key, size_t index) {
+        if (!schedule.hasKey(key) || !schedule[key].isString()) {
+            return;
+        }
+        info.scheduleByPeriod[index] = scheduleBehaviorFromName(schedule[key].asString());
+    };
+    readSlot("Morning", 0);
+    readSlot("Day", 1);
+    readSlot("Evening", 2);
+    readSlot("Night", 3);
+}
+
 AtlasRegion lookupAtlasRegion(const std::string& regionId) {
     // Thread-safe: C++11 guarantees thread-safe static local initialization;
     // map is const (read-only) after initialization so concurrent reads are safe.
@@ -4935,6 +4981,8 @@ void EntityDataManager::initializeClassRegistry() {
                 // Commerce
                 info.isMerchant = c.hasKey("isMerchant") ? c["isMerchant"].asBool() : false;
 
+                loadClassSchedule(c, info);
+
                 // Emotional resilience (0.0 = very emotional, 1.0 = stoic)
                 info.emotionalResilience = c.hasKey("emotionalResilience") ? static_cast<float>(c["emotionalResilience"].asNumber()) : 0.5f;
                 info.personalityBraveryBias = c.hasKey("personalityBraveryBias") ? static_cast<float>(c["personalityBraveryBias"].asNumber()) : 0.5f;
@@ -4980,6 +5028,9 @@ void EntityDataManager::initializeClassRegistry() {
     m_classIdToName.push_back("Guard");
 
     m_classRegistry["GeneralMerchant"] = {"GeneralMerchant", 0.7f, 0.8f, 0.9f, 0.3f, 0.5f, "melee", 0.0f, "Idle", 2, 0, true, 0.3f, 0.35f, 0.25f, 0.55f, 0.45f, {}};
+    m_classRegistry["GeneralMerchant"].hasSchedule = true;
+    m_classRegistry["GeneralMerchant"].scheduleByPeriod = {
+        BehaviorType::Idle, BehaviorType::Idle, BehaviorType::Idle, BehaviorType::Idle};
     m_classNameToId["GeneralMerchant"] = 2;
     m_classIdToName.push_back("GeneralMerchant");
 
@@ -4992,6 +5043,9 @@ void EntityDataManager::initializeClassRegistry() {
     m_classIdToName.push_back("Mage");
 
     m_classRegistry["Farmer"] = {"Farmer", 0.9f, 1.1f, 1.0f, 0.5f, 0.5f, "melee", 0.0f, "Wander", 3, 0, true, 0.4f, 0.45f, 0.35f, 0.55f, 0.45f, {}};
+    m_classRegistry["Farmer"].hasSchedule = true;
+    m_classRegistry["Farmer"].scheduleByPeriod = {
+        BehaviorType::Wander, BehaviorType::Wander, BehaviorType::Wander, BehaviorType::Idle};
     m_classNameToId["Farmer"] = 5;
     m_classIdToName.push_back("Farmer");
 

@@ -474,8 +474,12 @@ bool GameEngine::init(std::string_view title) {
 
     // Initialize EntityDataManager - #1.5
     // Central data authority for all entities (Phase 1 of Entity System Overhaul)
-    // Must be initialized before any entities are created
-    initTasks.push_back(
+    // Must be initialized before any entities are created.
+    // CRITICAL: Must complete BEFORE AIManager so role-schedule tables rebuild
+    // against a published class registry (class load finishes before
+    // m_initialized). Kept in its own future, like Pathfinder and Collision,
+    // so AI init can wait without joining the rest of initTasks.
+    auto edmFuture =
         VoidLight::ThreadSystem::Instance().enqueueTaskWithResult(
             []() -> bool {
                 GAMEENGINE_INFO("Creating Entity Data Manager");
@@ -486,7 +490,7 @@ bool GameEngine::init(std::string_view title) {
                 }
                 GAMEENGINE_INFO("Entity Data Manager initialized successfully");
                 return true;
-            }));
+            });
 
     // Initialize input manager in a background thread - #2
     initTasks.push_back(
@@ -669,9 +673,13 @@ bool GameEngine::init(std::string_view title) {
 
     // Wait for AIManager dependencies to complete before proceeding
     // This enforces the initialization dependency graph explicitly
-    GAMEENGINE_INFO("Waiting for AIManager dependencies (PathfinderManager, "
-                    "CollisionManager)");
+    GAMEENGINE_INFO("Waiting for AIManager dependencies (EntityDataManager, "
+                    "PathfinderManager, CollisionManager)");
     try {
+        if (!edmFuture.get()) {
+            GAMEENGINE_CRITICAL("EntityDataManager initialization failed");
+            return false;
+        }
         if (!pathfinderFuture.get()) {
             GAMEENGINE_CRITICAL("PathfinderManager initialization failed");
             return false;
@@ -688,8 +696,8 @@ bool GameEngine::init(std::string_view title) {
     GAMEENGINE_INFO("AIManager dependencies initialized successfully");
 
     // Initialize AI Manager - #8
-    // Dependencies satisfied: PathfinderManager and CollisionManager are now
-    // fully initialized
+    // Dependencies satisfied: EntityDataManager, PathfinderManager, and
+    // CollisionManager are now fully initialized
     initTasks.push_back(
         VoidLight::ThreadSystem::Instance().enqueueTaskWithResult(
             []() -> bool {

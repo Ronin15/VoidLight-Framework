@@ -428,7 +428,11 @@ Storage only. `PlayerCreatureRelation` is one `int8_t score` (`include/managers/
 
 ### Behavior Role Fields (Slice 7)
 
-`CharacterData::behaviorType` and `CharacterData::homeRole` are written by `AIManager` only: both on every `assignBehavior` path, and `behaviorType` again on each transition commit. Production dispatch still reads the current type from `BehaviorConfig.type`. `homeRole` is the assign-time role to restore to (not the live type). `Behaviors::restoreHomeRole` / `Behaviors::selectBehaviorIfNeeded` read `homeRole` with the assign-time home config snapshot on `AIManager::EntityStorage::homeConfigs` (`AIManager::getHomeConfig`); the snapshot is written on both `assignBehavior` overloads and is not cleared by transition commit.
+`CharacterData::behaviorType` and `CharacterData::homeRole` are written by `AIManager` only: both on every `assignBehavior` path, and `behaviorType` again on each transition commit. Production dispatch still reads the current type from `BehaviorConfig.type`. `homeRole` is the assign-time role (not the live type). The assign-time home config snapshot lives on `AIManager::EntityStorage::homeConfigs` (`AIManager::getHomeConfig`); the snapshot is written on both `assignBehavior` overloads and is not cleared by transition commit. `Behaviors::selectBehaviorIfNeeded` and `Behaviors::restoreHomeRole` ask `RoleSchedule` for the period bias. That owner returns assign-time `homeRole` when no table applies.
+
+### Class schedule storage (Slice 23)
+
+`ClassInfo` stores authored `hasSchedule` and `scheduleByPeriod[4]`. Missing table leaves `hasSchedule` false. The class JSON loader writes those slots. EDM does not pick a bias. Schedule policy lives in `Behaviors::` (`docs/ai/BehaviorModes.md`).
 
 ### NPC Collision Grouping
 
