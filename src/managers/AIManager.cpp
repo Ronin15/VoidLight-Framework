@@ -1752,6 +1752,32 @@ void AIManager::restorePlayerFactionStanding(EntityHandle player,
     }
 }
 
+void AIManager::restorePlayerCreatureScore(size_t edmIndex, int8_t score) {
+    auto& edm = EntityDataManager::Instance();
+    if (edmIndex >= edm.getHotDataArray().size()) {
+        return;
+    }
+    const auto& hot = edm.getHotDataByIndex(edmIndex);
+    if (hot.kind != EntityKind::NPC) {
+        return;
+    }
+    const auto& character = edm.getCharacterDataByIndex(edmIndex);
+    if (character.category != CreatureCategory::Monster &&
+        character.category != CreatureCategory::Animal) {
+        return;
+    }
+
+    const int8_t clamped = static_cast<int8_t>(std::clamp(
+        static_cast<int16_t>(score),
+        static_cast<int16_t>(PLAYER_STANDING_MIN),
+        static_cast<int16_t>(PLAYER_STANDING_MAX)));
+    edm.applyPlayerCreatureRelation(edmIndex).score = clamped;
+
+    if (m_playerHandle.isValid() && edm.getIndex(m_playerHandle) != SIZE_MAX) {
+        syncNpcCollisionTowardPlayer(edmIndex);
+    }
+}
+
 FactionStance AIManager::getPlayerRelation(uint8_t faction) const {
     return relationFromStanding(getPlayerStanding(m_playerHandle, faction));
 }

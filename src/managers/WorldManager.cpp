@@ -701,6 +701,10 @@ std::optional<VoidLight::SettlementRecord> WorldManager::findSettlementAtPixel(
 }
 
 void WorldManager::populateWorldEntities() {
+    populateWorldEntities({});
+}
+
+void WorldManager::populateWorldEntities(std::span<const EntityHandle> restoredHandles) {
     if (!m_currentWorld) {
         return;
     }
@@ -718,8 +722,14 @@ void WorldManager::populateWorldEntities() {
         return;
     }
 
+    auto& edm = EntityDataManager::Instance();
     std::vector<EntityHandle> handles;
     handles.reserve(VoidLight::WorldPopulation::MAX_POPULATED_NPCS_PER_WORLD);
+    for (const EntityHandle& handle : restoredHandles) {
+        if (edm.getIndex(handle) != SIZE_MAX) {
+            handles.push_back(handle);
+        }
+    }
     VoidLight::WorldPopulation::populate(*m_currentWorld, handles);
     m_populatedNpcsByWorldId[worldId] = std::move(handles);
 

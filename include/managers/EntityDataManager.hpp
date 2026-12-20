@@ -65,6 +65,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -277,6 +278,34 @@ public:
      * @return Class name, or empty string if id is out of range
      */
     [[nodiscard]] std::string_view getClassName(uint32_t id) const;
+
+    /**
+     * @brief Return the display name for a monster type id
+     * @param id Monster type id as stored in CharacterData::typeId
+     * @return Type name, or empty string if id is out of range
+     */
+    [[nodiscard]] std::string_view getMonsterTypeName(uint32_t id) const;
+
+    /**
+     * @brief Return the display name for a monster variant id
+     * @param id Variant id as stored in CharacterData::subtypeId
+     * @return Variant name, or empty string if id is out of range
+     */
+    [[nodiscard]] std::string_view getMonsterVariantName(uint32_t id) const;
+
+    /**
+     * @brief Return the display name for a species id
+     * @param id Species id as stored in CharacterData::typeId
+     * @return Species name, or empty string if id is out of range
+     */
+    [[nodiscard]] std::string_view getSpeciesName(uint32_t id) const;
+
+    /**
+     * @brief Return the display name for an animal role id
+     * @param id Role id as stored in CharacterData::subtypeId
+     * @return Role name, or empty string if id is out of range
+     */
+    [[nodiscard]] std::string_view getAnimalRoleName(uint32_t id) const;
 
     /**
      * @brief Create a dropped item entity

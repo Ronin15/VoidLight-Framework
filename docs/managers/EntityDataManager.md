@@ -200,7 +200,7 @@ EntityHandle createStaticBody(const Vector2D& position, float halfWidth, float h
 EntityHandle createTrigger(const Vector2D& position, float halfWidth, float halfHeight, TriggerTag tag, TriggerType type);
 ```
 
-`createMonster` stores `monster_types.json` `defaultFaction` (`kMonsterFactionId`, 14) unless `factionOverride != 0xFF` (`src/managers/EntityDataManager.cpp:924`). `createAnimal` stores `animal_roles.json` `defaultFaction` (`kAnimalFactionId`, 15) the same way (`:1034`). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:745`, `:829`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:5029`, `:5244`). If `monster_types.json` fails to load, the hardcoded Goblin, Skeleton, Slime, and Dragon rows use `kMonsterFactionId` (`:5049-5061`). If `animal_roles.json` fails to load, Pup, Adult, and Alpha use `kAnimalFactionId` (`:5260-5270`). The factories do not force the id. Kind stays `EntityKind::NPC` (`createNPC`, `:673`); `CreatureCategory` is `Monster` or `Animal`. `MonsterTypeInfo::hostileToPlayer` defaults true; a missing JSON key loads as true (`:5030`). Fallback monster rows pass `true` (`:5049-5061`). `SpeciesInfo::predator` defaults false; a missing JSON key loads as false (`:5183`). `MonsterTypeInfo::hunts` defaults false; a missing JSON key loads as false (`:5031`). Fallback monster rows omit `hunts` and keep that default. The factories auto-register JSON `suggestedBehavior` and store identity only when the caller passes one (`:964-969`, `:1074-1079`). They do not seed the player score, inspect `predator` or `hunts`, or decide significance.
+`createMonster` stores `monster_types.json` `defaultFaction` (`kMonsterFactionId`, 14) unless `factionOverride != 0xFF` (`src/managers/EntityDataManager.cpp:924`). `createAnimal` stores `animal_roles.json` `defaultFaction` (`kAnimalFactionId`, 15) the same way (`:1034`). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:745`, `:829`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:5029`, `:5244`). If `monster_types.json` fails to load, the hardcoded Goblin, Skeleton, Slime, and Dragon rows use `kMonsterFactionId` (`:5049-5061`). If `animal_roles.json` fails to load, Pup, Adult, and Alpha use `kAnimalFactionId` (`:5260-5270`). The factories do not force the id. Kind stays `EntityKind::NPC` (`createNPC`, `:673`); `CreatureCategory` is `Monster` or `Animal`. `MonsterTypeInfo::hostileToPlayer` defaults true; a missing JSON key loads as true (`:5030`). Fallback monster rows pass `true` (`:5049-5061`). `SpeciesInfo::predator` defaults false; a missing JSON key loads as false (`:5183`). `MonsterTypeInfo::hunts` defaults false; a missing JSON key loads as false (`:5031`). Fallback monster rows omit `hunts` and keep that default. The factories auto-register JSON `suggestedBehavior` and store identity only when the caller passes one (`:967-969`, `:1077-1079`). They do not seed the player score, inspect `predator` or `hunts`, or decide significance.
 
 ```cpp
 // Entity destruction
@@ -351,15 +351,35 @@ sidecar entry means the creature is an individual. Absent means anonymous.
 `id` is independent of the slot index and of `EntityHandle.id`. `id` 0 on
 store assigns `m_nextActorId` (starts at 1). A nonzero id is stored for
 restore paths. Significance `1` is tracked (`isTrackedActor`). Significance
-other than 1 and a live duplicate id are rejected. Identity is not saved this
-slice. `createNPCWithRaceClass`, `createMonster`, and `createAnimal` store a
-record only when the caller passes `std::optional<ActorIdentitySpec>`.
-`spawnNpc` writes tracked identity after create. `spawnMonster` writes
-tracked identity for every monster. `spawnAnimal` writes tracked identity
-only for predators. The sidecar drops on
-`freeSlot`, `prepareForStateTransition()`, and `clean()`. Slot reuse does not
-inherit the previous actor id. `getHibernatedIndices()` mirrors
-`getBackgroundIndices()`.
+other than 1 and a live duplicate id are rejected. A nonzero restore id is
+stored and advances `m_nextActorId` to at least `assignedId + 1`
+(`src/managers/EntityDataManager.cpp:3719-3731`). Slice 20 saves tracked
+identity in the version-4 actor tail; capture reads this sidecar, and
+restore passes the saved spec into the factories
+([World Population](../world/WorldPopulation.md),
+[SaveGameManager](SaveGameManager.md)). `createNPCWithRaceClass`,
+`createMonster`, and `createAnimal` store a record only when the caller
+passes `std::optional<ActorIdentitySpec>`. `spawnNpc` writes tracked
+identity after create. `spawnMonster` writes tracked identity for every
+monster. `spawnAnimal` writes tracked identity only for predators. The
+sidecar drops on `freeSlot`, `prepareForStateTransition()`, and `clean()`.
+Slot reuse does not inherit the previous actor id. `getHibernatedIndices()`
+mirrors `getBackgroundIndices()`.
+
+Id-to-name lookups are storage only. Each returns the registry name, or an
+empty `string_view` when the id is out of range or the slot is empty
+(`src/managers/EntityDataManager.cpp:1192-1231`):
+
+```cpp
+std::string_view getRaceName(uint32_t id) const;
+std::string_view getClassName(uint32_t id) const;
+std::string_view getMonsterTypeName(uint32_t id) const;
+std::string_view getMonsterVariantName(uint32_t id) const;
+std::string_view getSpeciesName(uint32_t id) const;
+std::string_view getAnimalRoleName(uint32_t id) const;
+```
+
+Restore uses those names to call the factories. EDM does not apply restore.
 
 `NpcNeedData` (24 bytes: `pressure`, `retryCooldown`, `home`, `leashRadius`,
 `failCount`, `returnBehavior`) is survival-need storage for eligible creatures.

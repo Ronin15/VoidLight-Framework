@@ -291,6 +291,14 @@ public:
         std::span<const int8_t> scores,
         std::string_view currentWorldId);
     /**
+     * @brief Replace a wildlife player score from a saved actor record.
+     *        Main thread only. No-op unless edmIndex is a live Monster or Animal.
+     *        Clamps to [PLAYER_STANDING_MIN, PLAYER_STANDING_MAX], writes the
+     *        sidecar, and resyncs that creature's collision when m_playerHandle
+     *        is live. No incident, no witness, no StanceChangedEvent.
+     */
+    void restorePlayerCreatureScore(size_t edmIndex, int8_t score);
+    /**
    * @brief Relation of an NPC faction toward the current player handle, derived
    *        from standing. Neutral without a player or for an out-of-range
    *        faction. Reads the player handle unlocked: call on the main thread,

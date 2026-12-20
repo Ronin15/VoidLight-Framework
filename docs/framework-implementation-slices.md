@@ -1281,24 +1281,24 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: actor-block layout and the populate skip
-- [ ] Save and load tracked individuals in the existing slot
-- [ ] An old slot without the block still loads
-- [ ] Reload does not duplicate a restored id
-- [ ] Anonymous wildlife still generate
-- [ ] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/world/WorldPopulation.md`)
-- [ ] Tests updated in the same change
+- [x] Design: actor-block layout and the populate skip
+- [x] Save and load tracked individuals in the existing slot
+- [x] An old slot without the block still loads
+- [x] Reload does not duplicate a restored id
+- [x] Anonymous wildlife still generate
+- [x] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/world/WorldPopulation.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] A named wolf and a villager return with the same id, score, and hunger
-- [ ] An anonymous deer does not return as the same creature
-- [ ] A pre-slice save still loads the player and faction standing
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: save coverage, `world_population_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] A named wolf and a villager return with the same id, score, and hunger
+- [x] An anonymous deer does not return as the same creature
+- [x] A pre-slice save still loads the player and faction standing
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: save coverage, `world_population_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 13, 15, 16, and 19. Scheduled after Slice 19.
+Status: Landed, uncommitted. Version-4 slots store tracked actors keyed by `worldId`; restore recreates the saved Slice 13 id before populate; anonymous wildlife still generate. Gate: `ninja -C build`; `save_manager_tests` (17 cases); `world_population_tests` (22 cases).
 
 ## Slice 21: Stance recovery
 

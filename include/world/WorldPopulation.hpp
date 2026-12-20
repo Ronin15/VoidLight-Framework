@@ -7,7 +7,9 @@
 #define WORLD_POPULATION_HPP
 
 #include "entities/EntityHandle.hpp"
+#include "managers/SaveGameManager.hpp"
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace VoidLight {
@@ -22,6 +24,15 @@ struct WorldPopulation {
     static constexpr int WILDERNESS_BLOCK_TILES = 64;
     static void populate(const WorldData& world, std::vector<EntityHandle>& outHandles);
 };
+
+// Main thread. Walks live tracked ActorIdentity owners and fills a save blob.
+[[nodiscard]] TrackedActorSaveBlob captureTrackedActors(const std::string& worldId);
+
+// Main thread, once, before populate. Clears then fills outHandles.
+// Empty blob.worldId or a mismatch with currentWorldId restores nothing.
+void restoreTrackedActors(const TrackedActorSaveBlob& blob,
+    const std::string& currentWorldId,
+    std::vector<EntityHandle>& outHandles);
 
 }
 

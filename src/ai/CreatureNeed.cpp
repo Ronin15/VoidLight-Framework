@@ -173,6 +173,18 @@ void syncNeedForRole(size_t edmIndex, BehaviorType behaviorType, bool defaultCon
     seedNeedIfMissing(edmIndex);
 }
 
+void restoreNeedPressure(size_t edmIndex, float pressure) {
+    auto& edm = EntityDataManager::Instance();
+    if (!edm.hasNpcNeed(edmIndex)) {
+        return;
+    }
+    NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(edmIndex));
+    if (!need) {
+        return;
+    }
+    need->pressure = std::clamp(pressure, 0.0f, 1.0f);
+}
+
 void ensureForageNeed(size_t edmIndex) {
     seedNeedIfMissing(edmIndex);
 }

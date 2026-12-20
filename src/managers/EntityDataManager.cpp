@@ -1203,6 +1203,34 @@ std::string_view EntityDataManager::getClassName(uint32_t id) const {
     return {};
 }
 
+std::string_view EntityDataManager::getMonsterTypeName(uint32_t id) const {
+    if (id < m_monsterTypeIdToName.size() && !m_monsterTypeIdToName[id].empty()) {
+        return m_monsterTypeIdToName[id];
+    }
+    return {};
+}
+
+std::string_view EntityDataManager::getMonsterVariantName(uint32_t id) const {
+    if (id < m_monsterVariantIdToName.size() && !m_monsterVariantIdToName[id].empty()) {
+        return m_monsterVariantIdToName[id];
+    }
+    return {};
+}
+
+std::string_view EntityDataManager::getSpeciesName(uint32_t id) const {
+    if (id < m_speciesIdToName.size() && !m_speciesIdToName[id].empty()) {
+        return m_speciesIdToName[id];
+    }
+    return {};
+}
+
+std::string_view EntityDataManager::getAnimalRoleName(uint32_t id) const {
+    if (id < m_animalRoleIdToName.size() && !m_animalRoleIdToName[id].empty()) {
+        return m_animalRoleIdToName[id];
+    }
+    return {};
+}
+
 std::string EntityDataManager::getCreatureDisplayName(EntityHandle handle) const {
     const size_t index = getIndex(handle);
     if (index == SIZE_MAX || !handle.hasHealth()) {

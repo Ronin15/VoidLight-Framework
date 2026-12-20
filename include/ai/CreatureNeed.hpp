@@ -48,6 +48,10 @@ void applyForageBackoff(NpcNeedData& need);
 
 void syncNeedForRole(size_t edmIndex, BehaviorType behaviorType, bool defaultConfig);
 
+// Main thread. No-op unless hasNpcNeed. Clamps to [0, 1] and writes pressure
+// only. Does not create an entry or change home, leash, cooldown, or failCount.
+void restoreNeedPressure(size_t edmIndex, float pressure);
+
 void ensureForageNeed(size_t edmIndex);
 
 void satisfyNeed(NpcNeedData& need);
