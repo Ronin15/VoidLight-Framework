@@ -151,8 +151,8 @@ Slice 26 (background cognition load) is complete. The Slice 13/14 coarse-step De
 Slice 15 (wildlife population) is complete. Slice 16 (persist player standing) is complete.
 Slice 17 (witnessed scores) is complete. Slice 18 (coarse encounters) is complete.
 Slice 19 (creature hunger) is complete. Slice 20 (persist tracked actors) is complete.
-Slice 21 (stance recovery) is complete.
-Slices 22–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
+Slice 21 (stance recovery) is complete. Slice 22 (scarcity relocation) is committed.
+Slices 23–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
@@ -1371,7 +1371,7 @@ Acceptance checks:
 - [ ] Targeted Boost.Test: `behavior_functionality_tests`, `world_resource_manager_tests` (`world_resource_manager_tests` is green; full `behavior_functionality_tests` still fails pre-existing `ForageReengageRespectsDetectionScale`)
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Landed, not committed. `HarvestRespawn` keeps the scarce-cell record; `AIManager` publishes copies; `CreatureNeed` stores a runtime goal on `NpcNeedData` and relocates civilians whose home is scarce. Depends on Slices 6 and 13.
+Status: Committed as `cd21987e`. `HarvestRespawn` keeps the scarce-cell record; `AIManager` publishes copies; `CreatureNeed` stores a runtime goal on `NpcNeedData` and relocates civilians whose home is scarce. Gate: `ninja -C build`; `world_resource_manager_tests` (32 cases); Slice 22 cases in `behavior_functionality_tests`; Debug `ai_scaling_benchmark` `AIScalingTests/AIEntityScaling` median 9.73 ms at 25000; Debug `background_simulation_manager_benchmark` production-frame peak avg 4.595 ms / max 11.720 ms at 10000. Full `behavior_functionality_tests` still fails pre-existing `ForageReengageRespectsDetectionScale`.
 
 ## Slice 23: Role schedules
 
