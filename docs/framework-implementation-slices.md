@@ -150,7 +150,8 @@ pass for Slices 13–25 is done. Slice 14 (emotion policy) is complete.
 Slice 26 (background cognition load) is complete. The Slice 13/14 coarse-step Debug frame-time fix has landed, reviewed, and met the hot-path bar.
 Slice 15 (wildlife population) is complete. Slice 16 (persist player standing) is complete.
 Slice 17 (witnessed scores) is complete. Slice 18 (coarse encounters) is complete.
-Slices 19–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
+Slice 19 (creature hunger) is complete.
+Slices 20–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
@@ -1258,7 +1259,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: `behavior_functionality_tests`, `background_simulation_manager_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 7, 13, and 15. Scheduled after Slice 18.
+Status: Complete. Predators and opted-in `hunts` monsters gain a need entry from kind data; high pressure selects Attack against prey; a hunt commit drops that pressure; non-predator animals and civilian forage stay unchanged. Committed as `daeab7f5`. Gate: `ninja -C build`; `behavior_functionality_tests` (153 cases); `background_simulation_manager_tests` (66 cases); `background_simulation_manager_benchmark` met the mixed-count Debug bar.
 
 ## Slice 20: Persist tracked actors
 
