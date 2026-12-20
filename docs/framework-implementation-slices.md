@@ -5,7 +5,7 @@ not a product roadmap. Add work as a `## Slice N` section when it is scheduled.
 
 A **numbered slice** has a **Goal**, **Checklist**, and **Acceptance checks**.
 The section holds intent and data, not the design. The design is a plan in
-`.grok/reports/`. It is not done until every item in **that section** is
+`.cursor/reports/`. It is not done until every item in **that section** is
 `[x]`, owning docs and tests are updated, the slice-complete gate has passed,
 and **game-systems-architect** has reviewed each landing before its commit.
 
@@ -51,7 +51,7 @@ Core loop for one unit: design → implement → review → commit (see "Routing
    and any doc linked in the slice. Do not put the design in this file.
 2. **Design** (`cpp-design-specialist`) once for a commit-sized unit whose
    ownership, lifecycle, or structure is open. It returns the plan. The main
-   session saves `.grok/reports/<slice>-<topic>-design.md`. A one- or
+   session saves `.cursor/reports/<slice>-<topic>-design.md`. A one- or
    two-file fix with no open design goes straight to implement.
 3. **Implement** (`game-engine-specialist`) executes that plan in the owning
    `include/` + `src/` modules, runs the commands the plan lists, and writes
@@ -752,7 +752,7 @@ Residual notes (ship — not open design):
 - No production caller of the three-argument `save` / `saveToSlot` (`include/managers/SaveGameManager.hpp:79`, `:86`). The two-argument entry points write an empty blob (`src/managers/SaveGameManager.cpp:55`, `:179`). The round trip is `TestSaveLoadRestoresDiscoveryForMatchingWorld`.
 - Chunk size 8 is a private `kDiscoveryChunkTiles` in `src/world/WorldDiscovery.cpp:15` and `src/controllers/ui/HudController.cpp:63`.
 
-Status: Complete. Interactive visual confirmation in `VoidLight_Template` recorded. Implemented and reviewed (no High or Medium findings). Docs aligned to landed code. Review: `.grok/reports/slice8-minimap-review.md`.
+Status: Complete. Interactive visual confirmation in `VoidLight_Template` recorded. Implemented and reviewed (no High or Medium findings). Docs aligned to landed code. Review: `.cursor/reports/slice8-minimap-review.md`.
 
 ## Slice 9: Background-tier simulation
 
@@ -844,7 +844,7 @@ Residual notes (ship — not open design):
 - A rollback that fails `addToInventory` is untested (`src/ai/behaviors/ForageBehavior.cpp:399`).
 - `tests/BehaviorFunctionalityTest.cpp:1178` says the third node is outside the forager's search radius. The seed is `start + (-300, 400)` (`:1181`) from `(600, 600)`, 500 px away. The search radius is `SCARCITY_RADIUS` 512 px (`include/world/HarvestCommit.hpp:36`), so the node is inside that radius. The first trip still prefers `target` at 96 px.
 
-Status: Complete — implemented and reviewed (no High or Medium findings). Docs aligned to landed code. Committed as `c012d85b`. Landing gate: `ninja -C build`; `behavior_functionality_tests` (132 cases, 6124 assertions); `ai_manager_edm_integration_tests` (53 cases, 1799 assertions). Review: `.grok/reports/slice10-inventory-consumption-review.md`.
+Status: Complete — implemented and reviewed (no High or Medium findings). Docs aligned to landed code. Committed as `c012d85b`. Landing gate: `ninja -C build`; `behavior_functionality_tests` (132 cases, 6124 assertions); `ai_manager_edm_integration_tests` (53 cases, 1799 assertions). Review: `.cursor/reports/slice10-inventory-consumption-review.md`.
 
 ## Slice 11: Monster and animal faction ids
 
@@ -888,7 +888,7 @@ Residual notes (ship — not open design):
 - A settlement authored as faction 14 would share the monster row. Populate forwards `settlement.faction` (`src/world/WorldPopulation.cpp:136`). World generation writes 0 (`src/world/WorldGenerator.cpp:901`).
 - The forage timing flakes were the selector home-restoring a live episode when loyalty outscored need. That hold is in `selectBehaviorIfNeeded`, not the faction row. Villager faction 0 still has no Hostile cell (`src/managers/AIManager.cpp:1355`).
 
-Status: Complete — implemented and reviewed (Pass 1 Medium failed-load registries and Low standing comment folded; Pass 2 clean). Docs aligned to landed code. Committed as `cc74055b`. Landing gate: `ninja -C build`; `ai_manager_edm_integration_tests` (54 cases, 2646 assertions); `behavior_functionality_tests` (133 cases; assertion totals move with forage frame loops); `world_population_tests` (14 cases, 351 assertions). Review: `.grok/reports/slice11-faction-ids-review.md`.
+Status: Complete — implemented and reviewed (Pass 1 Medium failed-load registries and Low standing comment folded; Pass 2 clean). Docs aligned to landed code. Committed as `cc74055b`. Landing gate: `ninja -C build`; `ai_manager_edm_integration_tests` (54 cases, 2646 assertions); `behavior_functionality_tests` (133 cases; assertion totals move with forage frame loops); `world_population_tests` (14 cases, 351 assertions). Review: `.cursor/reports/slice11-faction-ids-review.md`.
 
 ## Slice 12: Weather particle intensity
 

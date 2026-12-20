@@ -22,8 +22,8 @@ exclusive, see `AGENTS.md`). Run everything from the project root. Never commit 
 ## Step 1 — Debug build
 
 ```bash
-mkdir -p .grok/tmp
-cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug && ninja -C build 2>&1 | tee .grok/tmp/voidlight_build.log
+mkdir -p .cursor/tmp
+cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug && ninja -C build 2>&1 | tee .cursor/tmp/voidlight_build.log
 ```
 
 Full `ninja -C build` is required: the core suite needs every test executable (`app` builds
@@ -31,7 +31,7 @@ only `VoidLight_Template`). Success = `ninja` exit code 0 (`${PIPESTATUS[0]}`). 
 from the captured log — an incremental build only reports files it recompiled:
 
 ```bash
-grep -E "warning:|error:" .grok/tmp/voidlight_build.log | sort -u | head -n 100
+grep -E "warning:|error:" .cursor/tmp/voidlight_build.log | sort -u | head -n 100
 ```
 
 Flag >5 warnings as a warning, >20 as a concern. On failure, show the first ~20 errors with
@@ -43,7 +43,7 @@ Skip and report "skipped (headless)" when neither `$DISPLAY` nor `$WAYLAND_DISPL
 the app opens an SDL3 GPU window.
 
 ```bash
-timeout 60s ./bin/debug/VoidLight_Template > .grok/tmp/app_log.txt 2>&1; echo $?
+timeout 60s ./bin/debug/VoidLight_Template > .cursor/tmp/app_log.txt 2>&1; echo $?
 ```
 
 Exit 124 (timeout) or 0 = pass. Anything else, or segfault / assertion / exception / SDL error
@@ -69,7 +69,7 @@ environment, pre-existing). Never relax expectations to get green.
 
 ## Step 4 — Report
 
-Save to `.grok/tmp/voidlight_build_validation_report.md` and print a console summary:
+Save to `.cursor/tmp/voidlight_build_validation_report.md` and print a console summary:
 
 ```markdown
 # Build Validation Report

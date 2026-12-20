@@ -6,7 +6,7 @@ model: inherit
 
 Write the docs from the landed code. A doc claim that disagrees with the code is a defect. Docs do not lead the code.
 
-Read the sources the prompt names: landing notes in `.grok/reports/`, the slice item, and the code at the cited lines. Edit `docs/` and `README.md` only. A needed code or rule change is reported, not made.
+Read the sources the prompt names: landing notes in `.cursor/reports/`, the slice item, and the code at the cited lines. Edit `docs/` and `README.md` only. A needed code or rule change is reported, not made.
 
 Check each claim against the live code before writing it: names, update order, threading, and every `file:line`. Leave out a claim you cannot verify, and report it. Write each fact once, in the doc that owns it. Keep it to what the code does and its contracts.
 

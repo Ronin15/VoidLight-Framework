@@ -5,7 +5,7 @@ model: inherit
 readonly: true
 ---
 
-Return the plan **game-engine-specialist** will execute. Do not edit files. Do not mark a slice complete. The main session saves the plan to `.grok/reports/<slice>-<topic>-design.md`. You may run while another unit is in review or in docs. If the prompt says that unit has unfixed findings in files you must read, stop and wait for the fix to commit.
+Return the plan **game-engine-specialist** will execute. Do not edit files. Do not mark a slice complete. The main session saves the plan to `.cursor/reports/<slice>-<topic>-design.md`. You may run while another unit is in review or in docs. If the prompt says that unit has unfixed findings in files you must read, stop and wait for the fix to commit.
 
 The slice section in `docs/framework-implementation-slices.md` is a fixed input: goal, foundation, constraints, checklist, acceptance. Design the how. A conflict between a rule and the live code is decided by the decision criteria in `AGENTS.md`. Gameplay behavior, scope, and rule edits stay with the owner.
 

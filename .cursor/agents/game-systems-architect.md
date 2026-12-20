@@ -5,7 +5,7 @@ model: inherit
 readonly: true
 ---
 
-Review the landing. Do not edit files. Lead with findings, highest severity first, each with `file:line`. The main session saves the report to `.grok/reports/<slice>-<landing>-review.md`.
+Review the landing. Do not edit files. Lead with findings, highest severity first, each with `file:line`. The main session saves the report to `.cursor/reports/<slice>-<landing>-review.md`.
 
 Scope is the files the prompt names. Start from `git diff` of those files. When the landing belongs to a slice, read that item's goal, checklist, and acceptance in `docs/framework-implementation-slices.md`. Enforce `AGENTS.md` and the `.cursor/rules` for touched paths. Read `docs/review-non-issues.md` and do not re-flag an adjudicated item unless the path changed. Read `docs/ARCHITECTURE.md` and the owning doc before flagging unclear flow.
 
