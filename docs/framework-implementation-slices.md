@@ -150,8 +150,8 @@ pass for Slices 13–25 is done. Slice 14 (emotion policy) is complete.
 Slice 26 (background cognition load) is complete. The Slice 13/14 coarse-step Debug frame-time fix has landed, reviewed, and met the hot-path bar.
 Slice 15 (wildlife population) is complete. Slice 16 (persist player standing) is complete.
 Slice 17 (witnessed scores) is complete. Slice 18 (coarse encounters) is complete.
-Slice 19 (creature hunger) is complete.
-Slices 20–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
+Slice 19 (creature hunger) is complete. Slice 20 (persist tracked actors) is complete.
+Slices 21–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
@@ -1298,7 +1298,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: save coverage, `world_population_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Landed, uncommitted. Version-4 slots store tracked actors keyed by `worldId`; restore recreates the saved Slice 13 id before populate; anonymous wildlife still generate. Gate: `ninja -C build`; `save_manager_tests` (17 cases); `world_population_tests` (22 cases).
+Status: Complete. Version-4 slots store tracked actors keyed by `worldId`; restore recreates the saved Slice 13 id before populate; anonymous wildlife still generate. Committed as `28cd35d6`. Gate: `ninja -C build`; `save_manager_tests` (17 cases); `world_population_tests` (22 cases).
 
 ## Slice 21: Stance recovery
 
