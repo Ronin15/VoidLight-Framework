@@ -145,8 +145,8 @@ confirmation. Slice 12 (weather particle intensity) is complete. Slice 13
 pass for Slices 13–25 is done. Slice 14 (emotion policy) is complete.
 Slice 26 (background cognition load) is complete. The Slice 13/14 coarse-step Debug frame-time fix has landed, reviewed, and met the hot-path bar.
 Slice 15 (wildlife population) is complete. Slice 16 (persist player standing) is complete.
-Slice 17 (witnessed scores) is complete.
-Slices 18–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
+Slice 17 (witnessed scores) is complete. Slice 18 (coarse encounters) is complete.
+Slices 19–25 stay scheduled in that order. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
@@ -1217,7 +1217,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: `background_simulation_manager_tests`, `behavior_functionality_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Landed in the working tree. Debug bench met the mixed-count bar. Not committed. Depends on Slices 13 and 15. Scheduled after Slice 17.
+Status: Complete. Main-thread coarse pairing at 250 px commits one fight or flee; 0 Hz inclusion without waking; tracked Hostile-row visitors walk toward the nearest Hostile creature; player and near band stay on Active combat. Committed as `eabb46dc`. Gate: `ninja -C build`; `background_simulation_manager_tests` (61 cases); `behavior_functionality_tests` (146 cases); `background_simulation_manager_benchmark` met the mixed-count Debug bar.
 
 ## Slice 19: Creature hunger
 
