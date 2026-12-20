@@ -1978,6 +1978,192 @@ BOOST_AUTO_TEST_CASE(TestHumanoidIncidentDoesNotWitnessWildlife) {
         AIManager::PLAYER_STANDING_GIFT_DELTA);
 }
 
+namespace {
+
+void bumpNpcHealth(EntityHandle handle) {
+    auto& edm = EntityDataManager::Instance();
+    const size_t idx = edm.getIndex(handle);
+    BOOST_REQUIRE(idx != SIZE_MAX);
+    auto& character = edm.getCharacterDataByIndex(idx);
+    character.health = 1000.0f;
+    character.maxHealth = 1000.0f;
+    character.armorDefense = 0.0f;
+}
+
+void dispatchNpcHit(EntityHandle attacker, EntityHandle victim) {
+    bumpNpcHealth(victim);
+    auto damage = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, attacker, victim, 10.0f);
+    EventManager::Instance().dispatchEvent(damage, EventManager::DispatchMode::Immediate);
+}
+
+void spawnFactionPair(EntityHandle& npcA, EntityHandle& npcB) {
+    auto& edm = EntityDataManager::Instance();
+    npcA = edm.createNPCWithRaceClass(Vector2D(40.0f, 0.0f), "Human", "Warrior");
+    npcB = edm.createNPCWithRaceClass(Vector2D(80.0f, 0.0f), "Human", "Warrior");
+    BOOST_REQUIRE(npcA.isValid());
+    BOOST_REQUIRE(npcB.isValid());
+    edm.setFaction(npcA, 2);
+    edm.setFaction(npcB, 3);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterData(npcA).faction, 2);
+    BOOST_REQUIRE_EQUAL(edm.getCharacterData(npcB).faction, 3);
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(TestStanceRecoveryQuietHourMakesHostileNeutral) {
+    auto& aiMgr = AIManager::Instance();
+    auto& eventMgr = EventManager::Instance();
+
+    EntityHandle npcA;
+    EntityHandle npcB;
+    spawnFactionPair(npcA, npcB);
+    dispatchNpcHit(npcA, npcB);
+    BOOST_REQUIRE(aiMgr.getStance(2, 3) == FactionStance::Hostile);
+    BOOST_REQUIRE(aiMgr.getStance(3, 2) == FactionStance::Hostile);
+
+    int stanceEvents = 0;
+    eventMgr.registerHandler(EventTypeId::StanceChanged,
+        [&](const EventData& data) {
+            const auto* event =
+                dynamic_cast<const StanceChangedEvent*>(data.event.get());
+            if (!event) {
+                return;
+            }
+            ++stanceEvents;
+        });
+
+    GameTimeManager::Instance().update(AIManager::STANCE_RECOVERY_QUIET_GAME_SECONDS);
+    aiMgr.update(0.016f);
+
+    BOOST_CHECK(aiMgr.getStance(2, 3) == FactionStance::Neutral);
+    BOOST_CHECK(aiMgr.getStance(3, 2) == FactionStance::Neutral);
+    BOOST_CHECK_EQUAL(stanceEvents, 2);
+}
+
+BOOST_AUTO_TEST_CASE(TestStanceRecoverySecondQuietHourMakesAllied) {
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle npcA;
+    EntityHandle npcB;
+    spawnFactionPair(npcA, npcB);
+    dispatchNpcHit(npcA, npcB);
+    BOOST_REQUIRE(aiMgr.getStance(2, 3) == FactionStance::Hostile);
+    BOOST_REQUIRE(aiMgr.getStance(3, 2) == FactionStance::Hostile);
+
+    GameTimeManager::Instance().update(AIManager::STANCE_RECOVERY_QUIET_GAME_SECONDS);
+    aiMgr.update(0.016f);
+    BOOST_REQUIRE(aiMgr.getStance(2, 3) == FactionStance::Neutral);
+    BOOST_REQUIRE(aiMgr.getStance(3, 2) == FactionStance::Neutral);
+
+    GameTimeManager::Instance().update(AIManager::STANCE_RECOVERY_QUIET_GAME_SECONDS);
+    aiMgr.update(0.016f);
+    BOOST_CHECK(aiMgr.getStance(2, 3) == FactionStance::Allied);
+    BOOST_CHECK(aiMgr.getStance(3, 2) == FactionStance::Allied);
+    BOOST_CHECK(aiMgr.getStance(2, 2) == FactionStance::Allied);
+    BOOST_CHECK(aiMgr.getStance(3, 3) == FactionStance::Allied);
+}
+
+BOOST_AUTO_TEST_CASE(TestStanceRecoveryPeaceActStepsOnce) {
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle npcA;
+    EntityHandle npcB;
+    spawnFactionPair(npcA, npcB);
+    dispatchNpcHit(npcA, npcB);
+    BOOST_REQUIRE(aiMgr.getStance(2, 3) == FactionStance::Hostile);
+    BOOST_REQUIRE(aiMgr.getStance(3, 2) == FactionStance::Hostile);
+
+    aiMgr.noteFactionPeaceAct(2, 3);
+    BOOST_CHECK(aiMgr.getStance(2, 3) == FactionStance::Neutral);
+    BOOST_CHECK(aiMgr.getStance(3, 2) == FactionStance::Neutral);
+
+    aiMgr.noteFactionPeaceAct(2, 3);
+    BOOST_CHECK(aiMgr.getStance(2, 3) == FactionStance::Allied);
+    BOOST_CHECK(aiMgr.getStance(3, 2) == FactionStance::Allied);
+
+    aiMgr.noteFactionPeaceAct(2, 3);
+    BOOST_CHECK(aiMgr.getStance(2, 3) == FactionStance::Allied);
+    BOOST_CHECK(aiMgr.getStance(3, 2) == FactionStance::Allied);
+}
+
+BOOST_AUTO_TEST_CASE(TestStanceRecoveryAssaultDuringIntervalKeepsHostile) {
+    auto& aiMgr = AIManager::Instance();
+
+    EntityHandle npcA;
+    EntityHandle npcB;
+    spawnFactionPair(npcA, npcB);
+    dispatchNpcHit(npcA, npcB);
+    BOOST_REQUIRE(aiMgr.getStance(2, 3) == FactionStance::Hostile);
+    BOOST_REQUIRE(aiMgr.getStance(3, 2) == FactionStance::Hostile);
+
+    GameTimeManager::Instance().update(1800.0f);
+    dispatchNpcHit(npcA, npcB);
+    BOOST_REQUIRE(aiMgr.getStance(2, 3) == FactionStance::Hostile);
+    BOOST_REQUIRE(aiMgr.getStance(3, 2) == FactionStance::Hostile);
+
+    // 3600s from the first hit is only 1800s from the second hit.
+    GameTimeManager::Instance().update(1800.0f);
+    aiMgr.update(0.016f);
+    BOOST_CHECK(aiMgr.getStance(2, 3) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getStance(3, 2) == FactionStance::Hostile);
+
+    GameTimeManager::Instance().update(1800.0f);
+    aiMgr.update(0.016f);
+    BOOST_CHECK(aiMgr.getStance(2, 3) == FactionStance::Neutral);
+    BOOST_CHECK(aiMgr.getStance(3, 2) == FactionStance::Neutral);
+}
+
+BOOST_AUTO_TEST_CASE(TestStanceRecoveryDefaultMonsterHostileStaysWithoutDisturb) {
+    auto& aiMgr = AIManager::Instance();
+
+    BOOST_REQUIRE(aiMgr.getStance(kMonsterFactionId, 0) == FactionStance::Hostile);
+    BOOST_REQUIRE(aiMgr.getStance(0, 1) == FactionStance::Neutral);
+
+    GameTimeManager::Instance().update(AIManager::STANCE_RECOVERY_QUIET_GAME_SECONDS);
+    aiMgr.update(0.016f);
+
+    BOOST_CHECK(aiMgr.getStance(kMonsterFactionId, 0) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getStance(0, 1) == FactionStance::Neutral);
+}
+
+BOOST_AUTO_TEST_CASE(TestStanceRecoveryTheftDoesNotHealAndRestartsQuiet) {
+    auto& aiMgr = AIManager::Instance();
+
+    aiMgr.worsenStance(1, 2);
+    BOOST_REQUIRE(aiMgr.getStance(1, 2) == FactionStance::Hostile);
+
+    GameTimeManager::Instance().update(1800.0f);
+    aiMgr.worsenStance(1, 2);
+    BOOST_CHECK(aiMgr.getStance(1, 2) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getStance(1, 2) != FactionStance::Neutral);
+
+    GameTimeManager::Instance().update(1800.0f);
+    aiMgr.update(0.016f);
+    BOOST_CHECK(aiMgr.getStance(1, 2) == FactionStance::Hostile);
+
+    GameTimeManager::Instance().update(1800.0f);
+    aiMgr.update(0.016f);
+    BOOST_CHECK(aiMgr.getStance(1, 2) == FactionStance::Neutral);
+}
+
+BOOST_AUTO_TEST_CASE(TestStanceRecoveryClearsOnPrepareForStateTransition) {
+    auto& aiMgr = AIManager::Instance();
+
+    aiMgr.setStance(0, 1, FactionStance::Hostile);
+    BOOST_REQUIRE(aiMgr.getStance(0, 1) == FactionStance::Hostile);
+
+    aiMgr.prepareForStateTransition();
+
+    BOOST_CHECK(aiMgr.getStance(0, 1) == FactionStance::Neutral);
+    BOOST_CHECK(aiMgr.getStance(kMonsterFactionId, 0) == FactionStance::Hostile);
+
+    GameTimeManager::Instance().update(AIManager::STANCE_RECOVERY_QUIET_GAME_SECONDS);
+    aiMgr.tickFactionStanceRecovery();
+    BOOST_CHECK(aiMgr.getStance(0, 1) == FactionStance::Neutral);
+    BOOST_CHECK(aiMgr.getStance(kMonsterFactionId, 0) == FactionStance::Hostile);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // ============================================================================

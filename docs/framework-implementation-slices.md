@@ -1319,22 +1319,22 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: quiet interval, and how many gifts or trades buy one step
-- [ ] Hostile can become Neutral, and Neutral Allied, without a reload
-- [ ] A fresh hit still forces Hostile
-- [ ] Owning docs updated (`docs/ai/AIManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: quiet interval, and how many gifts or trades buy one step
+- [x] Hostile can become Neutral, and Neutral Allied, without a reload
+- [x] A fresh hit still forces Hostile
+- [x] Owning docs updated (`docs/ai/AIManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Two factions left Hostile with no further hits are Neutral after the interval
-- [ ] A gift or a completed trade between them steps the cell back once
-- [ ] An assault during the interval leaves them Hostile
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `ai_manager_edm_integration_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Two factions left Hostile with no further hits are Neutral after the interval
+- [x] A gift or a completed trade between them steps the cell back once
+- [x] An assault during the interval leaves them Hostile
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `ai_manager_edm_integration_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slice 5. Scheduled after Slice 20.
+Status: Landed and reviewed, not committed. `AIManager` owns the step back: 3600 game seconds of quiet, or one peace act, moves an armed directed cell one step toward Allied; unarmed defaults stay; recovery clocks are not saved. Gate: `ninja -C build`; `ai_manager_edm_integration_tests` (75 cases); `social_controller_tests` (46 cases); Debug `ai_scaling_benchmark` `AIScalingTests/AIEntityScaling` medians stayed under 10 ms (peak 9.46 ms at 25000). Depends on Slice 5. Scheduled after Slice 20.
 
 ## Slice 22: Scarcity relocation
 

@@ -201,6 +201,8 @@ public:
         bool excludePlayer = true) const;
 
     static constexpr uint8_t MAX_FACTIONS = kFactionStanceRowSize;
+    static constexpr float STANCE_RECOVERY_QUIET_GAME_SECONDS = 3600.0f;
+    static constexpr uint8_t STANCE_RECOVERY_PEACE_ACTS_PER_STEP = 1;
 
     /**
    * @brief Directed stance of fromFaction toward towardFaction.
@@ -215,6 +217,19 @@ public:
     [[nodiscard]] bool isAlliedTo(uint8_t fromFaction, uint8_t towardFaction) const;
     /** Allied → Neutral → Hostile. Out-of-range or diagonal is a no-op. */
     void worsenStance(uint8_t fromFaction, uint8_t towardFaction);
+    /** Hostile → Neutral → Allied. Out-of-range or diagonal is a no-op. */
+    void improveStance(uint8_t fromFaction, uint8_t towardFaction);
+    /**
+     * @brief One gift or completed trade between members of two NPC factions.
+     *        Steps each eligible directed cell back once. Allied cells ignore
+     *        the act. Same-faction or out-of-range is a no-op. Main thread.
+     */
+    void noteFactionPeaceAct(uint8_t factionA, uint8_t factionB);
+    /**
+     * @brief Step armed Hostile/Neutral cells one step toward Allied after
+     *        STANCE_RECOVERY_QUIET_GAME_SECONDS with no disturb. Main thread.
+     */
+    void tickFactionStanceRecovery();
     /**
      * @brief Allied diagonal, Neutral elsewhere, then Hostile from
      *        kMonsterFactionId toward every other faction except
@@ -623,6 +638,15 @@ private:
     // plus m_factionHasHostile[faction] — no per-entity copy or scan.
     std::array<std::array<FactionStance, MAX_FACTIONS>, MAX_FACTIONS> m_factionStances{};
     std::array<bool, MAX_FACTIONS> m_factionHasHostile{};
+    // Quiet-interval clocks for stance recovery. Main-thread writes only.
+    // Workers keep reading the const stance row and never touch this table.
+    struct FactionStanceRecoveryCell {
+        float lastDisturbGameTime{0.0f};
+        uint8_t peaceActs{0};
+        bool armed{false};
+    };
+    std::array<std::array<FactionStanceRecoveryCell, MAX_FACTIONS>, MAX_FACTIONS>
+        m_stanceRecovery{};
     EventManager::HandlerToken m_combatHandlerToken{};
     bool m_combatHandlerRegistered{false};
     EventManager::HandlerToken m_weatherHandlerToken{};
@@ -671,6 +695,8 @@ private:
     void refreshFactionHasHostile(uint8_t faction);
     void commitDirectedStance(uint8_t fromFaction, uint8_t towardFaction,
         FactionStance newStance, uint32_t settlementId);
+    void restartStanceRecovery(uint8_t fromFaction, uint8_t towardFaction);
+    void clearStanceRecovery();
     void emitStanceChanged(uint8_t fromFaction, uint8_t towardFaction,
         FactionStance oldStance, FactionStance newStance,
         uint32_t settlementId, bool towardPlayer);

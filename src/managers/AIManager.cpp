@@ -247,6 +247,11 @@ bool AIManager::init() {
                         return;
                     }
 
+                    // Restart both directed quiet clocks before the already-Hostile
+                    // return so a fresh hit, including Slice 18, keeps the pair Hostile.
+                    restartStanceRecovery(victimFaction, attackerFaction);
+                    restartStanceRecovery(attackerFaction, victimFaction);
+
                     const bool victimTowardAttackerChanged =
                         getStance(victimFaction, attackerFaction) != FactionStance::Hostile;
                     const bool attackerTowardVictimChanged =
@@ -457,6 +462,8 @@ void AIManager::update(float deltaTime) {
         m_globallyPaused.load(std::memory_order_acquire)) {
         return;
     }
+
+    tickFactionStanceRecovery();
 
     // Early exit if no AI-managed entities (e.g., just player with no NPCs)
     // This avoids all setup overhead when there's no behavior work to do
@@ -1333,7 +1340,13 @@ void AIManager::setStance(uint8_t fromFaction, uint8_t towardFaction, FactionSta
     if (fromFaction == towardFaction) {
         return;
     }
+    const FactionStance oldStance = m_factionStances[fromFaction][towardFaction];
     commitDirectedStance(fromFaction, towardFaction, stance, 0);
+    if (oldStance != stance) {
+        FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+        recovery.lastDisturbGameTime = GameTimeManager::Instance().getTotalGameTimeSeconds();
+        recovery.peaceActs = 0;
+    }
 }
 
 bool AIManager::isHostileTo(uint8_t fromFaction, uint8_t towardFaction) const {
@@ -1359,6 +1372,93 @@ void AIManager::worsenStance(uint8_t fromFaction, uint8_t towardFaction) {
         next = FactionStance::Hostile;
     }
     commitDirectedStance(fromFaction, towardFaction, next, 0);
+    FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+    recovery.lastDisturbGameTime = GameTimeManager::Instance().getTotalGameTimeSeconds();
+    recovery.peaceActs = 0;
+    recovery.armed = true;
+}
+
+void AIManager::improveStance(uint8_t fromFaction, uint8_t towardFaction) {
+    if (fromFaction >= MAX_FACTIONS || towardFaction >= MAX_FACTIONS) {
+        return;
+    }
+    if (fromFaction == towardFaction) {
+        return;
+    }
+    const FactionStance cell = m_factionStances[fromFaction][towardFaction];
+    FactionStance next = cell;
+    if (cell == FactionStance::Hostile) {
+        next = FactionStance::Neutral;
+    } else if (cell == FactionStance::Neutral) {
+        next = FactionStance::Allied;
+    }
+    commitDirectedStance(fromFaction, towardFaction, next, 0);
+}
+
+void AIManager::noteFactionPeaceAct(uint8_t factionA, uint8_t factionB) {
+    if (factionA >= MAX_FACTIONS || factionB >= MAX_FACTIONS) {
+        return;
+    }
+    if (factionA == factionB) {
+        return;
+    }
+
+    const float now = GameTimeManager::Instance().getTotalGameTimeSeconds();
+    const auto stepDirected = [&](uint8_t fromFaction, uint8_t towardFaction) {
+        if (m_factionStances[fromFaction][towardFaction] == FactionStance::Allied) {
+            return;
+        }
+        FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+        ++recovery.peaceActs;
+        if (recovery.peaceActs < STANCE_RECOVERY_PEACE_ACTS_PER_STEP) {
+            return;
+        }
+        improveStance(fromFaction, towardFaction);
+        recovery.peaceActs = 0;
+        recovery.lastDisturbGameTime = now;
+        if (m_factionStances[fromFaction][towardFaction] != FactionStance::Allied) {
+            recovery.armed = true;
+        }
+    };
+    stepDirected(factionA, factionB);
+    stepDirected(factionB, factionA);
+}
+
+void AIManager::tickFactionStanceRecovery() {
+    const float now = GameTimeManager::Instance().getTotalGameTimeSeconds();
+    for (uint8_t fromFaction = 0; fromFaction < MAX_FACTIONS; ++fromFaction) {
+        for (uint8_t towardFaction = 0; towardFaction < MAX_FACTIONS; ++towardFaction) {
+            if (fromFaction == towardFaction) {
+                continue;
+            }
+            FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+            if (m_factionStances[fromFaction][towardFaction] == FactionStance::Allied) {
+                recovery.armed = false;
+                continue;
+            }
+            if (!recovery.armed) {
+                continue;
+            }
+            if (now - recovery.lastDisturbGameTime < STANCE_RECOVERY_QUIET_GAME_SECONDS) {
+                continue;
+            }
+            improveStance(fromFaction, towardFaction);
+            recovery.lastDisturbGameTime = now;
+        }
+    }
+}
+
+void AIManager::restartStanceRecovery(uint8_t fromFaction, uint8_t towardFaction) {
+    FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+    recovery.lastDisturbGameTime = GameTimeManager::Instance().getTotalGameTimeSeconds();
+    recovery.peaceActs = 0;
+    recovery.armed = true;
+}
+
+void AIManager::clearStanceRecovery() {
+    for (auto& row : m_stanceRecovery) {
+        row.fill(FactionStanceRecoveryCell{});
+    }
 }
 
 void AIManager::resetFactionStances() {
@@ -1384,6 +1484,7 @@ void AIManager::resetFactionStances() {
     for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
         refreshFactionHasHostile(faction);
     }
+    clearStanceRecovery();
 }
 
 void AIManager::commitDirectedStance(uint8_t fromFaction, uint8_t towardFaction,
@@ -1395,6 +1496,13 @@ void AIManager::commitDirectedStance(uint8_t fromFaction, uint8_t towardFaction,
     }
     cell = newStance;
     refreshFactionHasHostile(fromFaction);
+    FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+    if (newStance == FactionStance::Allied) {
+        recovery.armed = false;
+        recovery.peaceActs = 0;
+    } else {
+        recovery.armed = true;
+    }
     emitStanceChanged(fromFaction, towardFaction, oldStance, newStance, settlementId, false);
 }
 
