@@ -68,6 +68,9 @@ struct TestFixture {
             std::filesystem::remove("tests/test_data/game_saves/slice20_count.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice20_id0.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice8_v5.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice25_dead.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice25_v4.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice25_baddead.dat");
         } catch (...) {}
 
         EntityDataManager::Instance().clean();
@@ -1061,4 +1064,198 @@ BOOST_AUTO_TEST_CASE(TestVersion4TruncatedActorBlockFailsLoad) {
         badIdActors));
     BOOST_CHECK_CLOSE(badId.getPosition().getX(), 4.0f, 0.001f);
     BOOST_CHECK_CLOSE(badId.getPosition().getY(), 5.0f, 0.001f);
+}
+
+void writeVersion4CompleteActorRecord(const std::string& fileName, const Player& player,
+    const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing) {
+    const std::string fullPath = "tests/test_data/game_saves/" + fileName;
+    std::filesystem::create_directories("tests/test_data/game_saves");
+    std::ofstream file(fullPath, std::ios::binary | std::ios::out);
+    BOOST_REQUIRE(file.is_open());
+    file.seekp(sizeof(SaveGameHeader));
+    const std::streampos dataStart = file.tellp();
+    BinarySerial::Writer writer(file);
+    BOOST_REQUIRE(writer.writeSerializable(player.getPosition()));
+    BOOST_REQUIRE(writer.writeString(player.getTextureID()));
+    BOOST_REQUIRE(writer.writeString(player.getCurrentStateName()));
+    BOOST_REQUIRE(writer.writeString("current_level_id"));
+    writeDiscoveryTail(file, writer, discovery);
+    writeStandingTail(writer, standing);
+    BOOST_REQUIRE(writer.writeString(std::string("generated_99")));
+    const uint32_t recordCount = 1;
+    BOOST_REQUIRE(writer.write(recordCount));
+    const uint32_t id = 7;
+    const uint8_t nameLength = 0;
+    const uint8_t category = static_cast<uint8_t>(CreatureCategory::Animal);
+    const uint8_t typeId = 1;
+    const uint8_t subtypeId = 2;
+    const uint8_t faction = 15;
+    const float posX = 40.0f;
+    const float posY = 72.0f;
+    const int8_t relationScore = -50;
+    const uint8_t hasNeed = 1;
+    const float needPressure = 0.8f;
+    BOOST_REQUIRE(writer.write(id));
+    BOOST_REQUIRE(writer.write(nameLength));
+    BOOST_REQUIRE(writer.write(category));
+    BOOST_REQUIRE(writer.write(typeId));
+    BOOST_REQUIRE(writer.write(subtypeId));
+    BOOST_REQUIRE(writer.write(faction));
+    BOOST_REQUIRE(writer.write(posX));
+    BOOST_REQUIRE(writer.write(posY));
+    BOOST_REQUIRE(writer.write(relationScore));
+    BOOST_REQUIRE(writer.write(hasNeed));
+    BOOST_REQUIRE(writer.write(needPressure));
+    stampSaveHeader(file, 4, dataStart);
+}
+
+void writeVersion5ActorDeadBit(const std::string& fileName, const Player& player,
+    const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+    uint8_t dead) {
+    const std::string fullPath = "tests/test_data/game_saves/" + fileName;
+    std::filesystem::create_directories("tests/test_data/game_saves");
+    std::ofstream file(fullPath, std::ios::binary | std::ios::out);
+    BOOST_REQUIRE(file.is_open());
+    file.seekp(sizeof(SaveGameHeader));
+    const std::streampos dataStart = file.tellp();
+    BinarySerial::Writer writer(file);
+    BOOST_REQUIRE(writer.writeSerializable(player.getPosition()));
+    BOOST_REQUIRE(writer.writeString(player.getTextureID()));
+    BOOST_REQUIRE(writer.writeString(player.getCurrentStateName()));
+    BOOST_REQUIRE(writer.writeString("current_level_id"));
+    writeDiscoveryTail(file, writer, discovery);
+    writeStandingTail(writer, standing);
+    BOOST_REQUIRE(writer.writeString(std::string("generated_99")));
+    const uint32_t recordCount = 1;
+    BOOST_REQUIRE(writer.write(recordCount));
+    const uint32_t id = 7;
+    const uint8_t nameLength = 0;
+    const uint8_t category = static_cast<uint8_t>(CreatureCategory::Animal);
+    const uint8_t typeId = 1;
+    const uint8_t subtypeId = 2;
+    const uint8_t faction = 15;
+    const float posX = 40.0f;
+    const float posY = 72.0f;
+    const int8_t relationScore = -50;
+    const uint8_t hasNeed = 0;
+    BOOST_REQUIRE(writer.write(id));
+    BOOST_REQUIRE(writer.write(nameLength));
+    BOOST_REQUIRE(writer.write(category));
+    BOOST_REQUIRE(writer.write(typeId));
+    BOOST_REQUIRE(writer.write(subtypeId));
+    BOOST_REQUIRE(writer.write(faction));
+    BOOST_REQUIRE(writer.write(posX));
+    BOOST_REQUIRE(writer.write(posY));
+    BOOST_REQUIRE(writer.write(relationScore));
+    BOOST_REQUIRE(writer.write(hasNeed));
+    BOOST_REQUIRE(writer.write(dead));
+    stampSaveHeader(file, 5, dataStart);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion5SaveLoadRoundTripsDeadBit) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    VoidLight::WorldData world;
+    world.worldId = "generated_99";
+    world.allocateDiscovery(32, 32);
+    BOOST_REQUIRE(world.markExploredNeighborhood(8, 8));
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    discovery.chunksX = static_cast<uint16_t>(world.discoveryChunksX);
+    discovery.chunksY = static_cast<uint16_t>(world.discoveryChunksY);
+    discovery.bytes = world.discovery;
+
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    TrackedActorSaveRecord wolf{};
+    wolf.id = 7;
+    wolf.category = static_cast<uint8_t>(CreatureCategory::Animal);
+    wolf.dead = 1;
+    actors.records.push_back(wolf);
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice25_dead.dat", player, discovery, standing, actors));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    BOOST_REQUIRE(saves.load("slice25_dead.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors));
+    BOOST_REQUIRE_EQUAL(loadedActors.records.size(), 1u);
+    BOOST_CHECK_EQUAL(loadedActors.records[0].id, 7u);
+    BOOST_CHECK_EQUAL(loadedActors.records[0].dead, 1);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion4ActorBlobLoadsWithDeadZero) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    VoidLight::WorldData world;
+    world.worldId = "generated_99";
+    world.allocateDiscovery(32, 32);
+    BOOST_REQUIRE(world.markExploredNeighborhood(8, 8));
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    discovery.chunksX = static_cast<uint16_t>(world.discoveryChunksX);
+    discovery.chunksY = static_cast<uint16_t>(world.discoveryChunksY);
+    discovery.bytes = world.discovery;
+
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion4CompleteActorRecord("slice25_v4.dat", source, discovery, standing);
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    BOOST_REQUIRE(saves.load("slice25_v4.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors));
+    BOOST_REQUIRE_EQUAL(loadedActors.records.size(), 1u);
+    BOOST_CHECK_EQUAL(loadedActors.records[0].id, 7u);
+    BOOST_CHECK_CLOSE(loadedActors.records[0].needPressure, 0.8f, 0.001f);
+    BOOST_CHECK_EQUAL(loadedActors.records[0].dead, 0);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion5DeadBitOtherThanZeroOrOneFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    VoidLight::WorldData world;
+    world.worldId = "generated_99";
+    world.allocateDiscovery(32, 32);
+    BOOST_REQUIRE(world.markExploredNeighborhood(8, 8));
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    discovery.chunksX = static_cast<uint16_t>(world.discoveryChunksX);
+    discovery.chunksY = static_cast<uint16_t>(world.discoveryChunksY);
+    discovery.bytes = world.discovery;
+
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion5ActorDeadBit("slice25_baddead.dat", source, discovery, standing, 2);
+
+    Player loaded;
+    loaded.setPosition(Vector2D(4.0f, 5.0f));
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    BOOST_CHECK(!saves.load("slice25_baddead.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors));
+    BOOST_CHECK_CLOSE(loaded.getPosition().getX(), 4.0f, 0.001f);
+    BOOST_CHECK_CLOSE(loaded.getPosition().getY(), 5.0f, 0.001f);
 }

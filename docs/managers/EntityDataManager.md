@@ -354,7 +354,7 @@ restore paths. Significance `1` is tracked (`isTrackedActor`). Significance
 other than 1 and a live duplicate id are rejected. A nonzero restore id is
 stored and advances `m_nextActorId` to at least `assignedId + 1`
 (`src/managers/EntityDataManager.cpp:3719-3731`). Slice 20 saves tracked
-identity in the version-4 actor tail; capture reads this sidecar, and
+identity in the version-5 actor tail; capture reads this sidecar, and
 restore passes the saved spec into the factories
 ([World Population](../world/WorldPopulation.md),
 [SaveGameManager](SaveGameManager.md)). `createNPCWithRaceClass`,
@@ -368,7 +368,7 @@ mirrors `getBackgroundIndices()`.
 
 Id-to-name lookups are storage only. Each returns the registry name, or an
 empty `string_view` when the id is out of range or the slot is empty
-(`src/managers/EntityDataManager.cpp:1192-1231`):
+(`src/managers/EntityDataManager.cpp:1259-1298`):
 
 ```cpp
 std::string_view getRaceName(uint32_t id) const;
@@ -380,6 +380,80 @@ std::string_view getAnimalRoleName(uint32_t id) const;
 ```
 
 Restore uses those names to call the factories. EDM does not apply restore.
+
+### Death facts
+
+EDM stores two death facts and decides neither hunger nor restore policy.
+`DeathRecord` is the short-lived hunt/read fact. `DeadTrackedActor` is the
+session skip snapshot for a tracked id. Neither is an entity, a harvestable,
+or a field on `EntityHotData`.
+
+```cpp
+inline constexpr float DEATH_RECORD_LIFETIME_SECONDS = 30.0f;
+
+struct DeathRecord {
+    uint32_t id{0};          // ActorIdentity::id, or 0 if anonymous
+    uint8_t category{0};
+    uint8_t typeId{0};
+    uint8_t consumed{0};
+    float posX{0.0f};
+    float posY{0.0f};
+    float time{0.0f};        // GameTimeManager::getTotalGameTimeSeconds()
+};
+
+struct DeadTrackedActor {
+    uint32_t id{0};
+    uint8_t nameLength{0};
+    std::array<char, 32> name{};
+    uint8_t category{0};
+    uint8_t typeId{0};
+    uint8_t subtypeId{0};
+    uint8_t faction{0};
+    float posX{0.0f};
+    float posY{0.0f};
+};
+```
+
+```cpp
+void recordNpcDeath(size_t edmIndex, float gameTime);
+void tickDeathRecords(float gameTime);
+void clearDeathRecords();
+void consumeDeathRecord(size_t recordIndex);
+[[nodiscard]] std::span<const DeathRecord> deathRecords() const noexcept;
+[[nodiscard]] bool isTrackedActorDead(uint32_t id) const noexcept;
+[[nodiscard]] std::span<const DeadTrackedActor> deadTrackedActors() const noexcept;
+void clearDeadTrackedActors();
+```
+
+`recordNpcDeath` is main thread. It reads identity, category, type, subtype,
+faction, name, and position from the live NPC slot, writes one `DeathRecord`,
+and, when that slot is a tracked actor with a nonzero id that is not already
+in the dead-id list, appends a `DeadTrackedActor` snapshot. An anonymous
+victim writes `id == 0` and does not gain a dead-id entry. A non-NPC index
+is a no-op. `EventManager::commitPreparedCombatEvent` is the writer, on
+lethal NPC combat after `FLAG_ALIVE` is cleared and before queued destroy
+([EventManager](../events/EventManager.md)). Player death writes no record.
+Unload destroy and `clearPopulatedNpcs` write no death.
+
+Hunt records expire when `gameTime - record.time >= 30`. `tickDeathRecords`
+is main thread and idempotent. `AIManager::update` and
+`BackgroundSimulationManager::update` call it at entry
+([AIManager](../ai/AIManager.md),
+[BackgroundSimulationManager](BackgroundSimulationManager.md)). Consume
+sets `consumed = 1` and erases that record. Public
+`WorldManager::unloadWorld` calls `clearDeathRecords()` after
+`processDestructionQueue` ([WorldManager](WorldManager.md)).
+`prepareForStateTransition()` and `clean()` clear hunt records with entity
+storage.
+
+`DeadTrackedActor` survives hunt-record expiry and `unloadWorld`, so restore
+can still skip a living save after the hunt record is gone. Lookup by id is
+a linear scan; `id == 0` is not dead. Dead-id facts clear with actor-id
+reset in `clearAllEntityStorage` (`m_nextActorId = 1`) and in `clean()`.
+`WorldManager::loadNewWorld` with `populate = true` calls
+`clearDeadTrackedActors()` after the world is current. Restore tests use
+`populate = false` and keep the set. EDM does not drop hunger, skip restore,
+or spawn loot.
 
 ### Creature composition registries
 

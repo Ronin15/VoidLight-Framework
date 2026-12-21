@@ -954,6 +954,32 @@ public:
     [[nodiscard]] uint64_t actorIdentityEpoch() const noexcept { return m_actorIdentityEpoch; }
 
     // ========================================================================
+    // DEATH FACTS
+    // Storage only. Hunt consume, restore skip, and hunger drop stay with
+    // their owners. Hunt records expire; tracked dead-id facts survive unload.
+    // ========================================================================
+
+    /**
+     * @brief Record a lethal NPC death. Main thread. Reads identity, category,
+     *        type, subtype, faction, name, and position from the live slot.
+     */
+    void recordNpcDeath(size_t edmIndex, float gameTime);
+
+    /**
+     * @brief Drop hunt records whose age is at least
+     *        DEATH_RECORD_LIFETIME_SECONDS. Main thread. Idempotent.
+     */
+    void tickDeathRecords(float gameTime);
+
+    void clearDeathRecords();
+    void consumeDeathRecord(size_t recordIndex);
+    [[nodiscard]] std::span<const DeathRecord> deathRecords() const noexcept;
+
+    [[nodiscard]] bool isTrackedActorDead(uint32_t id) const noexcept;
+    [[nodiscard]] std::span<const DeadTrackedActor> deadTrackedActors() const noexcept;
+    void clearDeadTrackedActors();
+
+    // ========================================================================
     // PLAYER CREATURE RELATION SIDECAR ACCESS (SparseSidecar<PlayerCreatureRelation>)
     // Storage only. Seed, clamp, thresholds, and incident deltas are AIManager.
     // ========================================================================
@@ -1542,6 +1568,8 @@ private:
     SparseSidecar<ActorIdentity> m_actorIdentity;
     uint32_t m_nextActorId{1};
     uint64_t m_actorIdentityEpoch{0};
+    std::vector<DeathRecord> m_deathRecords;
+    std::vector<DeadTrackedActor> m_deadTrackedActors;
     // Per-creature player score. Entries created by AIManager seed on assign.
     SparseSidecar<PlayerCreatureRelation> m_playerCreatureRelation;
 

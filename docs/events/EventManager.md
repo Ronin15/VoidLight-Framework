@@ -160,7 +160,7 @@ EventManager::Instance().spawnMerchant(
 3. apply health reduction to `CharacterData`
 4. apply knockback through EDM `SparseSidecar<KnockbackData>`
 5. record NPC combat memory data through `EntityDataManager::recordCombatEvent()`
-6. mark lethal results and destroy non-player targets when needed
+6. mark lethal results and clear `FLAG_ALIVE`. On a lethal NPC target, `commitPreparedCombatEvent` calls `EntityDataManager::recordNpcDeath` with the current game time while the slot is still present, then destroys non-player targets when needed. Player death writes no death record.
 7. update the `DamageEvent` with remaining health and lethality
 8. dispatch subscribed combat handlers after the built-in processing step
 

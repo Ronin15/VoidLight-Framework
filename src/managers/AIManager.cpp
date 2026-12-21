@@ -478,6 +478,9 @@ void AIManager::update(float deltaTime) {
 
     tickFactionStanceRecovery();
 
+    EntityDataManager::Instance().tickDeathRecords(
+        GameTimeManager::Instance().getTotalGameTimeSeconds());
+
     // Early exit if no AI-managed entities (e.g., just player with no NPCs)
     // This avoids all setup overhead when there's no behavior work to do
     if (m_storage.edmIndices.empty()) {
@@ -725,6 +728,14 @@ void AIManager::update(float deltaTime) {
         commitQueuedHarvests();
         commitQueuedBehaviorTransitions();
         commitQueuedBehaviorMessages();
+
+        if (!edm.deathRecords().empty()) {
+            for (size_t hunterIdx : edm.getActiveIndices()) {
+                if (edm.hasNpcNeed(hunterIdx) && Behaviors::huntReady(hunterIdx)) {
+                    (void)Behaviors::tryConsumeFreshPreyDeath(hunterIdx);
+                }
+            }
+        }
 
         m_frameCounter.fetch_add(1, std::memory_order_relaxed);
 

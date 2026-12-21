@@ -903,6 +903,9 @@ void EventManager::commitPreparedCombatEvent(const PendingDispatch& pendingDispa
 
     if (wasLethal) {
         hotData.flags &= ~EntityHotData::FLAG_ALIVE;
+        if (targetIsNPC) {
+            edm.recordNpcDeath(targetIdx, gameTime);
+        }
         if (destroyOnLethal) {
             edm.destroyEntity(targetHandle);
         }

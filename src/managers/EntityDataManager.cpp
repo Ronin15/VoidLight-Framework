@@ -442,6 +442,8 @@ void EntityDataManager::clearAllEntityStorage() {
     // Transient state sidecars — must be reset alongside m_hotData.
     for (const auto& hook : m_sidecarResetHooks) hook();
     m_nextActorId = 1;
+    m_deathRecords.clear();
+    m_deadTrackedActors.clear();
 
     // Type-specific free-lists
     m_freeCharacterSlots.clear();
@@ -3837,6 +3839,106 @@ const SparseSidecar<ActorIdentity>& EntityDataManager::actorIdentitySidecar() co
 bool EntityDataManager::isTrackedActor(size_t edmIndex) const noexcept {
     const ActorIdentity* identity = m_actorIdentity.get(static_cast<uint32_t>(edmIndex));
     return identity != nullptr && identity->significance == ActorIdentity::SIGNIFICANCE_TRACKED;
+}
+
+void EntityDataManager::recordNpcDeath(size_t edmIndex, float gameTime) {
+    if (edmIndex >= m_hotData.size()) {
+        return;
+    }
+    const EntityHotData& hot = m_hotData[edmIndex];
+    if (hot.kind != EntityKind::NPC) {
+        return;
+    }
+
+    const CharacterData& character = getCharacterDataByIndex(edmIndex);
+    const Vector2D& position = getTransformByIndex(edmIndex).position;
+
+    DeathRecord record{};
+    record.category = static_cast<uint8_t>(character.category);
+    record.typeId = character.typeId;
+    record.consumed = 0;
+    record.posX = position.getX();
+    record.posY = position.getY();
+    record.time = gameTime;
+
+    if (const ActorIdentity* identity = getActorIdentity(edmIndex)) {
+        record.id = identity->id;
+        if (identity->significance == ActorIdentity::SIGNIFICANCE_TRACKED &&
+            identity->id != 0 && !isTrackedActorDead(identity->id)) {
+            if (m_deadTrackedActors.capacity() == 0) {
+                m_deadTrackedActors.reserve(16);
+            }
+            DeadTrackedActor snapshot{};
+            snapshot.id = identity->id;
+            snapshot.nameLength = identity->nameLength;
+            snapshot.name = identity->name;
+            snapshot.category = record.category;
+            snapshot.typeId = record.typeId;
+            snapshot.subtypeId = character.subtypeId;
+            snapshot.faction = character.faction;
+            snapshot.posX = record.posX;
+            snapshot.posY = record.posY;
+            m_deadTrackedActors.push_back(snapshot);
+        }
+    }
+
+    if (m_deathRecords.capacity() == 0) {
+        m_deathRecords.reserve(16);
+    }
+    m_deathRecords.push_back(record);
+}
+
+void EntityDataManager::tickDeathRecords(float gameTime) {
+    if (m_deathRecords.empty()) {
+        return;
+    }
+    size_t write = 0;
+    for (size_t i = 0; i < m_deathRecords.size(); ++i) {
+        if (gameTime - m_deathRecords[i].time >= DEATH_RECORD_LIFETIME_SECONDS) {
+            continue;
+        }
+        if (write != i) {
+            m_deathRecords[write] = m_deathRecords[i];
+        }
+        ++write;
+    }
+    m_deathRecords.resize(write);
+}
+
+void EntityDataManager::clearDeathRecords() {
+    m_deathRecords.clear();
+}
+
+void EntityDataManager::consumeDeathRecord(size_t recordIndex) {
+    if (recordIndex >= m_deathRecords.size()) {
+        return;
+    }
+    m_deathRecords[recordIndex].consumed = 1;
+    m_deathRecords.erase(m_deathRecords.begin() + recordIndex);
+}
+
+std::span<const DeathRecord> EntityDataManager::deathRecords() const noexcept {
+    return m_deathRecords;
+}
+
+bool EntityDataManager::isTrackedActorDead(uint32_t id) const noexcept {
+    if (id == 0) {
+        return false;
+    }
+    for (const DeadTrackedActor& dead : m_deadTrackedActors) {
+        if (dead.id == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::span<const DeadTrackedActor> EntityDataManager::deadTrackedActors() const noexcept {
+    return m_deadTrackedActors;
+}
+
+void EntityDataManager::clearDeadTrackedActors() {
+    m_deadTrackedActors.clear();
 }
 
 // ============================================================================

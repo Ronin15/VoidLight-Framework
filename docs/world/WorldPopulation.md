@@ -91,7 +91,7 @@ assigned id). `spawnNpc` does not pass identity into the factory. Empty
 `assignBehavior` after the identity write. Direct factory callers stay
 anonymous unless they pass an identity spec. Restore does not call
 `spawnNpc`: that helper assigns a new id (`src/world/NpcSpawn.cpp:27-29`).
-Tracked identity is saved in the version-4 actor tail
+Tracked identity is saved in the version-5 actor tail
 ([SaveGameManager](../managers/SaveGameManager.md)).
 `.cursor/rules/managers.mdc` still says EDM is storage-only; spawn
 assignment has not been peeled out of create yet.
@@ -166,22 +166,29 @@ rabbit stay 0 Hz. A later caller may still pass an identity into
 
 `VoidLight::captureTrackedActors(worldId)` walks live `ActorIdentity`
 owners on the main thread and fills a `TrackedActorSaveBlob`
-(`src/world/WorldPopulation.cpp:403-453`). For each live tracked actor it
+(`src/world/WorldPopulation.cpp:403-481`). For each live tracked actor it
 copies id, name, category, type ids, faction, and position. `hasNeed` is 1
 and `needPressure` is the need sidecar when an entry exists; otherwise
 `hasNeed` is 0. Wildlife (`Monster` / `Animal`) store
 `AIManager::getPlayerCreatureScore`. A humanoid stores
 `AIManager::getPlayerStanding` for that faction when a live player exists,
-otherwise 0. Anonymous creatures have no sidecar entry and are not
-captured. Follow targets, scarcity goals, role-schedule bias, inventories,
-health, and behavior snapshots are not captured. `TrackedActorSaveRecord`
-has no Follow target field.
+otherwise 0. `dead` is 0 while that slot is alive, and 1 when the slot is
+still present and `!isAlive()`. After those live rows, capture appends a
+`dead = 1` record from each `DeadTrackedActor` snapshot whose id is not
+already in the blob. Anonymous creatures have no sidecar entry and are not
+captured. Anonymous deaths are not captured. Follow targets, scarcity
+goals, role-schedule bias, inventories, health, and behavior snapshots are
+not captured. `TrackedActorSaveRecord` has no Follow target field.
 
 `VoidLight::restoreTrackedActors(blob, currentWorldId, outHandles)` runs on
-the main thread, once, before populate (`:455-545`). `outHandles` is
+the main thread, once, before populate (`:483-589`). `outHandles` is
 cleared, then filled. Empty `blob.worldId`, or a mismatch with
 `currentWorldId`, restores nothing. A record whose Slice 13 id is already
-live is skipped. Type names come from EDM id-to-name lookups
+live is skipped. Restore also skips `record.dead == 1`,
+`edm.isTrackedActorDead(record.id)`, and a live `DeathRecord` with that
+nonzero id. A villager with `dead == 0` and no dead-id fact still restores.
+A living save of someone who later dies stays skipped because the session
+dead-id fact survives `unloadWorld`. Type names come from EDM id-to-name lookups
 (`getRaceName` / `getClassName`, `getMonsterTypeName` /
 `getMonsterVariantName`, `getSpeciesName` / `getAnimalRoleName`). An
 unknown type or subtype skips that record. Recreate uses
@@ -198,7 +205,8 @@ which auto-registers Follow; `AIManager::assignBehavior` then
 recomputes the nearest same-species Adult or Alpha within 512 px. The
 leader id is not in the blob. A restored villager does not gain a Follow
 `lastTarget` from that rule. The next selector tick after publish applies
-the live period bias. This restore recreates every record.
+the live period bias. Restore recreates a living saved record that is not
+skipped by the dead bit, the session dead-id fact, or a live death record.
 
 Save-load caller order (tests now; production later):
 

@@ -23,7 +23,9 @@
 #include "entities/Entity.hpp" // For AnimationConfig
 #include "entities/EntityHandle.hpp"
 #include "entities/Player.hpp"
+#include "events/EntityEvents.hpp"
 #include "utils/Vector2D.hpp"
+#include <memory>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -2230,6 +2232,108 @@ BOOST_AUTO_TEST_CASE(TestNonPredatorAnimalHasNoNeedOnCoarseStep) {
 
     cleanEncounterManagers();
     edm->destroyEntity(deer);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestCoarseHungryWolfConsumesFreshDeerDeath) {
+    initEncounterManagers();
+
+    EntityHandle wolf = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1600.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm->getIndex(wolf);
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfIdx));
+    edm->setNpcNeedPressure(wolfIdx, 1.0f);
+    pinMoveSpeed(*edm, wolfIdx, 0.0f);
+    const size_t droppedBefore = edm->getEntityCount(EntityKind::DroppedItem);
+
+    Player player;
+    const EntityHandle playerHandle = player.getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, deer, 10000.0f);
+    EventManager::Instance().dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(hit->wasLethal());
+    edm->processDestructionQueue();
+    BOOST_REQUIRE(!edm->deathRecords().empty());
+
+    forceFarTiers(*bgsm);
+    runFarSecond(*bgsm);
+
+    BOOST_CHECK_EQUAL(edm->getNpcNeedPressure(wolfIdx), 0.0f);
+    BOOST_CHECK_EQUAL(edm->getEntityCount(EntityKind::DroppedItem), droppedBefore);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(wolf);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestTwoCoarseHungryWolvesConsumeOneDeerDeath) {
+    initEncounterManagers();
+
+    constexpr size_t kThreadedWorkload = 100;
+    primeBackgroundThreadingDecision(kThreadedWorkload);
+
+    std::vector<EntityHandle> guards;
+    guards.reserve(kThreadedWorkload - 2);
+    for (size_t i = 0; i < kThreadedWorkload - 2; ++i) {
+        EntityHandle guard = VoidLight::spawnNpc(
+            Vector2D(2200.0f, static_cast<float>(i) * 8.0f), "Human", "Guard");
+        BOOST_REQUIRE(guard.isValid());
+        pinMoveSpeed(*edm, edm->getIndex(guard), 0.0f);
+        guards.push_back(guard);
+    }
+
+    EntityHandle wolfA = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle wolfB = VoidLight::spawnAnimal(Vector2D(1550.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1600.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolfA.isValid());
+    BOOST_REQUIRE(wolfB.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfAIdx = edm->getIndex(wolfA);
+    const size_t wolfBIdx = edm->getIndex(wolfB);
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfAIdx));
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfBIdx));
+    edm->setNpcNeedPressure(wolfAIdx, 1.0f);
+    edm->setNpcNeedPressure(wolfBIdx, 1.0f);
+    pinMoveSpeed(*edm, wolfAIdx, 0.0f);
+    pinMoveSpeed(*edm, wolfBIdx, 0.0f);
+    const size_t droppedBefore = edm->getEntityCount(EntityKind::DroppedItem);
+
+    Player player;
+    const EntityHandle playerHandle = player.getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, deer, 10000.0f);
+    EventManager::Instance().dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(hit->wasLethal());
+    edm->processDestructionQueue();
+    BOOST_REQUIRE(!edm->deathRecords().empty());
+
+    forceFarTiers(*bgsm);
+    runFarSecond(*bgsm);
+
+    BOOST_CHECK(bgsm->getPerfStats().lastWasThreaded);
+    const float pressureA = edm->getNpcNeedPressure(wolfAIdx);
+    const float pressureB = edm->getNpcNeedPressure(wolfBIdx);
+    const bool aSated = pressureA == 0.0f;
+    const bool bSated = pressureB == 0.0f;
+    BOOST_CHECK(aSated != bSated);
+    if (aSated) {
+        BOOST_CHECK_GE(pressureB, Behaviors::FORAGE_ENTER_THRESHOLD);
+    } else {
+        BOOST_CHECK_GE(pressureA, Behaviors::FORAGE_ENTER_THRESHOLD);
+    }
+    BOOST_CHECK(edm->deathRecords().empty());
+    BOOST_CHECK_EQUAL(edm->getEntityCount(EntityKind::DroppedItem), droppedBefore);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(wolfA);
+    edm->destroyEntity(wolfB);
+    for (const EntityHandle& guard : guards) {
+        edm->destroyEntity(guard);
+    }
     edm->processDestructionQueue();
 }
 

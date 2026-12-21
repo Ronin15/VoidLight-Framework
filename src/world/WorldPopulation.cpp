@@ -447,6 +447,34 @@ TrackedActorSaveBlob captureTrackedActors(const std::string& worldId) {
         } else if (playerLive) {
             record.relationScore = ai.getPlayerStanding(player, character.faction);
         }
+        record.dead = edm.getHotDataByIndex(edmIndex).isAlive() ? 0 : 1;
+        blob.records.push_back(record);
+    }
+
+    auto idAlreadyCaptured = [&blob](uint32_t id) {
+        for (const TrackedActorSaveRecord& record : blob.records) {
+            if (record.id == id) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (const DeadTrackedActor& dead : edm.deadTrackedActors()) {
+        if (dead.id == 0 || idAlreadyCaptured(dead.id)) {
+            continue;
+        }
+        TrackedActorSaveRecord record{};
+        record.id = dead.id;
+        record.nameLength = dead.nameLength;
+        record.name = dead.name;
+        record.category = dead.category;
+        record.typeId = dead.typeId;
+        record.subtypeId = dead.subtypeId;
+        record.faction = dead.faction;
+        record.posX = dead.posX;
+        record.posY = dead.posY;
+        record.dead = 1;
         blob.records.push_back(record);
     }
     return blob;
@@ -474,8 +502,24 @@ void restoreTrackedActors(const TrackedActorSaveBlob& blob,
         return false;
     };
 
+    auto hasLiveDeathRecord = [&edm](uint32_t id) {
+        if (id == 0) {
+            return false;
+        }
+        for (const DeathRecord& death : edm.deathRecords()) {
+            if (death.id == id) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     for (const TrackedActorSaveRecord& record : blob.records) {
         if (record.id == 0 || idIsLive(record.id)) {
+            continue;
+        }
+        if (record.dead == 1 || edm.isTrackedActorDead(record.id) ||
+            hasLiveDeathRecord(record.id)) {
             continue;
         }
 

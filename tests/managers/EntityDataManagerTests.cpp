@@ -14,11 +14,16 @@
 #include "managers/CollisionManager.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/EventManager.hpp"
+#include "managers/GameTimeManager.hpp"
 #include "managers/PathfinderManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
+#include "managers/WorldManager.hpp"
 #include "entities/Entity.hpp" // For AnimationConfig
 #include "entities/EntityHandle.hpp"
+#include "entities/Player.hpp"
+#include "events/EntityEvents.hpp"
 #include "utils/Vector2D.hpp"
+#include <memory>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -1971,6 +1976,118 @@ BOOST_AUTO_TEST_CASE(TestPlayerCreatureRelationSidecarLifetime) {
     edm->prepareForStateTransition();
     BOOST_CHECK(!edm->hasPlayerCreatureRelation(againIdx));
     BOOST_CHECK_EQUAL(edm->playerCreatureRelationSidecar().activeCount(), 0u);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_FIXTURE_TEST_SUITE(DeathFactTests, EntityDataManagerTestFixture)
+
+BOOST_AUTO_TEST_CASE(TestLethalNpcDeathWritesDeathRecord) {
+    BOOST_REQUIRE(GameTimeManager::Instance().init());
+    auto& eventMgr = EventManager::Instance();
+    Player player;
+    player.setPosition(Vector2D(0.0f, 0.0f));
+    const EntityHandle playerHandle = player.getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+
+    ActorIdentitySpec spec{};
+    spec.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+    EntityHandle wolf = edm->createAnimal(Vector2D(40.0f, 72.0f), "Wolf", "Adult",
+        Sex::Unknown, 0xFF, spec);
+    BOOST_REQUIRE(wolf.isValid());
+    const size_t wolfIdx = edm->getIndex(wolf);
+    BOOST_REQUIRE_NE(wolfIdx, SIZE_MAX);
+    const ActorIdentity* identity = edm->getActorIdentity(wolfIdx);
+    BOOST_REQUIRE(identity != nullptr);
+    const uint32_t wolfId = identity->id;
+    const CharacterData& character = edm->getCharacterDataByIndex(wolfIdx);
+    const Vector2D position = edm->getTransformByIndex(wolfIdx).position;
+    const float deathTime = GameTimeManager::Instance().getTotalGameTimeSeconds();
+    const size_t droppedBefore = edm->getEntityCount(EntityKind::DroppedItem);
+
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, wolf, 10000.0f);
+    eventMgr.dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_CHECK(hit->wasLethal());
+
+    BOOST_REQUIRE_EQUAL(edm->deathRecords().size(), 1u);
+    const DeathRecord& record = edm->deathRecords()[0];
+    BOOST_CHECK_EQUAL(record.id, wolfId);
+    BOOST_CHECK_EQUAL(record.category, static_cast<uint8_t>(character.category));
+    BOOST_CHECK_EQUAL(record.typeId, character.typeId);
+    BOOST_CHECK_CLOSE(record.posX, position.getX(), 0.001f);
+    BOOST_CHECK_CLOSE(record.posY, position.getY(), 0.001f);
+    BOOST_CHECK_CLOSE(record.time, deathTime, 0.001f);
+    BOOST_CHECK_EQUAL(record.consumed, 0);
+    BOOST_CHECK(edm->isTrackedActorDead(wolfId));
+    BOOST_CHECK_EQUAL(edm->getEntityCount(EntityKind::DroppedItem), droppedBefore);
+
+    edm->tickDeathRecords(deathTime + DEATH_RECORD_LIFETIME_SECONDS);
+    BOOST_CHECK(edm->deathRecords().empty());
+    BOOST_CHECK(edm->isTrackedActorDead(wolfId));
+}
+
+BOOST_AUTO_TEST_CASE(TestUnloadClearsHuntRecordsKeepsDeadTrackedId) {
+    BOOST_REQUIRE(GameTimeManager::Instance().init());
+    BOOST_REQUIRE(WorldManager::Instance().init());
+    auto& eventMgr = EventManager::Instance();
+    Player player;
+    const EntityHandle playerHandle = player.getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+
+    ActorIdentitySpec spec{};
+    spec.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+    EntityHandle wolf = edm->createAnimal(Vector2D(40.0f, 72.0f), "Wolf", "Adult",
+        Sex::Unknown, 0xFF, spec);
+    BOOST_REQUIRE(wolf.isValid());
+    const uint32_t wolfId = edm->getActorIdentity(edm->getIndex(wolf))->id;
+
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, wolf, 10000.0f);
+    eventMgr.dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE_EQUAL(edm->deathRecords().size(), 1u);
+    BOOST_REQUIRE(edm->isTrackedActorDead(wolfId));
+
+    WorldManager::Instance().unloadWorld();
+    BOOST_CHECK(edm->deathRecords().empty());
+    BOOST_CHECK(edm->isTrackedActorDead(wolfId));
+    BOOST_REQUIRE_EQUAL(edm->deadTrackedActors().size(), 1u);
+    BOOST_CHECK_EQUAL(edm->deadTrackedActors()[0].id, wolfId);
+
+    WorldManager::Instance().clean();
+}
+
+BOOST_AUTO_TEST_CASE(TestAnonymousDeathExpiresWithoutDeadTrackedId) {
+    BOOST_REQUIRE(GameTimeManager::Instance().init());
+    auto& eventMgr = EventManager::Instance();
+    Player player;
+    const EntityHandle playerHandle = player.getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+
+    EntityHandle deer = edm->createAnimal(Vector2D(20.0f, 20.0f), "Deer", "Adult");
+    BOOST_REQUIRE(deer.isValid());
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE(!edm->hasActorIdentity(deerIdx));
+    const CharacterData& character = edm->getCharacterDataByIndex(deerIdx);
+    const float deathTime = GameTimeManager::Instance().getTotalGameTimeSeconds();
+    const size_t droppedBefore = edm->getEntityCount(EntityKind::DroppedItem);
+
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, deer, 10000.0f);
+    eventMgr.dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_CHECK(hit->wasLethal());
+
+    BOOST_REQUIRE_EQUAL(edm->deathRecords().size(), 1u);
+    BOOST_CHECK_EQUAL(edm->deathRecords()[0].id, 0u);
+    BOOST_CHECK_EQUAL(edm->deathRecords()[0].category,
+        static_cast<uint8_t>(character.category));
+    BOOST_CHECK_EQUAL(edm->deathRecords()[0].typeId, character.typeId);
+    BOOST_CHECK(edm->deadTrackedActors().empty());
+    BOOST_CHECK_EQUAL(edm->getEntityCount(EntityKind::DroppedItem), droppedBefore);
+
+    edm->tickDeathRecords(deathTime + DEATH_RECORD_LIFETIME_SECONDS);
+    BOOST_CHECK(edm->deathRecords().empty());
+    BOOST_CHECK(edm->deadTrackedActors().empty());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

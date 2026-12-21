@@ -6561,6 +6561,114 @@ BOOST_AUTO_TEST_CASE(TestActiveHuntHitDropsWolfPressure) {
     edm.processDestructionQueue();
 }
 
+BOOST_AUTO_TEST_CASE(TestHungryWolfConsumesFreshDeerDeath) {
+    auto& edm = EntityDataManager::Instance();
+    playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+    AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+
+    const Vector2D wolfPos(200.0f, 200.0f);
+    const Vector2D deerPos(230.0f, 200.0f);
+    const EntityHandle wolf = VoidLight::spawnAnimal(wolfPos, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerPos, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    BOOST_REQUIRE(edm.hasNpcNeed(wolfIdx));
+    edm.setNpcNeedPressure(wolfIdx, 1.0f);
+    BOOST_REQUIRE_GE(edm.getNpcNeedPressure(wolfIdx), Behaviors::FORAGE_ENTER_THRESHOLD);
+    edm.getCharacterDataByIndex(wolfIdx).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(wolfIdx)) {
+        edm.getBehaviorData(wolfIdx).moveSpeed = 0.0f;
+    }
+    const size_t droppedBefore = edm.getEntityCount(EntityKind::DroppedItem);
+
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerEntity->getHandle(), deer, 10000.0f);
+    EventManager::Instance().dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(hit->wasLethal());
+    edm.processDestructionQueue();
+    BOOST_REQUIRE(!edm.deathRecords().empty());
+
+    updateAI(0.1f, wolfPos);
+    BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(wolfIdx), 0.0f);
+    BOOST_CHECK_EQUAL(edm.getEntityCount(EntityKind::DroppedItem), droppedBefore);
+
+    edm.destroyEntity(wolf);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestWolfOwnHuntKillDoesNotDropNeedTwice) {
+    auto& edm = EntityDataManager::Instance();
+    playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+    AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+
+    const Vector2D wolfPos(200.0f, 200.0f);
+    const Vector2D deerPos(230.0f, 200.0f);
+    const EntityHandle wolf = VoidLight::spawnAnimal(wolfPos, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerPos, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    BOOST_REQUIRE(edm.hasNpcNeed(wolfIdx));
+    edm.setNpcNeedPressure(wolfIdx, 1.0f);
+    const size_t droppedBefore = edm.getEntityCount(EntityKind::DroppedItem);
+
+    auto huntHit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, wolf, deer, 10.0f);
+    EventManager::Instance().dispatchEvent(huntHit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(!huntHit->wasLethal());
+    BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(wolfIdx), 0.0f);
+
+    auto killHit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, wolf, deer, 10000.0f);
+    EventManager::Instance().dispatchEvent(killHit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(killHit->wasLethal());
+    BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(wolfIdx), 0.0f);
+    edm.processDestructionQueue();
+
+    updateAI(0.0f, wolfPos);
+    BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(wolfIdx), 0.0f);
+    BOOST_CHECK_EQUAL(edm.getEntityCount(EntityKind::DroppedItem), droppedBefore);
+
+    edm.destroyEntity(wolf);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHungryWolfKeepsNeedAfterDeathExpires) {
+    auto& edm = EntityDataManager::Instance();
+    playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+    AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+
+    const Vector2D wolfPos(200.0f, 200.0f);
+    const Vector2D deerPos(230.0f, 200.0f);
+    const EntityHandle wolf = VoidLight::spawnAnimal(wolfPos, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerPos, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    BOOST_REQUIRE(edm.hasNpcNeed(wolfIdx));
+    edm.setNpcNeedPressure(wolfIdx, 1.0f);
+    edm.getCharacterDataByIndex(wolfIdx).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(wolfIdx)) {
+        edm.getBehaviorData(wolfIdx).moveSpeed = 0.0f;
+    }
+
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerEntity->getHandle(), deer, 10000.0f);
+    EventManager::Instance().dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(hit->wasLethal());
+    edm.processDestructionQueue();
+    BOOST_REQUIRE(!edm.deathRecords().empty());
+
+    GameTimeManager::Instance().update(DEATH_RECORD_LIFETIME_SECONDS);
+    updateAI(0.1f, wolfPos);
+    BOOST_CHECK(edm.deathRecords().empty());
+    BOOST_CHECK_GE(edm.getNpcNeedPressure(wolfIdx), Behaviors::FORAGE_ENTER_THRESHOLD);
+
+    edm.destroyEntity(wolf);
+    edm.processDestructionQueue();
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_FIXTURE_TEST_SUITE(CreatureHungerForageTests, ForageTestFixture)

@@ -114,7 +114,7 @@ class SaveGameManager {
 // Save file header - written at the beginning of each save file
 struct SaveGameHeader {
     char signature[9]{'F', 'O', 'R', 'G', 'E', 'S', 'A', 'V', 'E'}; // "FORGESAVE"
-    uint32_t version{4};                                              // Writer version; versions 1, 2, and 3 still load
+    uint32_t version{5};                                              // Writer version; versions 1, 2, 3, and 4 still load
     time_t timestamp{0};                                              // Save timestamp
     uint32_t dataSize{0};                                            // Size of data section
 };
@@ -137,9 +137,10 @@ struct PlayerStandingSaveBlob {
     std::array<int8_t, 16> scores{};
 };
 
-// Version-4 actor tail after standing. An empty worldId is what a two-,
+// Version-4/5 actor tail after standing. An empty worldId is what a two-,
 // three-, or four-argument save writes. SaveGameManager returns this blob;
 // it does not apply it to WorldManager, AIManager, EDM, or CreatureNeed.
+// Version 5 appends dead after needPressure. Version 4 loads with dead = 0.
 struct TrackedActorSaveRecord {
     uint32_t id{0};
     uint8_t nameLength{0};
@@ -153,6 +154,7 @@ struct TrackedActorSaveRecord {
     int8_t relationScore{0};
     uint8_t hasNeed{0};
     float needPressure{0.0f};
+    uint8_t dead{0};
 };
 
 struct TrackedActorSaveBlob {
@@ -178,7 +180,7 @@ struct SaveGameData {
 
 #### `bool save(const std::string& saveFileName, const Player& player)`
 
-Saves player data to a custom-named file. Writes version 4 with an empty discovery blob, an empty standing blob, and an empty actor blob.
+Saves player data to a custom-named file. Writes version 5 with an empty discovery blob, an empty standing blob, and an empty actor blob.
 
 **Parameters:**
 - `saveFileName`: Name of the save file (e.g., "my_save.dat")
@@ -198,7 +200,7 @@ if (saveManager.save("checkpoint1.dat", player)) {
 
 #### `bool load(const std::string& saveFileName, Player& player) const`
 
-Loads player data from a save file. A version-2, version-3, or version-4 discovery tail is read and discarded. A version-3 or version-4 standing tail is also read and discarded. A version-4 actor tail is read and discarded.
+Loads player data from a save file. A version-2, version-3, version-4, or version-5 discovery tail is read and discarded. A version-3, version-4, or version-5 standing tail is also read and discarded. A version-4 or version-5 actor tail is read and discarded.
 
 **Parameters:**
 - `saveFileName`: Name of the save file to load
@@ -220,7 +222,7 @@ if (saveManager.load("checkpoint1.dat", player)) {
 
 #### `bool saveToSlot(int slotNumber, const Player& player)`
 
-Saves player data to a numbered slot. Writes version 4 with an empty discovery blob, an empty standing blob, and an empty actor blob.
+Saves player data to a numbered slot. Writes version 5 with an empty discovery blob, an empty standing blob, and an empty actor blob.
 
 **Parameters:**
 - `slotNumber`: Slot number (must be >= 1)
@@ -243,7 +245,7 @@ if (saveManager.saveToSlot(5, player)) {
 
 #### `bool loadFromSlot(int slotNumber, Player& player)`
 
-Loads player data from a numbered slot. A version-2, version-3, or version-4 discovery tail is read and discarded. A version-3 or version-4 standing tail is also read and discarded. A version-4 actor tail is read and discarded.
+Loads player data from a numbered slot. A version-2, version-3, version-4, or version-5 discovery tail is read and discarded. A version-3, version-4, or version-5 standing tail is also read and discarded. A version-4 or version-5 actor tail is read and discarded.
 
 **Parameters:**
 - `slotNumber`: Slot number to load from (must be >= 1)
@@ -531,34 +533,36 @@ Each save file follows this format:
 ├── Level ID: String (length-prefixed)
 │   ├── Length: uint32_t (4 bytes)
 │   └── Data: char[] (variable)
-├── Discovery tail (versions 2, 3, and 4; absent in version 1)
+├── Discovery tail (versions 2, 3, 4, and 5; absent in version 1)
 │   ├── World id: length-prefixed string
 │   ├── chunksX, chunksY: uint16_t each
 │   └── byteCount: uint32_t, then that many packed discovery bytes
-├── Standing tail (versions 3 and 4; absent in versions 1 and 2)
+├── Standing tail (versions 3, 4, and 5; absent in versions 1 and 2)
 │   ├── World id: length-prefixed string
 │   ├── scoreCount: uint8_t (must be 16)
 │   └── scores: int8_t[16]
-└── Actor tail (version 4 only)
+└── Actor tail (versions 4 and 5)
     ├── World id: length-prefixed string
     ├── recordCount: uint32_t (0..256)
     └── records[recordCount]:
         id uint32_t (never 0), nameLength uint8_t (0..32), name bytes,
         category uint8_t, typeId uint8_t, subtypeId uint8_t, faction uint8_t,
         posX float, posY float, relationScore int8_t, hasNeed uint8_t (0 or 1),
-        needPressure float (written only when hasNeed == 1)
+        needPressure float (written only when hasNeed == 1),
+        dead uint8_t (version 5 only; always written; 0 or 1)
 ```
 
-A discovery blob larger than 65536 bytes fails `save`. `byteCount` above 65536 fails the load. Writers emit `scoreCount` 16. A version-3 or version-4 load with `scoreCount != 16`, or a truncated standing tail, fails. Save rejects `recordCount > 256`, `id == 0`, `nameLength > 32`, `hasNeed` other than 0 or 1, or a duplicate id. Load fails on those same record faults, on `recordCount > 256`, on `category > 2`, or on a truncated actor tail. A version-4 file with `recordCount == 0` loads. Versions 1, 2, 3, and 4 load. Any other version, including 5, fails before the player fields are applied. Load applies player fields only after the full slot is read, so a failed load leaves the pre-load player position. Callers honor the `false` return; a failed load may leave discovery, standing, or actor out-parameters partially filled.
+A discovery blob larger than 65536 bytes fails `save`. `byteCount` above 65536 fails the load. Writers emit `scoreCount` 16. A version-3, version-4, or version-5 load with `scoreCount != 16`, or a truncated standing tail, fails. Save rejects `recordCount > 256`, `id == 0`, `nameLength > 32`, `hasNeed` other than 0 or 1, `dead` other than 0 or 1, or a duplicate id. Load fails on those same record faults, on `recordCount > 256`, on `category > 2`, or on a truncated actor tail. A version-5 load fails when `dead` is not 0 or 1. A version-4 actor record loads with `dead = 0`. A version-4 or version-5 file with `recordCount == 0` loads. Versions 1, 2, 3, 4, and 5 load. Any other version fails before the player fields are applied. Load applies player fields only after the full slot is read, so a failed load leaves the pre-load player position. Callers honor the `false` return; a failed load may leave discovery, standing, or actor out-parameters partially filled.
 
 | Version | Player | Discovery blob | Standing blob | Actor blob |
 | --- | --- | --- | --- | --- |
 | 1 | loads | empty | empty (`worldId` empty, scores 0) | empty (`worldId` empty, no records) |
 | 2 | loads | required complete tail | empty | empty |
 | 3 | loads | required complete tail | required complete tail | empty |
-| 4 | loads | required complete tail | required complete tail | required complete actor tail |
+| 4 | loads | required complete tail | required complete tail | required complete actor tail; `dead` loads as 0 |
+| 5 | loads | required complete tail | required complete tail | required complete actor tail with `dead` |
 
-The two-argument `save` and `saveToSlot` write version 4 with empty discovery, standing, and actor blobs. The three-argument overloads write the discovery blob and empty standing and actor blobs. The four-argument overloads pass `PlayerStandingSaveBlob` through and write an empty actor blob. The five-argument overloads pass `TrackedActorSaveBlob` through. The two-argument `load` and `loadFromSlot` read a present discovery, standing, or actor tail and discard it. The three-argument load overloads return discovery and discard version-3 or version-4 standing and version-4 actors. The four-argument load overloads return discovery and standing and discard version-4 actors. The five-argument load overloads return all three blobs. Versions 1–3 return an empty actor blob. No production caller uses the blob overloads. `GamePlayState` save/load stays unwired.
+The two-argument `save` and `saveToSlot` write version 5 with empty discovery, standing, and actor blobs. The three-argument overloads write the discovery blob and empty standing and actor blobs. The four-argument overloads pass `PlayerStandingSaveBlob` through and write an empty actor blob. The five-argument overloads pass `TrackedActorSaveBlob` through. The two-argument `load` and `loadFromSlot` read a present discovery, standing, or actor tail and discard it. The three-argument load overloads return discovery and discard version-3, version-4, or version-5 standing and version-4 or version-5 actors. The four-argument load overloads return discovery and standing and discard version-4 or version-5 actors. The five-argument load overloads return all three blobs. Versions 1–3 return an empty actor blob. Version 4 actor records load with `dead = 0`. No production caller uses the blob overloads. `GamePlayState` save/load stays unwired.
 
 `SaveGameManager` returns blobs. It does not call `WorldManager`, `AIManager`, `EntityDataManager`, or `CreatureNeed`. Applying discovery is `WorldData::restoreDiscovery` ([Minimap](../ui/Minimap.md)). Applying standing is `AIManager::restorePlayerFactionStanding` ([AIManager](../ai/AIManager.md)). Capture and restore of the actor blob are `VoidLight::captureTrackedActors` and `VoidLight::restoreTrackedActors` ([World Population](../world/WorldPopulation.md)). The actor block carries its own `worldId`. Standing match stays on `PlayerStandingSaveBlob::worldId`. `extractSaveInfo` stops after the level id.
 
@@ -569,7 +573,8 @@ The save format includes version control for backward compatibility:
 - **Version 1**: Player position, texture ID, state, and level ID. Still loads. No discovery tail, no standing tail, and no actor tail.
 - **Version 2**: Same player prefix, then the discovery tail. Still loads. No standing tail and no actor tail.
 - **Version 3**: Same player prefix and discovery tail, then the standing tail. Still loads. No actor tail. Actor restore sees an empty blob.
-- **Version 4**: Current writer. Same player prefix, discovery tail, and standing tail, then the actor tail above.
+- **Version 4**: Same player prefix, discovery tail, and standing tail, then the actor tail without `dead`. Still loads. Actor records load with `dead = 0`.
+- **Version 5**: Current writer. Same player prefix, discovery tail, standing tail, and actor tail, then `uint8_t dead` after `needPressure`. `dead` is always written and must be 0 or 1.
 - **Any other version**: Load fails before the player fields are applied. The header layout itself is unchanged.
 
 ### Data Serialization

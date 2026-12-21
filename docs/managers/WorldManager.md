@@ -70,8 +70,11 @@ Some resources are still distributed by biome or elevation when no dedicated til
 
 ## World Population
 
-`loadNewWorld` calls `populateWorldEntities()` immediately after
-`WorldHarvestInit::initialize`, still under `m_worldMutex`. Population is a
+`loadNewWorld` with `populate = true` calls
+`EntityDataManager::clearDeadTrackedActors()` and then
+`populateWorldEntities()` immediately after
+`WorldHarvestInit::initialize`, still under `m_worldMutex`. `populate = false`
+keeps the session dead-id set. Population is a
 load-time helper (`WorldPopulation` + spawn helpers), not a manager singleton and
 not a `GamePlayState` tile loop. `populateWorldEntities` is public. The no-arg
 form is the `loadNewWorld` path. The `std::span<const EntityHandle>` overload
@@ -103,7 +106,9 @@ then `populateWorldEntities(restoredHandles)`. Details:
   (idempotent). `unloadWorldLocked()` / `clearPopulatedNpcs` queue those
   NPC handles for destroy and drop the registry entry before
   `m_currentWorld.reset()`. `unloadWorld()` drains the EDM destruction
-  queue on the calling (main/test) thread after dropping world locks.
+  queue on the calling (main/test) thread after dropping world locks, then
+  calls `EntityDataManager::clearDeathRecords()`. Hunt records clear.
+  Session dead-id facts stay.
 - `LoadingState` takes the exclusive structural window (`setGlobalPause(true)`).
   Gameplay producers pause; EventManager stays the gameplay and lifecycle bus
   with deferred drain on so WorldLoaded can complete (WorldManager is not

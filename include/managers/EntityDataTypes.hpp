@@ -167,6 +167,42 @@ struct ActorIdentity {
 };
 static_assert(sizeof(ActorIdentity) == 40, "ActorIdentity should be 40 bytes");
 
+inline constexpr float DEATH_RECORD_LIFETIME_SECONDS = 30.0f;
+
+/**
+ * @brief Short-lived hunt/read fact for a lethal NPC death.
+ *
+ * Not an entity, not a harvestable, and not stored on EntityHotData.
+ * id is ActorIdentity::id, or 0 when the victim had no identity.
+ */
+struct DeathRecord {
+    uint32_t id{0};
+    uint8_t category{0};
+    uint8_t typeId{0};
+    uint8_t consumed{0};
+    float posX{0.0f};
+    float posY{0.0f};
+    float time{0.0f};
+};
+
+/**
+ * @brief Session skip fact for a tracked id that died.
+ *
+ * Snapshot taken at death so capture can still write a save record after the
+ * slot is freed. Survives hunt-record expiry and WorldManager::unloadWorld.
+ */
+struct DeadTrackedActor {
+    uint32_t id{0};
+    uint8_t nameLength{0};
+    std::array<char, 32> name{};
+    uint8_t category{0};
+    uint8_t typeId{0};
+    uint8_t subtypeId{0};
+    uint8_t faction{0};
+    float posX{0.0f};
+    float posY{0.0f};
+};
+
 /**
  * @brief Per-creature player score. Stored in SparseSidecar<PlayerCreatureRelation>
  *        keyed by the creature EDM index.

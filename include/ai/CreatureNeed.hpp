@@ -70,6 +70,10 @@ void satisfyNeed(NpcNeedData& need);
 [[nodiscard]] size_t findNearestPreyIndex(size_t hunterIndex, const Vector2D& center,
     float range);
 
+[[nodiscard]] size_t findNearestFreshPreyDeath(const Vector2D& center, float range);
+
+[[nodiscard]] bool tryConsumeFreshPreyDeath(size_t hunterIndex);
+
 [[nodiscard]] bool keepHuntTarget(const BehaviorContext& ctx, size_t targetIdx);
 
 [[nodiscard]] bool acquireHuntPrey(BehaviorContext& ctx, float attackRange,

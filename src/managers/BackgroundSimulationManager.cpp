@@ -16,6 +16,7 @@
 #include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/EventManager.hpp"
+#include "managers/GameTimeManager.hpp"
 #include "managers/PathfinderManager.hpp"
 #include <algorithm>
 #include <chrono>
@@ -255,6 +256,9 @@ void BackgroundSimulationManager::update(const Vector2D& referencePoint, float d
         return; // Complete skip - zero CPU cycles when paused
     }
 
+    EntityDataManager::Instance().tickDeathRecords(
+        GameTimeManager::Instance().getTotalGameTimeSeconds());
+
     // === PHASE 1: Periodic tier recalculation (every 120 frames) ===
     m_framesSinceTierUpdate++;
     bool needsTierUpdate = m_tiersDirty.load(std::memory_order_acquire) ||
@@ -425,6 +429,7 @@ void BackgroundSimulationManager::processMiddleBand(float deltaTime) {
         AIManager::Instance().publishCoarseVisitSources(m_middleVisitIndices);
     }
     processIndexList(m_updateInterval, m_middleVisitIndices);
+    consumeCoarseVisitDeaths(m_middleVisitIndices);
     if (m_aiCachesReady) {
         Behaviors::pushFearContagionToHibernated(
             m_middleVisitIndices, m_updateInterval, 0, false);
@@ -455,9 +460,23 @@ void BackgroundSimulationManager::processFarTracked(float deltaTime) {
         AIManager::Instance().publishCoarseVisitSources(m_farVisitIndices);
     }
     processIndexList(FAR_INTERVAL_SECONDS, m_farVisitIndices);
+    consumeCoarseVisitDeaths(m_farVisitIndices);
     if (m_aiCachesReady) {
         Behaviors::pushFearContagionToHibernated(
             m_farVisitIndices, FAR_INTERVAL_SECONDS, 0, false);
+    }
+}
+
+void BackgroundSimulationManager::consumeCoarseVisitDeaths(
+    const std::vector<size_t>& indices) {
+    auto& edm = EntityDataManager::Instance();
+    if (edm.deathRecords().empty()) {
+        return;
+    }
+    for (size_t hunterIdx : indices) {
+        if (edm.hasNpcNeed(hunterIdx) && Behaviors::huntReady(hunterIdx)) {
+            (void)Behaviors::tryConsumeFreshPreyDeath(hunterIdx);
+        }
     }
 }
 

@@ -170,6 +170,7 @@ bool WorldManager::loadNewWorld(
             // Initialize world resources based on world data
             initializeWorldResources();
             if (config.populate) {
+                EntityDataManager::Instance().clearDeadTrackedActors();
                 populateWorldEntities();
             }
 
@@ -240,6 +241,7 @@ void WorldManager::unloadWorld() {
     // unloadWorldLocked and must not drain here.
     if (EntityDataManager::Instance().isInitialized()) {
         EntityDataManager::Instance().processDestructionQueue();
+        EntityDataManager::Instance().clearDeathRecords();
     }
 }
 

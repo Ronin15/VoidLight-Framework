@@ -235,6 +235,7 @@ private:
 
     void rebuildFarTrackedIndices();
     void processIndexList(float deltaTime, std::vector<size_t>& indices);
+    void consumeCoarseVisitDeaths(const std::vector<size_t>& indices);
     void processMiddleBand(float deltaTime);
     void processFarTracked(float deltaTime);
     void commitCoarseCommandBus();

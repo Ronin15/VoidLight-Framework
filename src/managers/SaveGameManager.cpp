@@ -224,6 +224,12 @@ bool SaveGameManager::save(const std::string& saveFileName,
                 file.close();
                 return false;
             }
+            if (record.dead != 0 && record.dead != 1) {
+                SAVEGAME_ERROR(std::format("Actor dead must be 0 or 1, got {}",
+                    record.dead));
+                file.close();
+                return false;
+            }
             if (!seenIds.insert(record.id).second) {
                 SAVEGAME_ERROR(std::format("Duplicate actor id {}", record.id));
                 file.close();
@@ -267,6 +273,11 @@ bool SaveGameManager::save(const std::string& saveFileName,
             }
             if (record.hasNeed == 1 && !writer.write(record.needPressure)) {
                 SAVEGAME_ERROR("Failed to write actor need pressure");
+                file.close();
+                return false;
+            }
+            if (!writer.write(record.dead)) {
+                SAVEGAME_ERROR("Failed to write actor dead bit");
                 file.close();
                 return false;
             }
@@ -366,7 +377,7 @@ bool SaveGameManager::load(const std::string& saveFileName,
         }
 
         if (header.version != 1 && header.version != 2 && header.version != 3 &&
-            header.version != 4) {
+            header.version != 4 && header.version != 5) {
             SAVEGAME_ERROR(std::format("Unsupported save version: {}", header.version));
             file.close();
             return false;
@@ -544,6 +555,21 @@ bool SaveGameManager::load(const std::string& saveFileName,
                     }
                 } else {
                     record.needPressure = 0.0f;
+                }
+                if (header.version >= 5) {
+                    if (!reader.read(record.dead)) {
+                        SAVEGAME_ERROR("Error reading actor dead bit");
+                        file.close();
+                        return false;
+                    }
+                    if (record.dead != 0 && record.dead != 1) {
+                        SAVEGAME_ERROR(std::format("Actor dead must be 0 or 1, got {}",
+                            record.dead));
+                        file.close();
+                        return false;
+                    }
+                } else {
+                    record.dead = 0;
                 }
                 if (!seenIds.insert(record.id).second) {
                     SAVEGAME_ERROR(std::format("Duplicate actor id {}", record.id));
@@ -887,7 +913,7 @@ bool SaveGameManager::writeHeader(std::ofstream& file,
     // Initialize signature using the same constant
     std::memcpy(header.signature, SAVE_SIGNATURE,
         SAVE_SIGNATURE_SIZE);
-    header.version = 4;
+    header.version = 5;
     header.timestamp =
         std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     header.dataSize = dataSize;

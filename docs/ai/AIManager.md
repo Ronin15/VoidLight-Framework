@@ -31,7 +31,7 @@ Responsibilities:
 
 ### Update Pipeline
 
-1. after the init/pause guard, **quiet stance recovery** (`tickFactionStanceRecovery`) on the main thread, then return if no AI-managed entities remain (see [Faction Stance](#faction-stance))
+1. after the init/pause guard, **quiet stance recovery** (`tickFactionStanceRecovery`) on the main thread, then `EntityDataManager::tickDeathRecords` with `GameTimeManager::getTotalGameTimeSeconds()`, then return if no AI-managed entities remain (see [Faction Stance](#faction-stance))
 2. **pre-batch main-thread commit** of the command bus (faction, melee fallback, queued transitions, messages) — required so workers see this frame's assignments
 3. gather active EDM indices into `m_activeIndicesBuffer`
 4. cache world bounds, then `publishCoarseFrameCaches()` fills per-frame player position, game time, `EnvironmentSnapshot`, player-hostile-by-faction, the per-creature hostile bit for Monster/Animal (`m_creatureHostileTowardPlayer`), `refreshHarvestableSnapshot()`, copies scarce areas, settlement centers, and stocked clusters, rebuilds the NPC spatial grid, and stamps published NPC positions (see [Harvestable Snapshot and Survival Need](#harvestable-snapshot-and-survival-need))
@@ -42,7 +42,7 @@ Responsibilities:
 9. after batches join, push fear onto anonymous Hibernated allied receivers (`Behaviors::pushFearContagionToHibernated`) with the pre-increment `frameCounter`. Only sources on the 8-way stagger produce. Gather may thread through `ThreadSystem`; it does not learn, reset, or hill-climb `SystemType::BackgroundSim`. The write skips tracked actors and this step's sources and does not wake the receiver
 10. drain knockback-expiry queues on the main thread
 11. enqueue deferred damage events collected from the batches
-12. **post-batch** main-thread commit of command-bus outputs (ranged spawns, equipment, `commitQueuedHarvests()`, transitions, messages). Harvests commit before transitions so a successful forager's `restoreHomeRole` enqueue lands in the same frame. `applySocialInteraction` scales social emotion deltas before `modifyEmotions`.
+12. **post-batch** main-thread commit of command-bus outputs (ranged spawns, equipment, `commitQueuedHarvests()`, transitions, messages). Harvests commit before transitions so a successful forager's `restoreHomeRole` enqueue lands in the same frame. `applySocialInteraction` scales social emotion deltas before `modifyEmotions`. After that commit, when hunt records exist, the main thread walks Active indices and calls `Behaviors::tryConsumeFreshPreyDeath` for each `huntReady` hunter with a need entry. Workers do not consume death records.
 13. increment the frame counter
 
 `BehaviorContext` pre-fetches shared state needed by the typed executors, including the EDM knockback sidecar and a by-value `envSnapshot`. Worker threads may read/update their entity's behavior state, but structural behavior changes and sidecar removal are committed on the main thread. Workers must not call `GameTimeManager` or `WeatherController`. AIManager workers read the by-value `BehaviorContext` copy of the environment snapshot. After the main thread publishes caches with `publishCoarseFrameCaches()`, BSM workers may read `getEnvironmentSnapshot()`.
@@ -132,7 +132,7 @@ Coarse encounters reuse this stance table and the published creature-score bit. 
 
 A persistent `EventTypeId::Combat` handler (registered in `init()` when `EventManager` is already initialized) runs after the committed `DamageEvent` (`damage > 0`):
 
-- After the damage and index checks, and before player-incident or same-faction returns, the handler calls `Behaviors::dropNeedOnPreyHit`. A hunter hit on prey resets that hunter's need through `Behaviors::satisfyNeed`.
+- After the damage and index checks, and before player-incident or same-faction returns, the handler calls `Behaviors::dropNeedOnPreyHit`. A hunter hit on prey resets that hunter's need through `Behaviors::satisfyNeed`. The later death-record consume does not drop that hunger a second time.
 - Player attacker → `recordPlayerIncident(wasLethal() ? Kill : Assault, player, victim)`. No stance write.
 - Player victim → no stance or standing change (the NPC's retaliation comes from `memoryData.lastAttacker`).
 - NPC vs NPC with different in-range factions → restart both directed recovery cells, then both directions Hostile, with the territory settlement at the victim. Already-Hostile pairs still restart the quiet clock. Same-faction hits write no stance.
@@ -297,10 +297,12 @@ main-thread snapshot of the active world's harvestables:
   `AICommandBus::clearAll()` clears queued harvests. Commit-time generation
   checks cover leftovers.
 
-Need eligibility, growth, threshold, forage vs hunt motive, prey test, and
-pressure reset live in the need module; see
+Need eligibility, growth, threshold, forage vs hunt motive, prey test,
+pressure reset, and hunt consume live in the need module; see
 [Behavior Modes](BehaviorModes.md#survival-need-and-forage). The persistent
 Combat handler calls `Behaviors::dropNeedOnPreyHit` on a hunter-prey hit.
+Active consume of a fresh prey death runs on the main thread after the
+command-bus commit.
 
 ## Combat and Memory Integration
 

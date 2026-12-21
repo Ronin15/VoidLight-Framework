@@ -25,7 +25,8 @@ struct WorldPopulation {
     static void populate(const WorldData& world, std::vector<EntityHandle>& outHandles);
 };
 
-// Main thread. Walks live tracked ActorIdentity owners and fills a save blob.
+// Main thread. Walks live tracked ActorIdentity owners and destroyed tracked
+// dead-id snapshots, and fills a save blob.
 [[nodiscard]] TrackedActorSaveBlob captureTrackedActors(const std::string& worldId);
 
 // Main thread, once, before populate. Clears then fills outHandles.

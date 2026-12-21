@@ -111,6 +111,18 @@ void clearScarcityGoal(NpcNeedData& need) {
     need.scarcityGoalHeld = 0;
 }
 
+[[nodiscard]] bool isFreshPreyDeath(const DeathRecord& record) {
+    if (record.consumed != 0) {
+        return false;
+    }
+    if (record.category != static_cast<uint8_t>(CreatureCategory::Animal)) {
+        return false;
+    }
+    const SpeciesInfo* species =
+        EntityDataManager::Instance().getSpeciesInfoById(record.typeId);
+    return species != nullptr && !species->predator;
+}
+
 [[nodiscard]] bool scarcityRelocationLive(const NpcNeedData& need) {
     return need.scarcityGoalActive != 0 || need.scarcityGoalHeld != 0;
 }
@@ -514,8 +526,57 @@ NeedMotiveScores scoreNeedMotives(const BehaviorContext& ctx) {
     const float range = HOSTILE_ENGAGE_RANGE * ctx.envSnapshot.detectionScale;
     if (findNearestPreyIndex(ctx.edmIndex, ctx.transform.position, range) != SIZE_MAX) {
         scores.huntRaw = 1.0f;
+    } else if (findNearestFreshPreyDeath(ctx.transform.position, HOSTILE_ENGAGE_RANGE) !=
+        SIZE_MAX) {
+        scores.huntRaw = 1.0f;
     }
     return scores;
+}
+
+size_t findNearestFreshPreyDeath(const Vector2D& center, float range) {
+    const auto records = EntityDataManager::Instance().deathRecords();
+    size_t nearest = SIZE_MAX;
+    float nearestDistSq = std::numeric_limits<float>::max();
+    const float rangeSq = range * range;
+    for (size_t i = 0; i < records.size(); ++i) {
+        const DeathRecord& record = records[i];
+        if (!isFreshPreyDeath(record)) {
+            continue;
+        }
+        const Vector2D position(record.posX, record.posY);
+        const float distSq = Vector2D::distanceSquared(center, position);
+        if (distSq > rangeSq) {
+            continue;
+        }
+        if (distSq < nearestDistSq || (distSq == nearestDistSq && i < nearest)) {
+            nearestDistSq = distSq;
+            nearest = i;
+        }
+    }
+    return nearest;
+}
+
+bool tryConsumeFreshPreyDeath(size_t hunterIndex) {
+    auto& edm = EntityDataManager::Instance();
+    if (edm.deathRecords().empty() || !huntReady(hunterIndex)) {
+        return false;
+    }
+    if (hunterIndex >= edm.getHotDataArray().size() ||
+        !edm.getHotDataByIndex(hunterIndex).isAlive()) {
+        return false;
+    }
+    const Vector2D center = edm.getTransformByIndex(hunterIndex).position;
+    const size_t deathIdx = findNearestFreshPreyDeath(center, HOSTILE_ENGAGE_RANGE);
+    if (deathIdx == SIZE_MAX) {
+        return false;
+    }
+    NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(hunterIndex));
+    if (!need) {
+        return false;
+    }
+    satisfyNeed(*need);
+    edm.consumeDeathRecord(deathIdx);
+    return true;
 }
 
 size_t findNearestPreyIndex(size_t hunterIndex, const Vector2D& center, float range) {
@@ -571,10 +632,16 @@ bool tryCoarseHuntClose(size_t index, float range, Vector2D& outPreyPos) {
         return false;
     }
     const size_t preyIdx = findNearestPreyIndex(index, center, range);
-    if (preyIdx == SIZE_MAX) {
+    if (preyIdx != SIZE_MAX) {
+        return ai.getPublishedNpcPosition(preyIdx, outPreyPos);
+    }
+    const size_t deathIdx = findNearestFreshPreyDeath(center, HOSTILE_ENGAGE_RANGE);
+    if (deathIdx == SIZE_MAX) {
         return false;
     }
-    return ai.getPublishedNpcPosition(preyIdx, outPreyPos);
+    const DeathRecord& death = EntityDataManager::Instance().deathRecords()[deathIdx];
+    outPreyPos = Vector2D(death.posX, death.posY);
+    return true;
 }
 
 bool coarseWanderUsesNeedHome(size_t index) {

@@ -1466,20 +1466,20 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: record layout, lifetime, and the save bit
-- [ ] A dead tracked id does not come back on load
-- [ ] A predator's hunger commit can consume a fresh prey death in range
-- [ ] An anonymous death still expires and is not saved
-- [ ] Owning docs updated (`docs/managers/EntityDataManager.md`, `docs/managers/SaveGameManager.md`, `docs/ai/BehaviorModes.md`)
-- [ ] Tests updated in the same change
+- [x] Design: record layout, lifetime, and the save bit
+- [x] A dead tracked id does not come back on load
+- [x] A predator's hunger commit can consume a fresh prey death in range
+- [x] An anonymous death still expires and is not saved
+- [x] Owning docs updated (`docs/managers/EntityDataManager.md`, `docs/managers/SaveGameManager.md`, `docs/ai/BehaviorModes.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Save after a named wolf dies, then load: that id is absent
-- [ ] A hungry wolf next to a fresh deer death loses hunger and no item spawns
-- [ ] A villager who was alive at save returns
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: save coverage, `behavior_functionality_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Save after a named wolf dies, then load: that id is absent
+- [x] A hungry wolf next to a fresh deer death loses hunger and no item spawns
+- [x] A villager who was alive at save returns
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: save coverage, `behavior_functionality_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started. Depends on Slices 17, 19, and 20. Scheduled after Slice 24. Last scheduled unit. Feature controllers stay unscheduled until named.
+Status: Landed, not committed. Death facts store a short-lived EDM record and a session dead-id skip; restore skips a dead tracked id; a hungry hunter can consume a fresh prey death. Depends on Slices 17, 19, and 20. Scheduled after Slice 24. Last scheduled unit. Feature controllers stay unscheduled until named.

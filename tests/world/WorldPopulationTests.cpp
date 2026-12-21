@@ -119,6 +119,8 @@ struct WorldPopulationFixture {
             std::filesystem::remove("tests/test_data/game_saves/slice20_preslice.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice20_dup.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice24_kin.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice25_dead.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice25_live.dat");
         } catch (...) {}
         WorldManager::Instance().clean();
         WorldResourceManager::Instance().clean();
@@ -1499,6 +1501,174 @@ BOOST_AUTO_TEST_CASE(TestPopulatedVillagerDoesNotKinFollow) {
         static_cast<int>(BehaviorType::Follow));
     BOOST_CHECK(!edm.getMemoryData(villagerIdx).lastTarget.isValid());
     BOOST_CHECK(edm.getMemoryData(villagerIdx).lastTarget != neighbor);
+}
+
+BOOST_AUTO_TEST_CASE(TestDeadTrackedWolfDoesNotRestore) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    auto& eventMgr = EventManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    EntityHandle wolf{};
+    EntityHandle villager{};
+    EntityHandle deer{};
+    for (const auto& npc : collectNpcs()) {
+        const size_t idx = edm.getIndex(npc.handle);
+        BOOST_REQUIRE_NE(idx, SIZE_MAX);
+        if (!wolf.isValid() && npc.category == CreatureCategory::Animal) {
+            const SpeciesInfo* species = edm.getSpeciesInfoById(npc.typeId);
+            if (species != nullptr && species->name == "Wolf" && edm.isTrackedActor(idx)) {
+                wolf = npc.handle;
+            }
+        }
+        if (!villager.isValid() && npc.category == CreatureCategory::NPC) {
+            const std::string_view className =
+                edm.getClassName(edm.getCharacterDataByIndex(idx).subtypeId);
+            if (className == "Villager") {
+                villager = npc.handle;
+            }
+        }
+        if (!deer.isValid() && npc.category == CreatureCategory::Animal) {
+            const SpeciesInfo* species = edm.getSpeciesInfoById(npc.typeId);
+            if (species != nullptr && species->name == "Deer" && !edm.hasActorIdentity(idx)) {
+                deer = npc.handle;
+            }
+        }
+    }
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    BOOST_REQUIRE(deer.isValid());
+
+    const size_t wolfIdx = edm.getIndex(wolf);
+    const size_t villagerIdx = edm.getIndex(villager);
+    const uint32_t savedWolfId = edm.getActorIdentity(wolfIdx)->id;
+    const uint32_t savedVillagerId = edm.getActorIdentity(villagerIdx)->id;
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    const EntityHandle playerHandle = player.getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+
+    auto wolfHit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, wolf, 10000.0f);
+    eventMgr.dispatchEvent(wolfHit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(wolfHit->wasLethal());
+    auto deerHit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, deer, 10000.0f);
+    eventMgr.dispatchEvent(deerHit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(deerHit->wasLethal());
+    edm.processDestructionQueue();
+
+    const TrackedActorSaveBlob captured = captureTrackedActors(worldMgr.getCurrentWorldId());
+    bool sawDeadWolf = false;
+    bool sawAnonymousDeer = false;
+    for (const TrackedActorSaveRecord& record : captured.records) {
+        if (record.id == savedWolfId) {
+            sawDeadWolf = true;
+            BOOST_CHECK_EQUAL(record.dead, 1);
+        }
+        if (record.category == static_cast<uint8_t>(CreatureCategory::Animal) &&
+            record.id != savedWolfId) {
+            const SpeciesInfo* species = edm.getSpeciesInfoById(record.typeId);
+            if (species != nullptr && species->name == "Deer") {
+                sawAnonymousDeer = true;
+            }
+        }
+    }
+    BOOST_CHECK(sawDeadWolf);
+    BOOST_CHECK(!sawAnonymousDeer);
+
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    fillStandingBlob(standing, playerHandle);
+    BOOST_REQUIRE(saves.save("slice25_dead.dat", player, discovery, standing, captured));
+
+    worldMgr.unloadWorld();
+    WorldGenerationConfig reload = makePopulatedWorldConfig(55555);
+    reload.populate = false;
+    BOOST_REQUIRE(worldMgr.loadNewWorld(reload));
+
+    Player loadedPlayer;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    BOOST_REQUIRE(saves.load("slice25_dead.dat", loadedPlayer, loadedDiscovery, loadedStanding,
+        loadedActors));
+    std::vector<EntityHandle> restoredHandles;
+    restoreTrackedActors(loadedActors, worldMgr.getCurrentWorldId(), restoredHandles);
+    worldMgr.populateWorldEntities(restoredHandles);
+
+    BOOST_CHECK_EQUAL(findLiveActorIndex(savedWolfId), SIZE_MAX);
+    BOOST_CHECK_NE(findLiveActorIndex(savedVillagerId), SIZE_MAX);
+}
+
+BOOST_AUTO_TEST_CASE(TestLivingSaveThenDeathDoesNotRestoreWolf) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    auto& eventMgr = EventManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    EntityHandle wolf{};
+    for (const auto& npc : collectNpcs()) {
+        const size_t idx = edm.getIndex(npc.handle);
+        if (npc.category == CreatureCategory::Animal) {
+            const SpeciesInfo* species = edm.getSpeciesInfoById(npc.typeId);
+            if (species != nullptr && species->name == "Wolf" && edm.isTrackedActor(idx)) {
+                wolf = npc.handle;
+                break;
+            }
+        }
+    }
+    BOOST_REQUIRE(wolf.isValid());
+    const uint32_t savedWolfId = edm.getActorIdentity(edm.getIndex(wolf))->id;
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    const EntityHandle playerHandle = player.getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    fillStandingBlob(standing, playerHandle);
+    const TrackedActorSaveBlob livingActors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    bool livingWolfDeadBit = true;
+    for (const TrackedActorSaveRecord& record : livingActors.records) {
+        if (record.id == savedWolfId) {
+            livingWolfDeadBit = record.dead != 0;
+        }
+    }
+    BOOST_CHECK(!livingWolfDeadBit);
+    BOOST_REQUIRE(saves.save("slice25_live.dat", player, discovery, standing, livingActors));
+
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, wolf, 10000.0f);
+    eventMgr.dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(hit->wasLethal());
+    edm.processDestructionQueue();
+    BOOST_REQUIRE(edm.isTrackedActorDead(savedWolfId));
+
+    worldMgr.unloadWorld();
+    BOOST_CHECK(edm.deathRecords().empty());
+    BOOST_CHECK(edm.isTrackedActorDead(savedWolfId));
+
+    WorldGenerationConfig reload = makePopulatedWorldConfig(55555);
+    reload.populate = false;
+    BOOST_REQUIRE(worldMgr.loadNewWorld(reload));
+
+    Player loadedPlayer;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    BOOST_REQUIRE(saves.load("slice25_live.dat", loadedPlayer, loadedDiscovery, loadedStanding,
+        loadedActors));
+    std::vector<EntityHandle> restoredHandles;
+    restoreTrackedActors(loadedActors, worldMgr.getCurrentWorldId(), restoredHandles);
+    worldMgr.populateWorldEntities(restoredHandles);
+
+    BOOST_CHECK_EQUAL(findLiveActorIndex(savedWolfId), SIZE_MAX);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
