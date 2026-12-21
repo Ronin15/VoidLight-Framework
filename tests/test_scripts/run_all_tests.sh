@@ -114,6 +114,7 @@ CORE_TEST_SCRIPTS=(
   "$SCRIPT_DIR/run_buffer_reuse_tests.sh"
   "$SCRIPT_DIR/run_rendering_pipeline_tests.sh"
   "$SCRIPT_DIR/run_loading_state_tests.sh"
+  "$SCRIPT_DIR/run_game_play_state_tests.sh"
   "$SCRIPT_DIR/run_ui_manager_functional_tests.sh"
   "$SCRIPT_DIR/run_entity_state_manager_tests.sh"
   "$SCRIPT_DIR/run_entity_data_manager_tests.sh"

@@ -103,7 +103,7 @@ private:
     void applyTargetWidgets();
     void applyHarvestWidgets();
     void applyMinimap();
-    void syncMinimapDiscovery(bool chunkChanged, bool markFlipped);
+    void syncMinimapDiscovery(bool chunkChanged, bool tileChanged);
     void applyMinimapCells(int originX, int originY);
     void applyMinimapDots(int originX, int originY, int playerChunkX, int playerChunkY);
     void applyMinimapMarker(int originX, int originY, int tileX, int tileY);

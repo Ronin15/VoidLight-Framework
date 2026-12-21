@@ -1245,34 +1245,8 @@ void AIManager::applySocialInteraction(EntityHandle npcHandle,
     float fear = 0.0f;
     float curiosity = 0.0f;
     float suspicion = 0.0f;
-
-    switch (interactionType) {
-        case SocialInteractionType::Trade:
-            suspicion = -0.05f * (value > 0 ? 1.0f : -0.5f);
-            break;
-        case SocialInteractionType::Gift:
-            suspicion = -0.15f;
-            aggression = -0.1f;
-            fear = -0.05f;
-            break;
-        case SocialInteractionType::Greeting:
-            suspicion = -0.02f;
-            break;
-        case SocialInteractionType::Help:
-            suspicion = -0.2f;
-            aggression = -0.15f;
-            fear = -0.1f;
-            break;
-        case SocialInteractionType::Theft:
-            suspicion = 0.4f;
-            aggression = 0.3f;
-            fear = 0.1f;
-            break;
-        case SocialInteractionType::Insult:
-            aggression = 0.2f;
-            suspicion = 0.15f;
-            break;
-    }
+    Behaviors::rawSocialEmotionDeltas(static_cast<uint8_t>(interactionType), value,
+        aggression, fear, curiosity, suspicion);
 
     const auto& memoryData = edm.getMemoryData(idx);
     const CharacterData& characterData = edm.getCharacterDataByIndex(idx);
@@ -2269,6 +2243,21 @@ bool AIManager::isCreatureHostileTowardPlayer(size_t edmIndex) const {
         m_creatureHostileTowardPlayer[edmIndex] != 0;
 }
 
+bool AIManager::hostileTowardPlayer(size_t edmIndex) const {
+    if (!m_coarsePlayerValid) {
+        return false;
+    }
+    const CharacterData& characterData =
+        EntityDataManager::Instance().getCharacterDataByIndex(edmIndex);
+    const bool wildlife = characterData.category == CreatureCategory::Monster ||
+        characterData.category == CreatureCategory::Animal;
+    if (wildlife) {
+        return isCreatureHostileTowardPlayer(edmIndex);
+    }
+    return characterData.faction < MAX_FACTIONS &&
+        isFactionHostileTowardPlayer(characterData.faction);
+}
+
 HarvestableSnapshotView AIManager::getHarvestableSnapshotView() const {
     return harvestableSnapshotView();
 }
@@ -3241,9 +3230,7 @@ void AIManager::processBatch(
         const bool factionInRange = characterData.faction < MAX_FACTIONS;
         const auto& stanceRow = factionInRange ? m_factionStances[characterData.faction] : kNeutralFactionStanceRow;
         const bool hasHostileInRow = factionInRange && m_factionHasHostile[characterData.faction];
-        const bool wildlife = characterData.category == CreatureCategory::Monster ||
-            characterData.category == CreatureCategory::Animal;
-        const bool hostileTowardPlayer = playerValid && (wildlife ? (edmIdx < m_creatureHostileTowardPlayer.size() && m_creatureHostileTowardPlayer[edmIdx] != 0) : (factionInRange && m_playerHostileByFaction[characterData.faction]));
+        const bool hostileTowardPlayer = this->hostileTowardPlayer(edmIdx);
 
         BehaviorContext ctx(
             transform, edmHotData, m_storage.handles[storageIdx].getId(), edmIdx,

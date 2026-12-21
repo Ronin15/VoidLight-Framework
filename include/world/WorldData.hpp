@@ -31,6 +31,8 @@ struct WorldGenerationConfig {
 
 // World rendering and spatial constants
 constexpr float TILE_SIZE = 32.0f; // Tile size in pixels
+// Discovery packed-bit chunk edge in tiles. WorldDiscovery and the HUD view share this.
+constexpr int DISCOVERY_CHUNK_TILES = 8;
 // Settlement radius in tiles: max building placement distance from a village
 // center (WorldGenerator) and SettlementRecord::radiusTiles.
 constexpr int VILLAGE_RADIUS = 12;

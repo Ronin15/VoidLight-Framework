@@ -8,18 +8,15 @@
 
 /**
  * @file SocialController.hpp
- * @brief Controller for all player-NPC social systems
+ * @brief Social domain controller for trade and social interactions
  *
- * Two domains:
+ * One social domain owns merchant buy/sell and player-NPC social
+ * interactions. Trade covers UI session management, price modifiers, and
+ * inventory transfer. Social interactions cover gifts, greetings, theft, and
+ * relationship building. Interaction outcomes route through AI-owned social
+ * state so NPC memory and emotions stay under AI ownership.
  *
- * 1. TRADING — Merchant buy/sell with UI session management.
- *    Price modifiers, inventory transfer, trade UI lifecycle.
- *
- * 2. SOCIAL INTERACTIONS — Gifts, greetings, theft, relationship building.
- *    Detects and routes interaction outcomes through AI-owned social state
- *    application so NPC memory and emotions stay under AI ownership.
- *
- * Both domains share relationship queries over NPC memory state.
+ * Relationship queries read NPC memory state.
  *
  * Ownership: ControllerRegistry owns the controller instance.
  */

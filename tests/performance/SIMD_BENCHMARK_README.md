@@ -4,10 +4,11 @@ Comprehensive performance validation suite for VoidLight-Framework's SIMD optimi
 
 ## Purpose
 
-This benchmark suite validates the SIMD performance claims documented in the SIMD docs and repo guidance:
-- **AIManager distance calculations**: 3-4x speedup
-- **CollisionManager bounds (ARM64)**: 2-3x speedup
-- **ParticleManager physics**: 2-4x speedup
+This benchmark suite times the live 4-wide SIMD kernels:
+- **AIManager movement integrate and clamp**
+- **CollisionManager 4-wide AABB overlap**
+- **CollisionManager layer mask filtering**
+- **ParticleManager physics update**
 
 **Critical Gap Addressed**: Prior to this benchmark, only correctness tests existed (`SIMDCorrectnessTests.cpp`). There was no performance validation to verify SIMD paths were actually used and provided claimed speedups.
 
@@ -25,18 +26,15 @@ cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build
 
 ## Test Coverage
 
-### 1. AIManager Distance Calculation
-- **Operation**: Batch distance calculation for 10K entities
-- **SIMD Pattern**: Process 4 entities per iteration (SSE2/NEON width)
-- **Expected Speedup**: 3-4x in Release builds
-- **Measured (Release/AVX2)**: ~1.2-1.4x (compiler auto-vectorization reduces gap)
-- **Measured (Release/NEON)**: 2.5-3.5x typical on Apple Silicon
+### 1. AIManager Movement Integration
+- **Operation**: Integrate and clamp 10K bodies
+- **SIMD Pattern**: Gather 4 bodies, 4-wide `madd`/`clamp`, scatter
+- **Release check**: SIMD must be faster than the scalar fallback
 
-### 2. CollisionManager AABB Bounds Expansion
-- **Operation**: Expand 10K AABB bounds by epsilon
-- **SIMD Pattern**: Single 4-element SIMD operation per bounds
-- **Finding**: Compiler auto-vectorization achieves performance parity
-- **Note**: Real benefit comes from SIMD pipeline integration in CollisionManager
+### 2. CollisionManager AABB Overlap
+- **Operation**: Overlap math for 10K pairs
+- **SIMD Pattern**: Gather 4 pairs into aligned SoA scratch, 4-wide overlap
+- **Release check**: SIMD must be faster than the scalar fallback
 
 ### 3. CollisionManager Layer Mask Filtering
 - **Operation**: Bitwise AND filtering of 10K layer masks
@@ -63,8 +61,8 @@ The benchmark automatically detects and reports:
 - Validates correctness only, not performance
 - Tests pass without requiring speedup
 
-### Release Build (-O3 -march=native)
-- Full compiler optimizations enabled
+### Release Build
+- Uses the same Release ISA flags as engine objects (`x86-64-v3` / AVX2 / FMA on non-Apple)
 - SIMD intrinsics properly optimized
 - Auto-vectorization of scalar code enabled
 - **Required for performance validation**

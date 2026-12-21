@@ -32,7 +32,7 @@ Target state is not a public getter. Tests read the target widgets through `UIMa
 
 ## Minimap
 
-`initializeMinimap()` builds a 9×9 chunk panel (`hud_minimap_panel`, 144×144, top-right) plus 81 cells, up to 16 settlement dots, and a player marker. It is idempotent and separate from `initializeActionHUD()`. `GamePlayState::enter` calls it once, immediately after `initializeHotbarUI()`. Cells are ordinary panels. Discovery bits, settlement queries, and faction colors are read from their owners; see [Minimap](../ui/Minimap.md).
+`initializeMinimap()` builds a 9×9 chunk panel (`hud_minimap_panel`, 144×144, top-right) plus 81 cells, up to 16 settlement dots, and a player marker. It is idempotent and separate from `initializeActionHUD()`. `GamePlayState::enter` calls it once, immediately after `initializeHotbarUI()`. Cells are ordinary panels. Discovery bits, settlement queries, and faction colors are read from their owners. `GamePlayState` advances discovery after the player updates; the HUD copies those bits and does not write them. See [Minimap](../ui/Minimap.md).
 
 `setVisible(false)` hides the panel, and child visibility follows. `setVisible(true)` shows the panel and then `applyMinimap()` hides cells outside the grid and dots whose center chunk is outside the window or unexplored. In-window unexplored cells stay visible. `initializeMinimap()` while the HUD is already hidden creates the widgets and hides the panel.
 
@@ -40,6 +40,7 @@ Target state is not a public getter. Tests read the target widgets through `UIMa
 
 - Add it in `enter()` via `ControllerRegistry` with the shared player pointer: `m_controllers.add<HudController>(mp_Player)`
 - Call `initializeActionHUD()`, `initializeHotbarUI()`, and `initializeMinimap()` after inventory init (all three are idempotent)
+- After `mp_Player->update(dt)`, mark the player tile with `WorldManager::markPlayerDiscovery` when WorldManager is initialized
 - Call `m_controllers.updateAll(dt)` each frame, then `setHarvestProgress(harvestCtrl.isHarvesting(), harvestCtrl.getProgress())`
 - Call `handleHotbarInput()` from state input handling after command state has been refreshed
 - Toggle `setVisible(false)` on pause, `true` on resume. `setVisible(true)` restores player vitals, hotbar, and the minimap panel, then applies current logical target/harvest visibility (it does not force-show target/harvest) and runs `applyMinimap()`

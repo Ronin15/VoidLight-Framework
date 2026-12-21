@@ -276,6 +276,15 @@ void GamePlayState::update(float deltaTime) {
     if (mp_Player) {
         mp_Player->update(deltaTime);
 
+        if (WorldManager::Instance().isInitialized()) {
+            const Vector2D position = mp_Player->getPosition();
+            const int tileX = static_cast<int>(
+                std::floor(position.getX() / VoidLight::TILE_SIZE));
+            const int tileY = static_cast<int>(
+                std::floor(position.getY() / VoidLight::TILE_SIZE));
+            (void)WorldManager::Instance().markPlayerDiscovery(tileX, tileY);
+        }
+
         // Update all IUpdatable controllers (combat cooldowns, stamina regen, etc.)
         m_controllers.updateAll(deltaTime);
 

@@ -659,6 +659,44 @@ float scaleEmotionDelta(const PersonalityTraits& personality, float classResilie
     return rawDelta * scale;
 }
 
+void rawSocialEmotionDeltas(uint8_t interactionType, float value, float& aggression,
+    float& fear, float& curiosity, float& suspicion) {
+    aggression = 0.0f;
+    fear = 0.0f;
+    curiosity = 0.0f;
+    suspicion = 0.0f;
+
+    switch (static_cast<AIManager::SocialInteractionType>(interactionType)) {
+        case AIManager::SocialInteractionType::Trade:
+            suspicion = -0.05f * (value > 0 ? 1.0f : -0.5f);
+            break;
+        case AIManager::SocialInteractionType::Gift:
+            suspicion = -0.15f;
+            aggression = -0.1f;
+            fear = -0.05f;
+            break;
+        case AIManager::SocialInteractionType::Greeting:
+            suspicion = -0.02f;
+            break;
+        case AIManager::SocialInteractionType::Help:
+            suspicion = -0.2f;
+            aggression = -0.15f;
+            fear = -0.1f;
+            break;
+        case AIManager::SocialInteractionType::Theft:
+            suspicion = 0.4f;
+            aggression = 0.3f;
+            fear = 0.1f;
+            break;
+        case AIManager::SocialInteractionType::Insult:
+            aggression = 0.2f;
+            suspicion = 0.15f;
+            break;
+        default:
+            break;
+    }
+}
+
 void applyFearContagion(size_t edmIndex, float effectiveDt) {
     auto& edm = EntityDataManager::Instance();
     if (!canWitnessFear(edm, edmIndex)) {

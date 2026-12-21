@@ -8,11 +8,11 @@
 
 /**
  * @file WeatherController.hpp
- * @brief Lightweight controller that bridges GameTime weather checks to actual weather changes
+ * @brief Weather domain controller that bridges GameTime weather checks to actual weather changes
  *
- * WeatherController subscribes to WeatherCheckEvent (from GameTimeManager) and triggers actual
- * weather changes via EventManager::changeWeather(). This is a controller, not a manager -
- * it's an event subscriber that reacts to time events, not a system initialized in GameEngine.
+ * WeatherController is the weather domain. It subscribes to WeatherCheckEvent (from GameTimeManager)
+ * and triggers actual weather changes via EventManager::changeWeather(). It is a named gameplay
+ * domain, not a manager: it reacts to time events and is not initialized in GameEngine.
  *
  * Ownership: GameState owns the controller instance (not a singleton).
  *

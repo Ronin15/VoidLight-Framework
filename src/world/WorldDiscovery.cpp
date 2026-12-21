@@ -12,8 +12,6 @@ namespace VoidLight {
 
 namespace {
 
-constexpr int kDiscoveryChunkTiles = 8;
-
 bool setDiscoveryBit(std::vector<uint8_t>& bytes, int chunkIndex) {
     const size_t byteIndex = static_cast<size_t>(chunkIndex / 8);
     if (byteIndex >= bytes.size()) {
@@ -37,8 +35,8 @@ void WorldData::allocateDiscovery(int tileWidth, int tileHeight) {
         return;
     }
 
-    discoveryChunksX = (tileWidth + kDiscoveryChunkTiles - 1) / kDiscoveryChunkTiles;
-    discoveryChunksY = (tileHeight + kDiscoveryChunkTiles - 1) / kDiscoveryChunkTiles;
+    discoveryChunksX = (tileWidth + DISCOVERY_CHUNK_TILES - 1) / DISCOVERY_CHUNK_TILES;
+    discoveryChunksY = (tileHeight + DISCOVERY_CHUNK_TILES - 1) / DISCOVERY_CHUNK_TILES;
     const int bitCount = discoveryChunksX * discoveryChunksY;
     const size_t byteCount = static_cast<size_t>((bitCount + 7) / 8);
     discovery.assign(byteCount, static_cast<uint8_t>(0));
@@ -53,8 +51,8 @@ bool WorldData::markExploredNeighborhood(int tileX, int tileY) {
         return false;
     }
 
-    const int chunkX = tileX / kDiscoveryChunkTiles;
-    const int chunkY = tileY / kDiscoveryChunkTiles;
+    const int chunkX = tileX / DISCOVERY_CHUNK_TILES;
+    const int chunkY = tileY / DISCOVERY_CHUNK_TILES;
     if (chunkX >= discoveryChunksX || chunkY >= discoveryChunksY) {
         return false;
     }

@@ -455,6 +455,14 @@ public:
      */
     [[nodiscard]] bool isCreatureHostileTowardPlayer(size_t edmIndex) const;
 
+    /**
+     * @brief Live hostileTowardPlayer bit for an EDM index.
+     *
+     * Uses the published coarse player-valid flag and the wildlife/faction
+     * caches. Worker-safe after publishCoarseFrameCaches.
+     */
+    [[nodiscard]] bool hostileTowardPlayer(size_t edmIndex) const;
+
     [[nodiscard]] EntityHandle getCoarsePlayerHandle() const noexcept { return m_coarsePlayerHandle; }
     [[nodiscard]] Vector2D getCoarsePlayerPosition() const noexcept { return m_coarsePlayerPosition; }
     [[nodiscard]] Vector2D getCoarsePlayerVelocity() const noexcept { return m_coarsePlayerVelocity; }

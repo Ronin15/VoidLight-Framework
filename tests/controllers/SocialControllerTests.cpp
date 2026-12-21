@@ -361,6 +361,35 @@ BOOST_AUTO_TEST_CASE(TestRecordInteractionAppliesMemoryAndEmotionState) {
     BOOST_CHECK_GT(memoryData.emotions.aggression, initialEmotions.aggression);
 }
 
+BOOST_AUTO_TEST_CASE(TestGiftAndTheftChangeEmotionsThroughApplySocialInteraction) {
+    auto& edm = EntityDataManager::Instance();
+    EntityHandle giftNpc = edm.createNPCWithRaceClass(Vector2D(120.0f, 120.0f), "Human", "Guard");
+    EntityHandle theftNpc = edm.createNPCWithRaceClass(Vector2D(180.0f, 120.0f), "Human", "Guard");
+    BOOST_REQUIRE(giftNpc.isValid());
+    BOOST_REQUIRE(theftNpc.isValid());
+
+    const size_t giftIdx = edm.getIndex(giftNpc);
+    const size_t theftIdx = edm.getIndex(theftNpc);
+    BOOST_REQUIRE(giftIdx != SIZE_MAX);
+    BOOST_REQUIRE(theftIdx != SIZE_MAX);
+
+    edm.modifyEmotions(giftIdx, 0.5f, 0.4f, 0.0f, 0.5f);
+    const auto giftBefore = edm.getMemoryData(giftIdx).emotions;
+    const auto theftBefore = edm.getMemoryData(theftIdx).emotions;
+
+    AIManager::Instance().applySocialInteraction(
+        giftNpc, EntityHandle{}, AIManager::SocialInteractionType::Gift, 1.0f);
+    AIManager::Instance().applySocialInteraction(
+        theftNpc, EntityHandle{}, AIManager::SocialInteractionType::Theft, -1.0f);
+
+    const auto& giftAfter = edm.getMemoryData(giftIdx).emotions;
+    const auto& theftAfter = edm.getMemoryData(theftIdx).emotions;
+    BOOST_CHECK_LT(giftAfter.suspicion, giftBefore.suspicion);
+    BOOST_CHECK_LT(giftAfter.aggression, giftBefore.aggression);
+    BOOST_CHECK_GT(theftAfter.suspicion, theftBefore.suspicion);
+    BOOST_CHECK_GT(theftAfter.aggression, theftBefore.aggression);
+}
+
 BOOST_AUTO_TEST_CASE(TestReportTheftWithInvalidVictim) {
     SocialController controller(nullptr);
 

@@ -285,6 +285,15 @@ inline constexpr float FEAR_CONTAGION_RATE = 0.5f;
     float classResilience, float rawDelta);
 
 /**
+ * @brief Raw social emotion deltas for Trade/Gift/Help/Theft/Greeting/Insult.
+ *
+ * interactionType matches AIManager::SocialInteractionType ordinals.
+ * AIManager scales the result with scaleEmotionDelta before modifyEmotions.
+ */
+void rawSocialEmotionDeltas(uint8_t interactionType, float value, float& aggression,
+    float& fear, float& curiosity, float& suspicion);
+
+/**
  * @brief Pull allied fear onto this creature (worker-safe, own memory only).
  *
  * Walks allied neighbors within HOSTILE_ENGAGE_RANGE. Skips self, dead,

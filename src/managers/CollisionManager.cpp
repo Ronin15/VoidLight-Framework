@@ -2238,7 +2238,7 @@ void CollisionManager::update(float) {
         return;
 
     using clock = std::chrono::steady_clock; // Needed for WorkerBudget timing
-    VOIDLIGHT_STATS_ONLY(auto t0 = clock::now();)
+    const auto t0 = clock::now();
 
     // Check storage state at start of update (statics only now)
     size_t staticBodyCount = m_storage.size();
@@ -2308,15 +2308,15 @@ void CollisionManager::update(float) {
 
     // BROADPHASE: Generate collision pairs using spatial hash
     // Pairs stored in pools.movableMovablePairs and pools.movableStaticPairs
-    VOIDLIGHT_STATS_ONLY(auto t1 = clock::now();)
+    const auto t1 = clock::now();
     broadphase();
-    VOIDLIGHT_STATS_ONLY(auto t2 = clock::now();)
+    const auto t2 = clock::now();
 
     // NARROWPHASE: Detailed collision detection and response calculation
     const size_t pairCount = m_collisionPool.movableMovablePairs.size() +
         m_collisionPool.movableStaticPairs.size();
     narrowphase(m_collisionPool.collisionBuffer);
-    VOIDLIGHT_STATS_ONLY(auto t3 = clock::now();)
+    const auto t3 = clock::now();
 
     // RESOLUTION: Apply collision responses and update positions.
     // Skip resolve() for triggers (no position correction) and for
@@ -2333,20 +2333,19 @@ void CollisionManager::update(float) {
             }
         }
     }
-    VOIDLIGHT_STATS_ONLY(auto t4 = clock::now();)
-    VOIDLIGHT_STATS_ONLY(auto t5 = clock::now();)
+    const auto t4 = clock::now();
+    const auto t5 = clock::now();
 
     // TRIGGER PROCESSING: Handle trigger enter/exit events
     // PHASE 3.2: Detect EventOnly triggers (bypassed broadphase)
     detectEventOnlyTriggers();
     processTriggerEvents();
 
-    VOIDLIGHT_STATS_ONLY(
-        auto t6 = clock::now();
-        updatePerformanceMetrics(
-            t0, t1, t2, t3, t4, t5, t6, bodyCount, activeMovableBodies, pairCount,
-            m_collisionPool.collisionBuffer.size(), activeBodies, dynamicBodiesCulled,
-            staticBodiesCulled, cullingMs, totalStaticBodies, totalMovableBodies);)
+    const auto t6 = clock::now();
+    updatePerformanceMetrics(
+        t0, t1, t2, t3, t4, t5, t6, bodyCount, activeMovableBodies, pairCount,
+        m_collisionPool.collisionBuffer.size(), activeBodies, dynamicBodiesCulled,
+        staticBodiesCulled, cullingMs, totalStaticBodies, totalMovableBodies);
 }
 
 // ========== SOA UPDATE HELPER METHODS ==========

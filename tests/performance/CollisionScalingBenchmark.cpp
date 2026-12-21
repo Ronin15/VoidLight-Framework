@@ -299,6 +299,7 @@ BOOST_AUTO_TEST_CASE(MMScaling) {
         int iterations = std::max(20, 100000 / static_cast<int>(count));
         double avgMs = runBenchmark(iterations);
         auto [pairs, _] = getLastStats();
+        BOOST_CHECK_GT(pairs, 0u);
 
         double throughput = static_cast<double>(count) / avgMs;
 
@@ -339,6 +340,7 @@ BOOST_AUTO_TEST_CASE(DenseMMScaling) {
         int iterations = std::max(20, 100000 / static_cast<int>(count));
         double avgMs = runBenchmark(iterations);
         auto [pairs, _] = getLastStats();
+        BOOST_CHECK_GT(pairs, 0u);
 
         double nsPerPair = (pairs > 0)
             ? (avgMs * 1e6) / static_cast<double>(pairs)
@@ -379,6 +381,7 @@ BOOST_AUTO_TEST_CASE(MSScaling) {
         int iterations = std::max(20, 50000 / static_cast<int>(staticCount));
         double avgMs = runBenchmark(iterations);
         auto [pairs, _] = getLastStats();
+        BOOST_CHECK_GT(pairs, 0u);
 
         // Threshold is 100 for spatial hash
         const char* mode = staticCount >= 100 ? "hash" : "direct";

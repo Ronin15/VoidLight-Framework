@@ -188,7 +188,6 @@ void reanchorIdleIfNeeded(size_t edmIndex, const Vector2D& position) {
         found = true;
         bestDistSq = distSq;
         bestIsSettlement = false;
-        bestSettlementId = std::numeric_limits<uint32_t>::max();
         bestCluster = i;
         best = clusters[i].centroid;
     }

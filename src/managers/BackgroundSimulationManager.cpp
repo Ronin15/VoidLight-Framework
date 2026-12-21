@@ -663,9 +663,7 @@ void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t inde
             ? ai.getFactionStanceRow(characterData.faction)
             : kNeutralFactionStanceRow;
         const bool hasHostileInRow = factionInRange && ai.factionRowHasHostile(characterData.faction);
-        const bool wildlife = characterData.category == CreatureCategory::Monster ||
-            characterData.category == CreatureCategory::Animal;
-        const bool hostileTowardPlayer = ai.isCoarsePlayerValid() && (wildlife ? ai.isCreatureHostileTowardPlayer(index) : (factionInRange && ai.isFactionHostileTowardPlayer(characterData.faction)));
+        const bool hostileTowardPlayer = ai.hostileTowardPlayer(index);
 
         BehaviorContext ctx(
             transform, hot, edm.getHandle(index).getId(), index, deltaTime,
@@ -757,9 +755,7 @@ void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t inde
                         playerVel = ai.getCoarsePlayerVelocity();
                         playerValid = ai.isCoarsePlayerValid();
                         gameTime = ai.getCoarseGameTime();
-                        const bool wildlife = characterData.category == CreatureCategory::Monster ||
-                            characterData.category == CreatureCategory::Animal;
-                        hostileTowardPlayer = playerValid && (wildlife ? ai.isCreatureHostileTowardPlayer(index) : (factionInRange && ai.isFactionHostileTowardPlayer(characterData.faction)));
+                        hostileTowardPlayer = ai.hostileTowardPlayer(index);
                         hasHostileInRow = factionInRange && ai.factionRowHasHostile(characterData.faction);
                     }
                     env.moveSpeedScale = m_moveSpeedScale;

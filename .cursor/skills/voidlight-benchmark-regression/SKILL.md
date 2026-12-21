@@ -102,7 +102,7 @@ pathfinding numbers) are in `references/benchmarks.md`.
   threading threshold, combat burst profile.
 - **Particles:** update time by particle count, high-count update average, batch count.
 - **GPU:** average frame, swapchain, upload, submit.
-- **SIMD:** platform and speedup for AI distance, collision bounds, layer mask,
+- **SIMD:** platform and speedup for AI movement, collision AABB overlap, layer mask,
   particle physics.
 - **Integrated:** avg/P95/P99 frame, dropped-frame %, max sustainable active NPCs,
   coordination overhead, sustained degradation.
