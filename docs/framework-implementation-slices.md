@@ -153,7 +153,7 @@ Slice 17 (witnessed scores) is complete. Slice 18 (coarse encounters) is complet
 Slice 19 (creature hunger) is complete. Slice 20 (persist tracked actors) is complete.
 Slice 21 (stance recovery) is complete. Slice 22 (scarcity relocation) is complete.
 Slice 23 (role schedules) is complete. Slice 24 (kin follow) is complete.
-Slice 25 stays scheduled. 14–16 land the emotions, the wildlife, and
+Slice 25 (death facts) is complete. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
@@ -1482,4 +1482,4 @@ Acceptance checks:
 - [x] Targeted Boost.Test: save coverage, `behavior_functionality_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Landed, not committed. Death facts store a short-lived EDM record and a session dead-id skip; restore skips a dead tracked id; a hungry hunter can consume a fresh prey death. Depends on Slices 17, 19, and 20. Scheduled after Slice 24. Last scheduled unit. Feature controllers stay unscheduled until named.
+Status: Complete. Death facts store a short-lived EDM record and a session dead-id skip; restore skips a dead tracked id; a hungry hunter can consume a fresh prey death. Committed as `b2be5cff`. Gate: `ninja -C build`; `save_manager_tests` (20 cases); `world_population_tests` (26 cases); `entity_data_manager_tests` (103 cases); `behavior_functionality_tests` (183 cases); `background_simulation_manager_tests` (68 cases); Debug `ai_scaling_benchmark` `AIScalingTests/AIEntityScaling` median 9.52 ms at 25000; Debug `background_simulation_manager_benchmark` production-frame peak avg 4.834 ms / max 12.530 ms at 10000.
