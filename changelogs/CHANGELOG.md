@@ -4,6 +4,7 @@ This folder contains **branch-scoped changelogs**. Prefer the most specific chan
 
 ## Branch Changelogs
 
+- [`CHANGELOG_REACTIVE_WORLD.md`](CHANGELOG_REACTIVE_WORLD.md) — `reactive_world` (2026-12-19 → 2026-12-20): slices 17–25 (witnessed scores, coarse encounters, hunger, tracked-actor saves, stance recovery, scarcity, schedules, kin follow, death facts) and the Slice 25 wrap-up.
 - [`CHANGELOG_GROK_NATIVE_TOOLING.md`](CHANGELOG_GROK_NATIVE_TOOLING.md) — `cursor/grok-native-tooling` (2026-12-17 → 2026-12-18): core-scale slices 6.1 and 7–16, Grok-native rules, already-built test binaries, inventory lock, harvest shed restore, and wildlife atlas sprites.
 - [`CHANGELOG_EMERGENT_PLAY.md`](CHANGELOG_EMERGENT_PLAY.md) — `emergent_play` (2026-09-01 → 2026-09-30): living world foundations (population, factions and player standing, environment-driven AI, NPC needs/forage), cohesion corrections, in-slot pathfinding grid rebuilds.
 - [`CHANGELOG_REVIEW_BRANCH.md`](CHANGELOG_REVIEW_BRANCH.md) — `review` (2026-06-25 → 2026-08-04): hardening, ownership contracts, header decoupling, ReleaseSafe build tier, audio/settings integration, and the review-non-issues ledger.
