@@ -167,7 +167,7 @@ Slice 25 (death facts) is complete. 14–16 land the emotions, the wildlife, and
 faction standing. 17–20 make that world react, hunt, meet, and persist.
 21–25 close the loops those systems already open: factions can heal,
 scarcity moves people, the day has a schedule, the young follow, and a
-death stays dead. Slices 27–92 are scheduled. 27–30 and the later save
+death stays dead. Slices 27–93 are scheduled. 27–30 and the later save
 tails are one persist chain: world, inventories, clocks, play save, then
 the fields later slices add. 31–49 keep the world changing and readable.
 50–61 let the player read and act on those facts. Dialogue, fishing,
@@ -182,7 +182,9 @@ Controllers do not own global data. That data lives in EDM. 57 lands
 65 lets the player plant through `FarmingController`. 63 lets NPCs
 produce through the crafting domain commit. 66 lets NPC Farmers tend
 the same plots. 64 lets a village building come from the building
-domain commit. 67–92 are the next engine features those owners leave
+domain commit. 93 parks the current world so a dungeon or interior can
+load without destroying the resident overworld session. 58 and 73 use
+that park and resume the resident play session. 67–92 are the next engine features those owners leave
 open: survival, tools, durability, skills, locks, quests, interiors,
 stealth, audio cues, taming, companions, markets, caravans, treaties,
 faction war, siege, humanoid life, autosave, calendar, weather rows,
@@ -191,7 +193,8 @@ abilities, and repair.
 These slices share owners, records, and the save slot so a later slice
 uses the contract an earlier slice already named. The shared rules name
 those contracts. A systems-integrator pass runs once before Slice 27,
-once before Slice 31, once before Slice 50, and once before Slice 67.
+once before Slice 31, once before Slice 50, once before Slice 93, and
+once before Slice 67.
 Each pass maps the live contracts that batch will touch. The Branch/PR
 gate runs once before each feature controller batch, and stays on
 request otherwise.
@@ -270,7 +273,8 @@ order; do not pull a later slice forward unless this file is updated first.
 | 66 NPC farming | 6, 27, 33, 35, 65 | 63 |
 | 56 Building | 27, 31, 52 | 66 |
 | 64 NPC building | 27, 31, 56, 63 | 56 |
-| 58 Dungeon world | 27, 30 | 64 |
+| 93 Park and unpark the current world | 27, 30 | 64 |
+| 58 Dungeon world | 27, 30, 93 | 93 |
 | 59 New settlements | 2, 22, 27, 45 | 58 |
 | 60 Diplomacy panel | 16, 21, 42, 43 | 59 |
 | 61 Shop stock and economy HUD | 28, 35, 57, 63 | 60 |
@@ -280,7 +284,7 @@ order; do not pull a later slice forward unless this file is updated first.
 | 70 Skills | 51, 68 | 69 |
 | 71 Locks | 41, 70 | 70 |
 | 72 Quests | 36, 50, 57 | 71 |
-| 73 Interiors | 56, 58 | 72 |
+| 73 Interiors | 56, 58, 93 | 72 |
 | 74 Stealth | 49 | 73 |
 | 75 Audio cues | 49 | 74 |
 | 76 Taming | 43, 50 | 75 |
@@ -311,27 +315,27 @@ Later slices slot into these. They do not grow a second id, a second relation, o
 - **One harm commit.** Slice 18 is the only off-screen damage commit. It counts as a faction hit for Slice 21. Slice 19 drops predator hunger on that commit when the target is prey. Slice 25 records the death and does not apply hunger a second time. Slice 20 skips a tracked id marked dead.
 - **What save keeps.** Slice 16 stores faction standing. Slice 20 stores tracked individuals. Follow targets and scarcity goals are recomputed. Slice 20 did not save anonymous herds. Slice 27 does.
 
-## Slices 27–92 share these rules
+## Slices 27–93 share these rules
 
 Later slices slot into the 13–25 rules and these. They do not grow a second id, a second relation, a second recipe owner, a second crop owner, a second placement owner, or a second off-screen combat path. The framework stays open: a later addition is a data row, a save tail, a named owner, or a caller of an owner this batch already named.
 
 - **Architecture shape.** Managers stay engine services: AI, EDM, world, collision, pathfinding, events, UI, save, time, sound, particles, projectiles, and resource templates. A new manager is added only for that kind of engine service. A controller is a named gameplay domain. It owns that domain's logic and the named items registered to that domain. A state adds the domain controllers it needs. Controllers do not own global data. That data lives in EDM. `include/world/` holds world items only: noise, terrain, tiles, harvestables, settlements, and world load. `HarvestCommit` stays there because a harvestable is a world item. World gameplay domains live in `include/controllers/world/`. Live files there are `HarvestController`, `WeatherController`, and `DayNightController`. `HarvestController` owns player harvest and calls `HarvestCommit`. A new world-facing domain gets a named controller in that same folder. Creature life lives in a named AI module. NPC eligibility and policy live in one AI module under `include/ai/`. Managers do not depend on controllers. AI does not call a play-state controller.
 - **Named files.** A developer finds a feature by its file name. A world item lives in a world module named for that item. A domain lives in the named controller for that domain. Cooking, smelting, and blacksmithing are named recipe files on the crafting domain. They are not controllers. Harvest tool rows register to `HarvestController`. Fishing tool rows register to `FishingController`. Farming tool rows register to `FarmingController`. Durability rows live in `include/controllers/ui/Durability.hpp` on the inventory domain. Alchemy, gemcutting, and repair are named recipe files on the crafting domain. `include/controllers/social/RestockController.hpp` owns merchant restock logic and the restock registry. `include/controllers/social/MarketController.hpp` owns NPC market logic and the market registry. Player merchant trade stays `SocialController`. `include/controllers/world/CaravanController.hpp` owns caravan logic and the caravan registry. `include/controllers/world/LootController.hpp` owns loot logic and the loot-table registry. `include/controllers/world/Corpse.hpp` and `include/controllers/world/PreyMeat.hpp` are named files on that loot domain. They are not controllers. `InventoryController` still opens the container and loots. `include/entities/` stays Entity, Player, Resource, and player states. A new crop, recipe, dish, bar, weapon, catch, building, quest, loot table, tool, restock handle, market good, caravan route, meat drop, or line is a data row on that owner.
 - **Open by data.** Policy reads authored rows: kind, role, recipe, crop, catch, cost, production, farm, build, schedule, building, sound, dialogue, loot, tool, skill, need, durability, restock, market, caravan, quest, lock, interior, dungeon, taming, treaty, ability, populate, and world config. A missing row means no change. Policy does not special-case a species, recipe, crop, building, or line name. A new kind of content adds a row. It does not add a branch beside the owner.
-- **One owner, callers invoke it.** Design names the Feature path for each new type, field, policy, and mutation. Controllers, factories, and the coarse step call that owner. They do not copy its rules. A world module that holds world-scoped state clears on the same transition and unload paths as `HarvestRespawn`. A domain controller owns that domain's play logic. Authored rows are data. World load and a main-thread AI commit may read those same rows. They do not include the controller. Runtime progress stays in EDM.
-- **Play caller and AI queue.** `GamePlayState` adds domain controllers in `enter()` and is the play caller. Live Interact is merchant trade, then container, then pickup, then wild harvest (`src/gameStates/GamePlayState.cpp:814-821`). A later domain inserts into that same chain. The default order after those domains exist is merchant trade, talk, lock and container, pickup, fishing, farming, then wild harvest. Design may swap talk and trade only with a named reason. `GameEngine` updates states before `AIManager` (`src/core/GameEngine.cpp:1142-1158`). AI production, farming, building, forage restock, caravan, and prey-meat work queue on the main thread. The next `GamePlayState::update` drains that queue and calls the domain controller. NPC market ticks on that same `GamePlayState::update`. Managers and AI do not include a controller. A lethal hit records the Slice 25 death and enqueues destroy (`src/managers/EventManager.cpp:904-911`). Frame-end drain frees NPC inventory (`src/managers/EntityDataManager.cpp:620-627`, `src/core/GameEngine.cpp:1263-1264`). Corpse create cannot wait for the next `GamePlayState::update`. The death commit moves that inventory into the corpse before `freeSlot`. Prey meat may drop on the next `GamePlayState::update` because the Slice 25 death record outlives the slot.
+- **One owner, callers invoke it.** Design names the Feature path for each new type, field, policy, and mutation. Controllers, factories, and the coarse step call that owner. They do not copy its rules. A world module that holds world-scoped state clears on the same transition and unload paths as `HarvestRespawn`. Slice 93 park snapshots that state with the parked world and does not clear it. A domain controller owns that domain's play logic. Authored rows are data. World load and a main-thread AI commit may read those same rows. They do not include the controller. Runtime progress stays in EDM.
+- **Play caller and AI queue.** `GamePlayState` adds domain controllers in `enter()` and is the play caller. Live Interact is merchant trade, then container, then pickup, then wild harvest (`src/gameStates/GamePlayState.cpp:823-831`). A later domain inserts into that same chain. The default order after those domains exist is merchant trade, talk, lock and container, pickup, fishing, farming, then wild harvest. Design may swap talk and trade only with a named reason. `GameEngine` updates states before `AIManager` (`src/core/GameEngine.cpp:1142-1158`). AI production, farming, building, forage restock, caravan, and prey-meat work queue on the main thread. The next `GamePlayState::update` drains that queue and calls the domain controller. NPC market ticks on that same `GamePlayState::update`. Managers and AI do not include a controller. A lethal hit records the Slice 25 death and enqueues destroy (`src/managers/EventManager.cpp:904-911`). Frame-end drain frees NPC inventory (`src/managers/EntityDataManager.cpp:620-627`, `src/core/GameEngine.cpp:1263-1264`). Corpse create cannot wait for the next `GamePlayState::update`. The death commit moves that inventory into the corpse before `freeSlot`. Prey meat may drop on the next `GamePlayState::update` because the Slice 25 death record outlives the slot.
 - **Save grows by tail.** Each persist slice appends a versioned block to the same `FORGESAVE` slot. An older slot still loads. A later field is a new tail or a reserved byte already on the record. It is not a second save manager.
-- **The seed is the map.** Slice 27 regenerates tiles and settlements from the saved generation config. Load uses `populate = false`, does not call `clearDeadTrackedActors()`, restores mutable facts on the main thread, then populates with the restored handles. Mutable world facts ride in that slot: harvestable depletion, harvestable tiles, respawn timers, anonymous herds, inventories, clocks, stance, later building tile deltas, and later farming planted plots. A `worldId` mismatch drops those blocks and starts fresh. Restore writes depletion and remaining respawn time directly. It does not call `HarvestCommit::commit`.
+- **The seed is the map.** Slice 27 regenerates tiles and settlements from the saved generation config. Load uses `populate = false`, does not call `clearDeadTrackedActors()`, restores mutable facts on the main thread, then populates with the restored handles. Mutable world facts ride in that slot: harvestable depletion, harvestable tiles, respawn timers, scarce cells, anonymous herds, inventories, clocks, stance, later building tile deltas, and later farming planted plots. A `worldId` mismatch drops those blocks and starts fresh. Restore writes depletion on EDM and remaining respawn time plus scarce cells on `HarvestRespawn`. `WorldManager` does not own respawn-timer policy. Restore does not call `HarvestCommit::commit`.
 - **Anonymous herds persist without an id.** Slice 27 stores a versioned herd record: kind, position, player-relation score, and reserved bytes for later breeding cooldown, quiet timer, and age. A herd animal that died stays gone. A later birth appends to that same record. Populate does not mint an `ActorIdentity` for them. A matching load restores those herds and skips anonymous animal generation. An older slot with no world block still generates them.
 - **Crafting is one domain.** `include/controllers/ui/CraftingController.hpp` owns crafting logic and the recipe registry. `include/controllers/ui/Cooking.hpp`, `Smelting.hpp`, `Blacksmithing.hpp`, `Alchemy.hpp`, `Gemcutting.hpp`, and `Repair.hpp` are named recipe files on that domain. They are not controllers. A dish, bar, weapon, potion, cut gem, or repair is a recipe row on the crafting registry. The craft commit writes EDM inventory on the main thread. Slice 63 `include/ai/Production.hpp` queues a recipe id. The next `GamePlayState::update` runs the same crafting domain commit. Managers do not include `CraftingController`. None of these keep a second stock. Recipe rows load with the controller after `ResourceTemplateManager`. Crafting does not tick each frame. There is no crafting manager. Recipes are item work, not world items.
 - **Harvest, fishing, and farming are separate domains.** `HarvestController` owns wild harvest logic and the harvest registry. `HarvestCommit` stays the only depletion commit. `include/controllers/world/FishingController.hpp` owns fishing logic and the catch registry. A new catch is a row on that registry. Water nodes may still deplete through `HarvestCommit`. `WorldHarvestInit` skips water tiles today, so Slice 51 adds the water spawn. `include/controllers/world/FarmingController.hpp` owns farming logic and the crop registry: plant, growth, empty plot, and crop harvest. A mature crop still depletes through `HarvestCommit`. Slice 65 adds a farming harvest type, or another harvestable fact `HarvestCommit` can read without including `FarmingController`, and changes that commit so a crop node does not call `HarvestRespawn::trackDepleted`. `HarvestController` does not harvest a crop node or a fishing node. The AI harvestable snapshot and `commitQueuedHarvests` skip those same nodes. Slice 66 `include/ai/Farming.hpp` queues plant and harvest. The next `GamePlayState::update` runs the same farming domain commit. Crop facts live in EDM and the Slice 27 world tail. Growth ticks in `GamePlayState::update` while the farming domain is active. Crop state clears on the same paths as `HarvestRespawn`. World load may spawn a mature crop from the same authored crop rows. That spawn does not require `FarmingController` to exist yet.
 - **Building is one domain.** `include/controllers/world/BuildingController.hpp` owns building logic and the cost registry. Placement spends the cost and calls `WorldManager::modifyTile`. Tile deltas are world facts on the Slice 27 world tail. The controller does not store that delta list. A new building is a `world_objects.json` row and a cost row. Slice 64 `include/ai/Building.hpp` queues a place. The next `GamePlayState::update` runs the same building domain commit. Shelter, including a player-built or NPC-built `BUILDING` tile, reads those tiles. `WorldManager` stays the tile write.
 - **Dialogue and diplomacy are their own domains.** `include/controllers/social/DialogueController.hpp` owns dialogue rows and the talk domain. Talk memory writes through `AIManager::applySocialInteraction`. `include/controllers/social/DiplomacyController.hpp` owns the read-only diplomacy panel. Slice 80 treaties write through `include/ai/Treaty.hpp`. There is no `include/world/Dialogue.hpp`.
-- **Death stays dead.** A replacement settler gets a new Slice 13 id. `include/controllers/world/LootController.hpp` owns the loot domain. Slice 57 lands that domain before Slice 62 prey meat. `include/controllers/world/Corpse.hpp` moves a dead NPC inventory into the corpse on the death commit, before `freeSlot`. `include/controllers/world/PreyMeat.hpp` drops a named meat row on a prey death. `InventoryController` loots that container and picks up the drop. A corpse is not a resurrection and not a second death record. A corpse is an entity container, not a world item.
+- **Death stays dead.** A replacement settler gets a new Slice 13 id. `include/controllers/world/LootController.hpp` owns the loot domain. Slice 57 lands that domain before Slice 62 prey meat. EDM moves a dead NPC inventory into the corpse container on the death commit, before `freeSlot`. `include/controllers/world/Corpse.hpp` is the named corpse-row file on the loot domain. The death commit reads those rows and does not include `LootController` or `Corpse.hpp`. `include/controllers/world/PreyMeat.hpp` drops a named meat row on a prey death. `InventoryController` loots that container and picks up the drop. A corpse is not a resurrection and not a second death record. A corpse is an entity container, not a world item.
 - **Controllers are domains.** `GamePlayState` already owns `WeatherController`, `DayNightController`, `CombatController`, `HudController`, `InventoryController`, `HarvestController`, `ResourceRenderController`, and `SocialController`. A later domain uses those owners when the live contract already covers it. Trade, gifts, and theft stay on `SocialController`. Looting stays on `InventoryController`. Loot tables register to `LootController`. Fill at world or dungeon load reads those same authored loot rows. Minimap marks stay on `HudController`. Persistent gold and stock stay on `HudController`. Controllers live in `controllers/{combat,render,social,ui,world}`. `include/controllers/world/` is the world-controller level: live `HarvestController`, `WeatherController`, and `DayNightController`, then `FishingController`, `FarmingController`, `BuildingController`, `QuestController`, `LocksController`, `TamingController`, `LootController`, `InteriorController`, `DungeonController`, `CalendarController`, and `CaravanController`. `controllers/social/` is people domains: `SocialController`, then `DialogueController`, `DiplomacyController`, `RestockController`, and `MarketController`. `controllers/ui/` is panel and item domains: `HudController`, `InventoryController`, then `CraftingController`, `SurvivalController`, and `SkillsController`. `controllers/combat/` is `CombatController`, then `AbilitiesController`. They read and write EDM facts through the domain logic. They do not write AI behavior, emotion, or a second inventory. Player-only progress stays an EDM fact: quests, skills, player hunger, player mana, and per-instance durability. Those domains do not get an `include/world/` module. A world module exists only for a world item: tiles, harvestables, settlements, or world load. Live durability sits on the shared `Item` template (`include/entities/resources/ItemResources.hpp:33-34`). Inventory slots store handle and quantity only (`include/managers/EntityDataTypes.hpp:527-529`). Slice 69 stores wear on the instance. `include/managers/AudioCues.hpp` binds events to `SoundManager`. It is not an event type.
 - **Performance and DOD.** No per-frame allocations. Reuse member buffers: `reserve` when the size is known, `clear` keeps capacity. Occasional facts go in a `SparseSidecar` or a short-lived record. Every-frame fields stay on the hot line. Hot scans reuse the existing radius walk and published caches. Recipe and dialogue lookup is by id, not a string scan on the hot path. Save and load run on the main thread, outside the frame batch. A slice that changes AI, background simulation, harvest, events, or an EDM batch path runs the owning Debug bench at slice-complete and meets the `AGENTS.md` time bar.
 - **Motive order holds.** Shelter and season sit under scarcity. Hearing can start combat or flee. It does not add a motive above that order. A new weather, season, or sound adds a row on the existing table. Hearing policy lives in `include/ai/Hearing.hpp`. EDM stores the sound record.
-- **Reserved stays reserved.** Slice 13 significance values above `1` stay unset until a later slice names one. A new world, including a dungeon, is another `worldId` on the existing load path. `include/controllers/world/DungeonController.hpp` owns dungeon rows and the enter/leave domain. World load stays `WorldManager`.
+- **Reserved stays reserved.** Slice 13 significance values above `1` stay unset until a later slice names one. A new world, including a dungeon or an interior, is another `worldId` on the existing load path. Slice 93 parks the current world so that load does not destroy the resident session. Park pushes a park record. Unpark pops it. An interior entered from a dungeon parks the dungeon; the overworld stays parked. A full replace clears the park stack. `WorldManager` parks `WorldData` and the populate registry. `HarvestRespawn` snapshots its own depleted timers and scarce cells. EDM keeps parked harvestables, NPCs, ground, and death records. `GamePlayState` parks the player position. `WorldManager` does not own respawn-timer, discovery, ground, or player-position policy. `include/controllers/world/DungeonController.hpp` owns dungeon rows and the enter/leave check. `include/controllers/world/InteriorController.hpp` owns interior rows and the enter/leave check. World load stays `WorldManager`. `GamePlayState` stays the play state and owns `pushState`, `LoadingState`, and `popState`. Controllers do not transition states.
 - **One contract per fact.** Save tails, herd records, harvestable state, inventories, scores, death records, recipes, crop plots, building deltas, dialogue rows, quest rows, skill rows, loot tables, and `worldId` each have one owner. A later slice reads or extends that contract. It does not add a second copy. Domain play rows load with the controller in `enter()`. Authored rows that world load or an AI main-thread commit must read stay readable without that controller instance. Runtime progress stays in EDM.
 - **The batches fit together.** Persistence lands first so later play has a session to return to. Simulation slices use the existing motive order, harm commit, and harvest path. Player slices use the existing domain controllers, plus the named domain controllers this batch adds. NPC production, NPC farming, NPC building, forage restock, NPC market, and caravan queue work for the same domain commits. `GamePlayState` drains those queues. Shared records stay open: Slice 27's world tail, Slice 30's save caller, Slice 41's ground tail, the crafting recipe registry, and the farming crop registry. Each `worldId` keeps its own tails. Slices 67–92 call those same owners.
 - **Live data that stays a later row.** These live ids stay data until a later slice or recipe names them: `mysterious_artifact`, `spectral_arrows`, `cut_stone`, `enchanted_wood`, `crystal_essence`, `void_silk`, `enchanted_stone`, currencies other than gold, jewelry, `large` and `cityhall` cost rows, unused consume effects with no authored items, and NPC Mage ability AI. Harvest already yields the enchanted materials. Slice 52 recipe rows and Slice 56 cost rows may name them. Slice 61 already says a later currency adds a HUD read. Slice 72 leaves `mysterious_artifact` until a quest row names it. Slice 91 leaves NPC ability AI out of scope.
@@ -1621,38 +1625,38 @@ Current foundation:
 
 - `WorldGenerationConfig` already carries `seed`. `loadNewWorld` generates tiles, settlements, and harvestables. `WorldManager::loadWorld` logs that saved worlds are not implemented.
 - Tests restore discovery, standing, and tracked actors after `loadNewWorld` with `populate = false`. `LoadingState` always calls `loadNewWorld`. `loadNewWorld` with `populate = true` calls `clearDeadTrackedActors()` and populates on the load worker (`src/managers/WorldManager.cpp:172-174`).
-- Harvestables regenerate full. Play clears depleted obstacle tiles through the Harvest handler. Respawn timers live in `HarvestRespawn`. Anonymous wildlife regenerate. Slice 20 restore leaves `restoredHandles` as tracked actors only, then populate still fills anonymous animals (`src/world/WorldPopulation.cpp:179`, `:310-335`).
+- Harvestables regenerate full. Play clears depleted obstacle tiles through the Harvest handler. Respawn timers live on harvestable data. `HarvestRespawn` keeps the process-wide depleted list and scarce cells (`src/world/HarvestRespawn.cpp:38-39`). Anonymous wildlife regenerate. Slice 20 restore leaves `restoredHandles` as tracked actors only, then populate still fills anonymous animals (`src/world/WorldPopulation.cpp:179`, `:310-335`).
 - Save version 5 stores player fields, discovery, faction standing, and tracked actors. `WorldManager::loadWorld` takes only `worldId` today (`include/managers/WorldManager.hpp:222`).
-- The systems-integrator pass for the persist batch is saved at `.cursor/reports/slices-27-92-integrator.md` and covers through Slice 92. Slice 31, Slice 50, and Slice 67 still re-run that pass if live owners changed.
+- The systems-integrator pass for the persist batch re-runs before design. The saved map at `.cursor/reports/slices-27-92-integrator.md` predates the Slice 25 wrap-up and does not cover Slice 93 park. Slice 31, Slice 50, Slice 93, and Slice 67 still re-run that pass if live owners changed.
 
 Architecture notes:
 
-- Uses: `WorldManager`, `WorldGenerationConfig`, `SaveGameManager`, `WorldResourceManager`, `WorldPopulation`. No new manager and no new controller.
-- New architecture: a versioned world tail on the existing slot, keyed by `worldId`. It stores the generation config, harvestable depletion, remaining respawn timers, and versioned anonymous herd records of kind, position, player-relation score, and reserved bytes. `loadWorld` regenerates from that config with `populate = false` and does not call `clearDeadTrackedActors()`. Design names the tail layout and may widen `loadWorld` to take the saved `WorldGenerationConfig`. The harvestable record is keyed so a later harvest type, including fishing, uses this same tail. Restore writes depletion, clears the depleted obstacle tile, and re-tracks remaining respawn time. It does not call `HarvestCommit::commit`. The herd record is the live anonymous population: later births append to it, and later deaths drop from it. Slice 34, Slice 42, and Slice 44 write cooldown, quiet timer, and age into those reserved bytes or a later herd tail. A later building tile delta, a later farming planted plot, and a later founded settlement append to this same world block.
+- Uses: `WorldManager`, `WorldGenerationConfig`, `SaveGameManager`, `WorldResourceManager`, `WorldPopulation`, `HarvestRespawn`. No new manager and no new controller.
+- New architecture: a versioned world tail on the existing slot, keyed by `worldId`. It stores the generation config, harvestable depletion, remaining respawn timers, scarce cells, and versioned anonymous herd records of kind, position, player-relation score, and reserved bytes. `loadWorld` regenerates from that config with `populate = false` and does not call `clearDeadTrackedActors()`. Design names the tail layout and may widen `loadWorld` to take the saved `WorldGenerationConfig`. The harvestable record is keyed so a later harvest type, including fishing, uses this same tail. Restore writes depletion on EDM, leaves the depleted obstacle tile clear through the existing harvest tile path, and restores remaining respawn time and scarce cells on `HarvestRespawn`. `WorldManager` does not own respawn-timer policy. Tile restore stays `WorldManager::restoreHarvestObstacle`. Restore does not call `HarvestCommit::commit`. The herd record is the live anonymous population: later births append to it, and later deaths drop from it. Slice 34, Slice 42, and Slice 44 write cooldown, quiet timer, and age into those reserved bytes or a later herd tail. A later building tile delta, a later farming planted plot, and a later founded settlement append to this same world block.
 - A herd animal that died is absent from the herd block. Populate does not mint an `ActorIdentity` for an anonymous record. The saved score is the Slice 15 score. Load does not re-seed a saved anonymous score. A matching load restores those herds, then populate skips anonymous animal generation. An older slot with no world block still generates them.
-- A `worldId` mismatch drops the world block and generates fresh. An older slot with no world block still loads the player, discovery, standing, and actors onto a generated world. A second `worldId` does not overwrite this block.
+- A `worldId` mismatch drops the world block and generates fresh. An older slot with no world block still loads the player, discovery, standing, and actors onto a generated world. Each `worldId` keeps its own world block.
 - Restore stays on the main thread, before populate. Populate then runs with the restored handles. No per-frame allocation. Herd restore reuses the populate handle buffer.
 - Out of scope: inventories, clocks, the production save caller, player-built tiles.
 
 Checklist:
 
 - [ ] Integrator pass saved before design
-- [ ] Design: world-tail layout, `loadWorld` with `populate = false`, harvestable tile restore, and the versioned herd record
-- [ ] A matching save regenerates the same seed and restores harvestable depletion, tiles, and respawn timers
+- [ ] Design: world-tail layout, `loadWorld` with `populate = false`, harvestable tile restore, `HarvestRespawn` timer and scarce-cell restore, and the versioned herd record
+- [ ] A matching save regenerates the same seed and restores harvestable depletion, tiles, respawn timers, and scarce cells
 - [ ] Anonymous herds return as kind, position, and score, with no new id
 - [ ] A matching load does not spawn a second anonymous herd
 - [ ] A dead herd animal stays gone
 - [ ] An older slot without the world block still loads and still generates anonymous animals
-- [ ] Owning docs updated (`docs/managers/WorldManager.md`, `docs/managers/SaveGameManager.md`, `docs/world/WorldPopulation.md`)
+- [ ] Owning docs updated (`docs/managers/WorldManager.md`, `docs/managers/SaveGameManager.md`, `docs/world/WorldPopulation.md`, `docs/managers/WorldResourceManager.md`)
 - [ ] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Save, deplete a node, load: that node stays depleted, its tile stays clear, and its remaining respawn time returns
+- [ ] Save, deplete a node, load: that node stays depleted, its tile stays clear, its remaining respawn time returns, and a scarce cell that was marked stays marked
 - [ ] An anonymous deer returns at the saved position, with the saved score, is still anonymous, and is not duplicated by populate
 - [ ] Load does not clear Slice 25 dead tracked ids
 - [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `save_manager_tests`, `world_manager_tests`, `world_population_tests`
+- [ ] Targeted Boost.Test: `save_manager_tests`, `world_manager_tests`, `world_population_tests`, `world_resource_manager_tests`
 - [ ] Slice reviewed (`game-systems-architect`) before commit
 
 Status: Not started
@@ -1706,7 +1710,7 @@ Current foundation:
 Architecture notes:
 
 - Uses: `GameTimeManager`, EDM health, `AIManager` stance table and current weather, `SaveGameManager`. No new controller.
-- New architecture: a versioned session tail for hour, day, total game seconds, season, and current weather; player health; health on the tracked actor record or a reserved field beside it; a stance tail for the 16×16 cells and quiet timers. Design names the layout. Recovery still belongs to `AIManager`. Restore writes clocks through `setGameHour` / `setGameDay`, writes the AI weather fact, and re-emits Weather so particles and the snapshot match. Live `WeatherController` writes its view only from a WeatherCheck Time event (`src/controllers/world/WeatherController.cpp:47-52`). It does not subscribe to Weather. The status bar and ambient particles read that view (`src/gameStates/GamePlayState.cpp:331`, `:1031`). Restore therefore also writes the `WeatherController` view after `GamePlayState::enter()` creates it. Re-emitting Weather alone leaves that view at Clear.
+- New architecture: a versioned session tail for hour, day, total game seconds, season, and current weather; player health; health on the tracked actor record or a reserved field beside it; a stance tail for the 16×16 cells and quiet timers. Design names the layout. Recovery still belongs to `AIManager`. Restore writes clocks through `setGameHour` / `setGameDay`, writes the AI weather fact, and re-emits Weather so particles and the snapshot match. Live `WeatherController` writes its view only from a WeatherCheck Time event (`src/controllers/world/WeatherController.cpp:47-52`). It does not subscribe to Weather. The status bar and ambient particles read that view (`src/gameStates/GamePlayState.cpp:340`, `:1040`). Restore therefore also writes the `WeatherController` view after `GamePlayState::enter()` creates it. Re-emitting Weather alone leaves that view at Clear.
 - Restore runs on the main thread. Defaults apply when a tail is absent.
 - Out of scope: memory, emotions, inventories, the production save caller.
 
@@ -1747,7 +1751,7 @@ Current foundation:
 Architecture notes:
 
 - Uses: `PauseState`, `LoadingState`, `SaveGameManager`, `WorldManager::loadWorld`. No new controller. Pause chrome stays on the state.
-- New architecture: none beyond the save and load actions on the existing pause and load flow. Design names the caller order: save captures every live tail the current slot version knows; load exits play, unloads, enters `LoadingState`, calls `loadWorld` with `populate = false`, restores discovery, tracked actors, tracked inventories, clocks, and tracked health, then populates with the restored handles. `GamePlayState::enter()` still builds a new `Player`, calls `initializeInventory()` with a fresh pack (`src/entities/Player.cpp:454-477`), adds a `WeatherController` that starts at Clear, and creates a fresh HUD. `AIManager::prepareForStateTransition()` also resets current weather to Clear (`src/managers/AIManager.cpp:453`). After that enter, restore writes the saved player pack, place, Slice 29 health, faction standing, and weather. Standing restore requires a live player handle (`src/managers/AIManager.cpp:1862-1876`). Weather restore writes the AI weather fact, re-emits Weather so particles and the snapshot match, and writes the `WeatherController` view. That controller does not subscribe to Weather (`src/controllers/world/WeatherController.cpp:18-52`). Slice 40 later restores hotbar state after HUD create. Slice 41 later skips the starter chest when the ground tail restored one. A later persist slice extends this same caller. It does not add a second save action.
+- New architecture: none beyond the save and load actions on the existing pause and load flow. Design names the caller order: save captures every live tail the current slot version knows; load exits play, unloads, enters `LoadingState`, calls `loadWorld` with `populate = false`, restores discovery, tracked actors, tracked inventories, clocks, and tracked health, then populates with the restored handles. `GamePlayState::enter()` still builds a new `Player`, calls `initializeInventory()` with a fresh pack (`src/entities/Player.cpp:454-477`), adds a `WeatherController` that starts at Clear, and creates a fresh HUD. `AIManager::prepareForStateTransition()` also resets current weather to Clear (`src/managers/AIManager.cpp:453`). After that enter, restore writes the saved player pack, place, Slice 29 health, faction standing, and weather. Standing restore requires a live player handle (`src/managers/AIManager.cpp:1836-1850`). Weather restore writes the AI weather fact, re-emits Weather so particles and the snapshot match, and writes the `WeatherController` view. That controller does not subscribe to Weather (`src/controllers/world/WeatherController.cpp:18-52`). Slice 40 later restores hotbar state after HUD create. Slice 41 later skips the starter chest when the ground tail restored one. A later persist slice extends this same caller. It does not add a second save action. This slice's load stays a full replace: it unloads the current world and rebuilds play through `GamePlayState::enter()`. Slice 93 later extends this same caller so a save while a nested world is current captures the current `worldId` and every parked `worldId`. Load of that slot restores the parked stack, then the current world. Pause while a nested world is current still overlays play.
 - Capture reuses member buffers. It does not allocate each frame. Save runs on the main thread while play is paused. A new game still generates and keeps the time seed (`src/gameStates/GamePlayState.cpp:248-256`).
 - Out of scope: autosave policy beyond the named pause action, a second save manager.
 
@@ -1781,12 +1785,12 @@ Current foundation:
 - Slice 23 stores a time-period home bias. Weather is not a column.
 - Slice 4 scales detection, speed, and caution. Buildings exist as `BUILDING` tiles.
 - The coarse step moves in a straight line and does not path.
-- The systems-integrator pass for the simulation batch re-runs before this slice if live owners changed since `.cursor/reports/slices-27-92-integrator.md`. That saved map already covers through Slice 92.
+- The systems-integrator pass for the simulation batch re-runs before this slice. The persist map does not cover Slice 93 park.
 
 Architecture notes:
 
 - Uses: `RoleSchedule`, `EnvironmentSnapshot` period, published settlement centers, Active pathing. No new controller.
-- New architecture: a weather column on the existing schedule table. A missing column means no change. A new weather type adds a row. The near band may path to a `BUILDING` tile. The coarse step aims at the published settlement and does not path. Any `BUILDING` tile counts, including a later player-built tile. This slice does not place buildings.
+- New architecture: `RoleSchedule` owns a weather column on the existing schedule table. A missing column means no change. A new weather type adds a row. The near band may path to a `BUILDING` tile. The coarse step aims at the published settlement and does not path. Any `BUILDING` tile counts, including a later player-built tile. This slice does not place buildings.
 - Shelter is the schedule bias. It stays under scarcity in the motive order.
 - The coarse publish copies the weather column and the live weather value once per update. `EnvironmentSnapshot` has no weather field today (`include/ai/EnvironmentModifiers.hpp:17-22`). Workers do not query `GameTimeManager`. Design names how the weather column becomes a `BUILDING` destination.
 - Hot path: Debug `ai_scaling_benchmark` and `background_simulation_manager_benchmark`.
@@ -1795,7 +1799,7 @@ Architecture notes:
 Checklist:
 
 - [ ] Integrator pass saved before design
-- [ ] Design: weather column and the near-band versus coarse destination
+- [ ] Design: `RoleSchedule` weather column and the near-band versus coarse destination
 - [ ] A scheduled NPC seeks shelter in storm and ignores weather when the column is missing
 - [ ] Hunger still preempts shelter
 - [ ] The coarse step does not request a path
@@ -1824,17 +1828,17 @@ Current foundation:
 Architecture notes:
 
 - Uses: `GameTimeManager` season, the existing coarse and Active home targets, `KinFollow`. No new controller.
-- New architecture: a season row on kind or role data for herd home and wander bias. A missing row means no change. A later season effect adds a row. `EnvironmentSnapshot` stays the detection, speed, and caution publish. Season is read on the main-thread publish, not by workers from `GameTimeManager`.
+- New architecture: season rows live on `res/data/animal_roles.json`. `include/ai/SeasonHerd.hpp` owns herd home and wander bias. Public names stay in `Behaviors::`. A missing row means no change. A later season effect adds a row. `EnvironmentSnapshot` stays the detection, speed, and caution publish. Season is read on the main-thread publish, not by workers from `GameTimeManager`.
 - Hot path: Debug benches named in Slice 31.
 - Out of scope: breeding, harvest respawn.
 
 Checklist:
 
-- [ ] Design: season row and the publish that workers read
+- [ ] Design: `SeasonHerd`, the animal-role season row, and the publish that workers read
 - [ ] A herd with a season row changes home or wander when the season changes
 - [ ] A kind with no row does not change
 - [ ] Pups still follow
-- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/managers/GameTimeManager.md`)
+- [ ] Owning docs updated (`docs/ai/SeasonHerd.md`, `docs/ai/BehaviorModes.md`, `docs/managers/GameTimeManager.md`)
 - [ ] Tests updated in the same change
 
 Acceptance checks:
@@ -1859,14 +1863,14 @@ Current foundation:
 Architecture notes:
 
 - Uses: `HarvestRespawn`, `WorldResourceManager`, the scarcity record. No new controller.
-- New architecture: a season scale on the existing respawn data. A missing scale means `1`. Winter is a row, not a special case in the respawn loop. A later harvest type, including fishing, uses this same scale. Slice 65 crop growth reads this same scale. `HarvestRespawn` does not refill a crop plot.
+- New architecture: `HarvestRespawn` owns a season scale on the existing respawn data. A missing scale means `1`. Winter is a row, not a special case in the respawn loop. A later harvest type, including fishing, uses this same scale. Slice 65 crop growth reads this same scale. `HarvestRespawn` does not refill a crop plot. `WorldManager` does not own respawn-timer policy.
 - Respawn stays on the main-thread `WorldResourceManager::update`. No per-frame allocation.
-- Hot path: harvest and scarcity already sit on the world resource path. The slice-complete gate includes `world_resource_manager_tests`.
+- Hot path: harvest and scarcity already sit on the world resource path. Slice-complete runs `world_resource_manager_tests` and the owning Debug benches.
 - Out of scope: new harvest types, fishing.
 
 Checklist:
 
-- [ ] Design: season scale and the missing-row default
+- [ ] Design: `HarvestRespawn` season scale and the missing-row default
 - [ ] A season row changes respawn time
 - [ ] A missing row keeps the current respawn
 - [ ] Scarcity clears when the scaled respawn refills the reserve
@@ -1878,6 +1882,7 @@ Acceptance checks:
 - [ ] The same depleted node refills sooner in one season than in another when the rows differ
 - [ ] `ninja -C build` passes
 - [ ] Targeted Boost.Test: `world_resource_manager_tests`
+- [ ] Debug benches meet the hot-path bar
 - [ ] Slice reviewed (`game-systems-architect`) before commit
 
 Status: Not started
@@ -1889,7 +1894,7 @@ Goal: Confirm that a far forager whose pack is full already uses the same Materi
 Current foundation:
 
 - Slice 10 sheds Material on an Active harvest miss.
-- Coarse forage already enqueues harvest (`src/ai/behaviors/ForageBehavior.cpp:627`). `BackgroundSimulationManager` already calls `commitQueuedHarvests` after the coarse join (`src/managers/BackgroundSimulationManager.cpp:489`). That commit already calls `Behaviors::consumeForHarvest` (`src/managers/AIManager.cpp:2593-2596`).
+- Coarse forage already enqueues harvest (`src/ai/behaviors/ForageBehavior.cpp:627`). `BackgroundSimulationManager` already calls `commitQueuedHarvests` after the coarse join (`src/managers/BackgroundSimulationManager.cpp:489`). That commit already calls `Behaviors::consumeForHarvest` (`src/managers/AIManager.cpp:2583-2584`).
 
 Architecture notes:
 
@@ -1970,6 +1975,7 @@ Architecture notes:
 - Uses: merchant inventory, forage yield, `SocialController`. No new manager and no shop ledger. `SocialController` stays player merchant trade.
 - New architecture: `include/controllers/social/RestockController.hpp` owns restock logic and the restock registry, in the same bucket as `SocialController`. A restock row names which harvested handles a merchant accepts, and the stock ceiling. A missing row means no restock. Transfer is an inventory move on the main thread after harvest, fishing, or farming commit. The forage commit is `AIManager::commitQueuedHarvests`. That main-thread path queues the restock. The next `GamePlayState::update` runs `RestockController`. Player fishing and farming commits queue the same restock after the yield lands. A later good, including a fish, a crop yield, a crafted handle, or a Slice 63 production output, adds a row. `SocialController` still reads the live merchant inventory. Managers do not include `RestockController`. `GamePlayState` adds `RestockController` in `enter()`.
 - Restock does not run on a worker. It reuses the harvest commit path, including the Slice 39 coarse shed. A far villager and a near villager restock the same way.
+- Hot path: restock sits on the harvest commit path. Slice-complete runs the owning Debug benches.
 - Out of scope: price UI, economy HUD, NPC-to-NPC trade.
 
 Checklist:
@@ -1988,6 +1994,7 @@ Acceptance checks:
 - [ ] A far villager whose pack was full still restocks after the Slice 39 shed
 - [ ] `ninja -C build` passes
 - [ ] Targeted Boost.Test: `behavior_functionality_tests`, restock controller tests, `social_controller_tests`
+- [ ] Debug benches meet the hot-path bar
 - [ ] Slice reviewed (`game-systems-architect`) before commit
 
 Status: Not started
@@ -2073,13 +2080,13 @@ Current foundation:
 Architecture notes:
 
 - Uses: death records, Guard alert, `scanAlliedInRadius`. No new controller.
-- New architecture: a guard reads a fresh death record in the existing alert radius. The record stays the fact. A missing guard role means no alert. The scan reuses the published radius walk and does not allocate.
+- New architecture: the existing Guard alert path reads a fresh death record in the existing alert radius. The record stays the fact. A missing guard role means no alert. The scan reuses the published radius walk and does not allocate. This slice does not add a second alert path.
 - Hot path: Debug benches.
 - Out of scope: corpse loot, a carcass mesh.
 
 Checklist:
 
-- [ ] Design: who reads the record and the alert write
+- [ ] Design: the Guard alert read of the death record and the alert write
 - [ ] A guard near a fresh death raises the existing alert
 - [ ] An expired record does not
 - [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/managers/EntityDataManager.md`)
@@ -2141,7 +2148,7 @@ Current foundation:
 Architecture notes:
 
 - Uses: EDM dropped items and containers, `WorldResourceManager` spatial index, `InventoryController`, `SaveGameManager`. No new controller.
-- New architecture: a versioned ground tail: dropped items and containers with inventory contents and looted flags. Restore recreates them through the existing create paths. `GamePlayState` skips the starter chest when the tail already restored one. Later `FishingController` and `FarmingController` use that same dropped-item path.
+- New architecture: a versioned ground tail keyed by `worldId`: dropped items and containers with inventory contents and looted flags. Restore recreates them through the existing create paths. `GamePlayState` skips the starter chest when the tail already restored one. Later `FishingController` and `FarmingController` use that same dropped-item path. Slice 93 later parks ground with the parked `worldId` and restores it on unpark.
 - Capture reuses one buffer. Spatial registration stays on the existing world index.
 - Out of scope: corpse containers.
 
@@ -2175,7 +2182,7 @@ Current foundation:
 Architecture notes:
 
 - Uses: `PlayerCreatureRelation`, kind seed, `AIManager` main-thread tick. No new controller.
-- New architecture: a quiet interval and step on the existing score owner, beside stance recovery. Data holds the interval. A missing interval means no recovery. The tick walks the creature-score sidecar. It does not scan every entity, and it does not allocate. Save writes the quiet timer with the score: tracked scores stay on the actor record, anonymous scores stay on the Slice 27 herd record.
+- New architecture: `AIManager` owns wildlife score recovery, beside stance recovery. A quiet interval and step live on that owner. Data holds the interval. A missing interval means no recovery. The tick walks the creature-score sidecar. It does not scan every entity, and it does not allocate. Save writes the quiet timer with the score: tracked scores stay on the actor record, anonymous scores stay on the Slice 27 herd record.
 - Humanoid faction standing stays unchanged. Witness writes from Slice 17 still move the same score this slice recovers.
 - Hot path: Debug `ai_scaling_benchmark`.
 - Out of scope: Allied behavior, diplomacy UI.
@@ -2206,7 +2213,7 @@ Goal: Pin that a score at Allied or above does not treat the player as a threat.
 Current foundation:
 
 - Relation is derived from the score: Hostile at or below `-50`, Allied at or above `+50`.
-- `hostileTowardPlayer` is published only for Hostile (`src/managers/AIManager.cpp:2092-2094`). Collision already follows Hostile only. Neutral and Allied already skip player Attack. Allied has no behavior of its own.
+- `hostileTowardPlayer` is published only for Hostile (`src/managers/AIManager.cpp:2246`, `:3233`). Collision already follows Hostile only. Neutral and Allied already skip player Attack. Allied has no behavior of its own.
 
 Architecture notes:
 
@@ -2352,16 +2359,16 @@ Current foundation:
 Architecture notes:
 
 - Uses: `GameTimeManager` temperature, need tick, Slice 31 shelter. No new controller.
-- New architecture: a temperature band row that scales need growth and can select the shelter column. A missing row means scale `1`. The main-thread publish writes the scale. Workers read the published value. `EnvironmentSnapshot` stays detection, speed, and caution.
+- New architecture: `include/ai/Temperature.hpp` owns the temperature band rows and the main-thread publish. Public names stay in `Behaviors::`. A band row scales need growth and can select the shelter column. `CreatureNeed` reads the published need scale. `RoleSchedule` reads the published shelter select. A missing row means scale `1`. Workers read the published value. `EnvironmentSnapshot` stays detection, speed, and caution.
 - Hot path: Debug benches.
 - Out of scope: a temperature HUD change, new weather types.
 
 Checklist:
 
-- [ ] Design: temperature bands and the publish
+- [ ] Design: `Temperature`, band rows, need-scale publish, and shelter-select publish
 - [ ] A cold band raises need growth or selects shelter when the row says so
 - [ ] A missing row leaves need and shelter unchanged
-- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/managers/GameTimeManager.md`)
+- [ ] Owning docs updated (`docs/ai/Temperature.md`, `docs/ai/BehaviorModes.md`, `docs/managers/GameTimeManager.md`)
 - [ ] Tests updated in the same change
 
 Acceptance checks:
@@ -2386,7 +2393,7 @@ Current foundation:
 Architecture notes:
 
 - Uses: `GameOverState`, `LoadingState`, the Slice 30 load path. No new controller.
-- New architecture: a Load action on the existing game-over screen when a slot exists. It calls the same Slice 30 load path, including every tail that path already captures and the post-enter restore of player pack, place, health, standing, and weather. Retry stays a new run.
+- New architecture: a Load action on the existing game-over screen when a slot exists. It calls the same Slice 30 load path, including every tail that path already captures and the post-enter restore of player pack, place, health, standing, and weather. Retry stays a new run. This slice's load stays a full replace. After Slice 93, game over drops the park stack before that load or retry.
 - Out of scope: autosave on death, resurrection.
 
 Checklist:
@@ -2449,9 +2456,9 @@ Goal: The player can talk to a tracked individual. The talk reads identity, memo
 
 Current foundation:
 
-- `SocialController` owns trade, gifts, theft, and relationship flow. It notes a future conversation path. Live Interact is merchant trade, then container, then pickup, then wild harvest (`src/gameStates/GamePlayState.cpp:814-821`).
+- `SocialController` owns trade, gifts, theft, and relationship flow. It notes a future conversation path. Live Interact is merchant trade, then container, then pickup, then wild harvest (`src/gameStates/GamePlayState.cpp:823-831`).
 - `MemoryType::Interaction` already covers talk. `AIManager::SocialInteractionType` has `Greeting`, not Talk (`include/managers/AIManager.hpp:58-65`). `ActorIdentity` holds the id and name. Talk memory writes through `AIManager::applySocialInteraction`.
-- The systems-integrator pass for this controller batch re-runs before this slice if live owners changed since `.cursor/reports/slices-27-92-integrator.md`. The Branch/PR gate runs once before this batch.
+- The systems-integrator pass for this controller batch re-runs before this slice. The saved map at `.cursor/reports/slices-27-92-integrator.md` predates the Slice 25 wrap-up and does not cover Slice 93 park. The Branch/PR gate runs once before this batch.
 
 Architecture notes:
 
@@ -2489,7 +2496,7 @@ Goal: Water can yield a catch. Fishing is its own domain.
 Current foundation:
 
 - `HarvestType::Fishing` has a duration. `HarvestConfig` maps `fish`, `salmon`, `trout`, and `carp` to that type.
-- Those items do not exist in `res/data`. `WorldHarvestInit` skips water tiles. `HarvestController::findNearestHarvestable` takes the nearest live harvestable and does not filter by type. The AI harvestable snapshot stores position and handle only (`include/ai/BehaviorExecutors.hpp:50-54`).
+- Those items do not exist in `res/data`. `WorldHarvestInit` skips water tiles. `HarvestController::findNearestHarvestable` takes the nearest live harvestable and does not filter by type. The AI harvestable snapshot stores position, handle, and `staticIndex` (`include/ai/BehaviorExecutors.hpp:50-54`).
 
 Architecture notes:
 
@@ -2673,9 +2680,9 @@ Current foundation:
 Architecture notes:
 
 - Uses: `WorldManager` tile write, collision and path rebuild already tied to tile updates, Slice 27 world tail, Slice 31 shelter. No new manager.
-- New architecture: `include/controllers/world/BuildingController.hpp` owns building logic and the cost registry: spend and legal-tile check. It calls `WorldManager::modifyTile`. Tile deltas are world facts on the Slice 27 world tail. The controller does not store that delta list and does not keep a second tile grid. A new building adds a `world_objects.json` row and a cost row. Hut and house are the first placeable rows. Large and cityhall stay live building rows a later cost row may name. A cost may name wood, stone, or a Slice 52–55 output. Slice 31 shelter reads the placed `BUILDING` tile. Building deltas save on the Slice 27 world tail and clear on `WorldManager` transition and `unloadWorld`.
+- New architecture: `include/controllers/world/BuildingController.hpp` owns building logic and the cost registry: spend and legal-tile check. It calls `WorldManager::modifyTile`. Tile deltas are world facts on the Slice 27 world tail. The controller does not store that delta list and does not keep a second tile grid. A new building adds a `world_objects.json` row and a cost row. Hut and house are the first placeable rows. Large and cityhall stay live building rows a later cost row may name. A cost may name wood, stone, or a Slice 52–55 output. Slice 31 shelter reads the placed `BUILDING` tile. Building deltas save on the Slice 27 world tail and clear on `WorldManager` transition and `unloadWorld`. Slice 93 park keeps those deltas with the parked world.
 - Placement runs on the main thread. Chunk invalidation stays on the existing tile update.
-- Path and collision tests cover the new obstacle.
+- Path and collision tests cover the new obstacle. Slice-complete runs the owning Debug benches for collision and pathfinding.
 - Slice 64 `include/ai/Building.hpp` queues a place. The next `GamePlayState::update` runs this same building domain commit. Managers do not include `BuildingController`. This slice is the player path. `GamePlayState` adds `BuildingController` in `enter()`. Design names the player place input that calls `BuildingController`.
 - Out of scope: interiors, multi-world building, NPC building.
 
@@ -2695,6 +2702,7 @@ Acceptance checks:
 - [ ] Place a hut, save, load: the hut is still there
 - [ ] `ninja -C build` passes
 - [ ] Targeted Boost.Test: building controller tests, `world_manager_tests`, `collision_pathfinding_integration_tests`
+- [ ] Debug benches meet the hot-path bar
 - [ ] Slice reviewed (`game-systems-architect`) before commit
 - [ ] Interactive confirmation in `VoidLight_Template`
 
@@ -2712,13 +2720,13 @@ Current foundation:
 Architecture notes:
 
 - Uses: death path, EDM containers, `InventoryController`, the Slice 41 ground tail. No new manager.
-- New architecture: `include/controllers/world/LootController.hpp` owns the loot domain, in the same bucket as `HarvestController`. `include/controllers/world/Corpse.hpp` is the named corpse file on that domain. It is not a controller. A death with an inventory creates a corpse container and moves that inventory into the corpse on the death commit, before `freeSlot`. NPC destroy currently frees that inventory (`src/managers/EntityDataManager.cpp:620-627`) at frame-end drain (`src/core/GameEngine.cpp:1263-1264`). The next `GamePlayState::update` is too late. Design names the death-path drain that keeps that order. Managers do not include `LootController`. The container expires with the death-record timer. Slice 41's tail saves a corpse that has not expired. The death record stays the fact Slice 20 skips. `InventoryController` loots the container. `GamePlayState` adds `LootController` in `enter()`.
+- New architecture: `include/controllers/world/LootController.hpp` owns the loot domain, in the same bucket as `HarvestController`. `include/controllers/world/Corpse.hpp` is the named corpse-row file on that domain. It is not a controller. A death with an inventory creates a corpse container. EDM creates that container and moves the inventory into it on the death commit, before `freeSlot`. NPC destroy currently frees that inventory (`src/managers/EntityDataManager.cpp:620-627`) at frame-end drain (`src/core/GameEngine.cpp:1263-1264`). The next `GamePlayState::update` is too late. The death commit is the main-thread caller on the existing lethal path. It reads authored corpse rows and does not include `LootController` or `Corpse.hpp`. Managers do not include a controller. EDM stores the corpse fact and does not decide loot policy. The container expires with the death-record timer. Slice 41's tail saves a corpse that has not expired. The death record stays the fact Slice 20 skips. `InventoryController` loots the container. `GamePlayState` adds `LootController` in `enter()`.
 - Slice 19 consume still reads the death record. It does not read the corpse inventory, and it does not drop hunger a second time. The player looting the corpse and a predator consuming the record can both happen while the record is fresh.
 - Out of scope: a carcass mesh, resurrection.
 
 Checklist:
 
-- [ ] Design: `LootController` in `controllers/world/`, `Corpse`, the death-path drain before `freeSlot`, when a corpse container is created, and when it expires
+- [ ] Design: `LootController` in `controllers/world/`, `Corpse` rows, the EDM inventory move on the death commit before `freeSlot`, when a corpse container is created, and when it expires
 - [ ] Loot a corpse through `InventoryController`
 - [ ] The NPC inventory is still present when the corpse move runs
 - [ ] An AI death still leaves a lootable corpse after frame-end destroy
@@ -2737,33 +2745,88 @@ Acceptance checks:
 
 Status: Not started
 
+## Slice 93: Park and unpark the current world
+
+Goal: Play can park the current world, make a second `worldId` current, and unpark the first. The parked session stays resident. Leave resumes that same session.
+
+Current foundation:
+
+- `WorldManager` holds one `m_currentWorld`. `loadNewWorld` unloads that world before the next one becomes current (`src/managers/WorldManager.cpp:140-146`). `unloadWorldLocked` destroys that world's harvestables, populated NPCs, and WRM registry, and calls `HarvestRespawn::clear()` (`src/managers/WorldManager.cpp:253-276`). Public `unloadWorld` then drains destruction and calls `clearDeathRecords()` (`src/managers/WorldManager.cpp:242-245`).
+- `HarvestRespawn` keeps process-wide depleted and scarce lists (`src/world/HarvestRespawn.cpp:38-39`). Those lists are not keyed by `worldId`.
+- `GamePlayState::pause()` keeps the world, player, and controllers. `pushState` pauses the top state and does not call `exit()` (`src/managers/GameStateManager.cpp:46-70`). Pause uses that path and then `setGlobalPause(true)`.
+- `GamePlayState` enters `LoadingState` with `changeState` (`src/gameStates/GamePlayState.cpp:266`). That exit unloads the world (`src/gameStates/GamePlayState.cpp:396-397`). `LoadingState` returns with `changeState` to the target (`src/gameStates/LoadingState.cpp:127`) and `enter()` clears UI (`src/gameStates/LoadingState.cpp:71`). An abandoned `LoadingState` exit unloads the live world (`src/gameStates/LoadingState.cpp:187`). `GamePlayState::enter()` rebuilds the player, starter pack, and starter chest (`src/gameStates/GamePlayState.cpp:90-104`).
+- `WorldResourceManager` already keys registries by `worldId`. Pathfinder holds one grid. Collision rebuilds statics from the current world. AI and background simulation tick live EDM NPCs with no `worldId` filter. Discovery lives on `WorldData`. `WorldManager` only locks and forwards discovery. Ground items and containers live in EDM. Death records are a process-wide EDM list with no `worldId` (`include/managers/EntityDataTypes.hpp:178-186`). The minimap reads the current world's discovery. The player lives on `GamePlayState`.
+- Slice 27 loads a saved world by `worldId`. Slice 30 is the play save and load caller, and that load stays a full replace. A full replace, including main menu, a new game, and game over, still unloads.
+- The systems-integrator pass for this park slice re-runs before design. The saved map at `.cursor/reports/slices-27-92-integrator.md` does not cover park, nested load return, or parked-NPC tick skip.
+
+Architecture notes:
+
+- Uses: `WorldManager`, `WorldResourceManager`, `HarvestRespawn`, `LoadingState`, `GameStateManager`, `GamePlayState`, `PathfinderManager`, `CollisionManager`, EDM, the Slice 30 save caller. No new manager and no new controller.
+- New architecture: park pushes a park record. Unpark pops it. `WorldManager` parks the current `WorldData` and populate registry, then loads the next `worldId` as current. Discovery parks with that `WorldData`. `HarvestRespawn` snapshots and restores its own depleted timers and scarce cells. EDM keeps parked harvestables, NPCs, ground items, containers, and death records for that `worldId`. `GamePlayState` parks and restores the player position. `WorldManager` does not own respawn-timer, discovery, ground, or player-position policy. Park does not call `unloadWorld`, `unloadWorldLocked`, `HarvestRespawn::clear()`, or `clearDeathRecords()`. Unpark makes the parked world current again and drops the nested world. An interior entered from a dungeon parks the dungeon; the overworld stays parked. A full replace clears the park stack and still unloads. Design names the park record layout.
+- Parked NPCs stay in EDM. They do not tick on `AIManager` or `BackgroundSimulationManager` while another `worldId` is current. Design names hibernate or a world filter. Slice 18 stays the off-screen harm path for the current world only. Current-world death reads follow the current `worldId`. Design names that death-record filter.
+- WRM keeps the parked world's registry and sets the nested `worldId` active. Pathfinder, collision statics, tile render, settlement queries, discovery, minimap, and ground queries follow the current `worldId`. Unpark rebuilds those from the parked world.
+- A nested load uses `LoadingState` without destroying the parked world. Nested load does not `exit()` `GamePlayState`, and `LoadingState` does not unload the parked world. `GamePlayState` stays the play state. Design names the stack path: push Loading, or another return that resumes the paused play state. `LoadingState` does not `changeState` back into a fresh `GamePlayState::enter()`. Leave unparks and resumes the same player, pack, HUD, controllers, and parked player position. Nested enter places the player at that world's enter point. `GamePlayState::enter()` rebuild and `GamePlayState::exit()` unload stay the full-replace path.
+- The Slice 30 save caller extends here. A save while a nested world is current captures the current `worldId` and every parked `worldId`. Load of that slot restores the parked stack, then the current world. Pause while nested still overlays play. Game over drops the park stack before load or retry.
+- Nested load still uses the Loading exclusive window. Park and unpark run on the main thread around that window. No per-frame allocation.
+- Hot path: if the AI or background tick gains a parked-world skip, slice-complete runs the owning Debug benches.
+- Out of scope: dungeon rows, interior rows, overworld coarse simulation while a nested world is current, a second player.
+
+Checklist:
+
+- [ ] Integrator pass saved before design
+- [ ] Design: park-stack record, nested load return, parked-NPC tick skip, `HarvestRespawn` snapshot, player-position park, death-record world filter, and the unpark rebuild of path, collision, WRM, tiles, discovery, and ground
+- [ ] Park keeps the current world's tiles, harvestables, actors, respawn timers, scarce cells, discovery, ground, and death records
+- [ ] Park does not call `unloadWorld`, `HarvestRespawn::clear()`, or `clearDeathRecords()`
+- [ ] Nested load does not `exit()` `GamePlayState` and does not unload the parked world
+- [ ] A nested `worldId` becomes current without destroying the parked world
+- [ ] Parked NPCs do not tick
+- [ ] Unpark restores the parked world as current, with the same actors, tiles, respawn timers, discovery, and player position
+- [ ] A second park pushes; unpark pops; a full replace clears the stack and still unloads
+- [ ] Nested load resume does not rebuild the player or the starter pack
+- [ ] Save while nested captures the current `worldId` and every parked `worldId`
+- [ ] Owning docs updated (`docs/managers/WorldManager.md`, `docs/gameStates/LoadingState.md`, `docs/gameStates/GamePlayState.md`, `docs/managers/GameStateManager.md`, `docs/managers/WorldResourceManager.md`, `docs/managers/SaveGameManager.md`)
+- [ ] Tests updated in the same change
+
+Acceptance checks:
+
+- [ ] Park, load a second `worldId`, unpark: the first world's tiles, actors, respawn timers, and discovery match the parked session
+- [ ] Resume after that nested load keeps the same player handle, pack, and parked player position
+- [ ] Park a second nested `worldId`, unpark twice: the overworld session returns
+- [ ] `ninja -C build` passes
+- [ ] Targeted Boost.Test: `world_manager_tests`, `loading_state_tests`, `world_population_tests`, `world_resource_manager_tests`, `save_manager_tests`
+- [ ] Debug benches meet the hot-path bar when the AI or background tick changes
+- [ ] Slice reviewed (`game-systems-architect`) before commit
+
+Status: Not started
+
 ## Slice 58: Dungeon world
 
-Goal: A dungeon is a second world load with its own `worldId`, tiles, and populate records.
+Goal: A dungeon is a second `worldId` on the Slice 93 park path. Enter parks the overworld and loads the dungeon. Leave unparks and resumes the same overworld session.
 
 Current foundation:
 
 - Play unloads one world before another. Populate is keyed by `worldId`. Slice 2 left a dungeon world out of scope.
-- Slice 27 loads a saved overworld by `worldId`. Slice 30 is the play caller.
+- Slice 27 loads a saved overworld by `worldId`. Slice 30 is the play caller. Slice 93 parks and unparks the current world.
+- Live `LoadingState` returns with `changeState`, and `GamePlayState::enter()` rebuilds the player. Slice 93 changes that nested-load return.
 
 Architecture notes:
 
-- Uses: `LoadingState`, `WorldManager`, `GamePlayState`, the existing save slot keyed by `worldId`. No new manager.
-- New architecture: `include/controllers/world/DungeonController.hpp` owns dungeon logic and the dungeon registry, in the same bucket as `HarvestController`. A dungeon row names the `worldId` and the enter/leave transition. A new dungeon adds a row. The controller calls the existing world load path. `WorldManager` stays the load. A separate `GameState` is added only if design shows the play screen lifecycle cannot host the dungeon. Each `worldId` keeps its own world, actor, inventory, and ground tails. Entering the dungeon does not overwrite the overworld tails. Leaving restores those overworld tails. `GamePlayState` adds `DungeonController` in `enter()`.
-- Out of scope: dungeon loot tables beyond existing containers, a second player.
+- Uses: Slice 93 park, `LoadingState`, `WorldManager`, `GamePlayState`, the existing save slot keyed by `worldId`. No new manager.
+- New architecture: `include/controllers/world/DungeonController.hpp` owns dungeon logic and the dungeon registry, in the same bucket as `HarvestController`. A dungeon row names the `worldId` and the enter/leave check. A new dungeon adds a row. `GamePlayState` stays the play state and owns the transition: park, nested load, and unpark. `DungeonController` does not call `changeState`, `pushState`, or `WorldManager`. `WorldManager` stays the load. Enter parks the overworld player position. Nested enter places the player at the dungeon enter point. Leave restores the parked overworld position. Each `worldId` keeps its own world, actor, inventory, and ground tails for quit and load. Entering the dungeon does not overwrite the overworld tails. Leaving resumes the resident overworld. It does not restore that session from the save slot. Save while the dungeon is current uses the Slice 93 extension of the Slice 30 caller. `GamePlayState` adds `DungeonController` in `enter()`.
+- Out of scope: dungeon loot tables beyond existing containers, a second player, overworld simulation while the dungeon is current.
 
 Checklist:
 
-- [ ] Design: `DungeonController` in `controllers/world/`, dungeon rows, transition, and whether `GamePlayState` hosts it
-- [ ] Enter the dungeon: the overworld unloads and the dungeon `worldId` loads
-- [ ] Leave: the overworld save still matches
+- [ ] Design: `DungeonController` in `controllers/world/`, dungeon rows, the `GamePlayState` transition, and the Slice 93 park caller
+- [ ] Enter the dungeon: the overworld parks and the dungeon `worldId` becomes current
+- [ ] Leave: the same overworld session resumes, with the same actors, tiles, and player position
 - [ ] `GamePlayState` adds `DungeonController` in `enter()`
 - [ ] Owning docs updated (`docs/controllers/DungeonController.md`, `docs/managers/WorldManager.md`, `docs/gameStates/LoadingState.md`, `docs/gameStates/GamePlayState.md`)
 - [ ] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Enter and leave the dungeon: overworld actors and tiles match the saved overworld
+- [ ] Enter and leave the dungeon: overworld actors and tiles match the parked session, and the player handle and parked position stay the same
 - [ ] `ninja -C build` passes
 - [ ] Targeted Boost.Test: dungeon controller tests, `world_manager_tests`, `loading_state_tests`, `save_manager_tests`
 - [ ] Slice reviewed (`game-systems-architect`) before commit
@@ -2886,7 +2949,7 @@ Current foundation:
 Architecture notes:
 
 - Uses: the Slice 25 death path, EDM dropped items, the Slice 41 ground tail, `LootController`. No new manager.
-- New architecture: `include/controllers/world/PreyMeat.hpp` owns the meat row and the death drop on the loot domain. It is not a controller. This slice authors the raw-meat item row. A missing row means that death drops no meat. The death path that writes the Slice 25 record queues the drop. The next `GamePlayState::update` runs `PreyMeat` on `LootController`, which drops the named item through the existing dropped-item create path. The Slice 25 death record outlives the slot, so this drop may wait for that next update. It does not write a second death record. A later prey kind adds a row. Managers do not include `LootController`.
+- New architecture: `LootController` owns the loot domain. `include/controllers/world/PreyMeat.hpp` is the named meat-row file on that domain. It is not a controller. This slice authors the raw-meat item row. A missing row means that death drops no meat. The death path that writes the Slice 25 record queues the drop. The next `GamePlayState::update` runs `LootController`, which reads the meat rows and drops the named item through the existing dropped-item create path. The Slice 25 death record outlives the slot, so this drop may wait for that next update. It does not write a second death record. A later prey kind adds a row. Managers do not include `LootController`.
 - Slice 19 consume still reads the death record. It does not read the dropped meat, and it does not drop hunger a second time. Slice 53 cook rows may name the raw-meat handle. Slice 57 corpse loot stays the inventory container.
 - The drop runs on the main thread. It does not allocate per frame.
 - A player kill uses that same death path and the same meat row.
@@ -2894,7 +2957,7 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: `PreyMeat` on `LootController`, meat row, raw-meat item, and the death drop
+- [ ] Design: `PreyMeat` rows on `LootController`, raw-meat item, and the death drop
 - [ ] A prey death with a meat row leaves raw meat on the ground
 - [ ] A player kill of that prey uses the same drop
 - [ ] A death with no meat row drops nothing
@@ -2994,14 +3057,14 @@ Goal: The player plants and harvests crops. Wheat and vegetables enter inventory
 Current foundation:
 
 - `wheat` and `vegetables` already exist as materials. Farmer starting stock already holds both. Slice 53 cook rows may name those handles. No seed item exists.
-- `WorldHarvestInit` does not spawn crop nodes. `HarvestType` has no farming type. No plant action exists. The AI harvestable snapshot stores position and handle only.
+- `WorldHarvestInit` does not spawn crop nodes. `HarvestType` has no farming type. No plant action exists. The AI harvestable snapshot stores position, handle, and `staticIndex`.
 - `HarvestCommit::commit` always calls `HarvestRespawn::trackDepleted` (`src/world/HarvestCommit.cpp:69`). A crop harvest that used that path unchanged would refill the plot.
 
 Architecture notes:
 
 - Uses: `HarvestCommit` for crop-node depletion, the Slice 27 world tail, Slice 33 season scale. No new manager. `HarvestController` stays wild harvest. `FishingController` stays fishing.
 - New architecture: `include/controllers/world/FarmingController.hpp` owns farming logic and the crop registry: plant, growth, empty plot, and crop harvest. This slice authors the seed item rows. A crop row names seed handle, yield handle, growth time, and legal tile. A missing row means that crop cannot be planted. A later crop adds a row. World or settlement init may spawn a mature crop node from those same authored crop rows at load. That spawn does not require `FarmingController` to exist yet. Crop harvest calls `HarvestCommit::commit`. Slice 65 adds `HarvestType` farming, or another harvestable fact `HarvestCommit` can read without including `FarmingController`, and changes that commit so a crop node does not call `HarvestRespawn::trackDepleted`. The plot stays empty. `HarvestController` skips crop nodes. The AI harvestable snapshot and `commitQueuedHarvests` skip those same crop nodes.
-- Planting spends the seed on a legal tile, runs on the main thread, and creates the harvestable through the existing create path. Growth uses the Slice 33 season scale and ticks in `GamePlayState::update` while the farming domain is active. Crop facts live in EDM. WRM transition and clean, and `WorldManager` transition and unload, clear crop state with the respawn clear.
+- Planting spends the seed on a legal tile, runs on the main thread, and creates the harvestable through the existing create path. Growth uses the Slice 33 season scale and ticks in `GamePlayState::update` while the farming domain is active. Crop facts live in EDM. WRM transition and clean, and `WorldManager` transition and unload, clear crop state with the respawn clear. Slice 93 park keeps crop state with the parked world.
 - Planted plots and growth save on the Slice 27 world tail. Generation does not recreate a player-planted plot. Slice 53 cook rows and Slice 35 restock may name the yield. Slice 66 AI `Farming` queues plant and harvest. The next `GamePlayState::update` runs this same farming domain commit. Managers do not include `FarmingController`. This slice is the player path. `GamePlayState` adds `FarmingController` in `enter()`. `GamePlayState` Interact calls `FarmingController` after fishing and before wild harvest.
 - Growth and harvest stay on the main thread. They do not allocate per frame.
 - Hot path: harvest commit changes sit on the world resource path. Slice-complete runs `world_resource_manager_tests` and the owning Debug benches.
@@ -3080,7 +3143,7 @@ Current foundation:
 
 - Creature hunger exists. The player has health and stamina. Slice 53 cooks food. `Player::consumeItem` already applies authored eat effects.
 - Slice 53 left player hunger out of scope.
-- The systems-integrator pass for this later batch re-runs before this slice if live owners changed since `.cursor/reports/slices-27-92-integrator.md`.
+- The systems-integrator pass for this later batch re-runs before this slice. The saved map at `.cursor/reports/slices-27-92-integrator.md` predates the Slice 25 wrap-up and does not cover Slice 93 park.
 
 Architecture notes:
 
@@ -3163,13 +3226,13 @@ Current foundation:
 Architecture notes:
 
 - Uses: equipment facts in EDM, `HarvestController`, `FishingController`, `FarmingController`, `CombatController`, `CraftingController`. No new manager.
-- New architecture: `include/controllers/ui/Durability.hpp` owns durability rows and the wear commit on the inventory domain. Durability becomes a per-instance EDM fact on the pack slot, the equipped handle, and the NPC inventory slot. Wearing the shared template is not allowed. A durability row names wear and break. A missing row means that item does not wear. Harvest, fishing, farming, combat, and craft call that wear commit on use. The main-thread AI forage commit queues wear. The next `GamePlayState::update` runs that same wear commit. Managers do not include a controller. Callers do not copy the wear rules. Save writes per-instance durability for equipped gear, the player pack, and tracked NPC inventories.
+- New architecture: `InventoryController` owns the inventory domain. `include/controllers/ui/Durability.hpp` is the named durability-row file on that domain. It is not a controller. Durability becomes a per-instance EDM fact on the pack slot, the equipped handle, and the NPC inventory slot. Wearing the shared template is not allowed. A durability row names wear and break. A missing row means that item does not wear. Harvest, fishing, farming, combat, and craft call the inventory-domain wear commit on use. The main-thread AI forage commit queues wear. The next `GamePlayState::update` runs that same wear commit. Managers do not include a controller. Callers do not copy the wear rules. Save writes per-instance durability for equipped gear, the player pack, and tracked NPC inventories.
 - Hot path: harvest, combat, and AI forage wear sit on those paths. Slice-complete runs the owning Debug benches.
 - Out of scope: a new combat formula.
 
 Checklist:
 
-- [ ] Design: `Durability`, per-instance durability storage, durability rows, wear, break, the `GamePlayState` wear drain, and save
+- [ ] Design: `Durability` rows on `InventoryController`, per-instance durability storage, wear, break, the `GamePlayState` wear drain, and save
 - [ ] Use wears an authored item
 - [ ] Zero durability breaks the item
 - [ ] An item with no row does not wear
@@ -3304,24 +3367,25 @@ Status: Not started
 
 ## Slice 73: Interiors
 
-Goal: Entering an authored building loads that interior `worldId` and leaving restores the overworld.
+Goal: Entering an authored building parks the current world and loads that interior `worldId`. Leaving unparks and resumes that same parked session.
 
 Current foundation:
 
-- Slice 56 places `BUILDING` tiles. Slice 58 loads a second `worldId`.
+- Slice 56 places `BUILDING` tiles. Slice 93 parks the current world. Slice 58 uses that park for a dungeon `worldId`.
 - No interior exists.
 
 Architecture notes:
 
-- Uses: building domain, `DungeonController`, the existing world-load path, Slice 27/30 save. No new manager.
-- New architecture: `include/controllers/world/InteriorController.hpp` owns interior logic and the interior registry, in the same bucket as `HarvestController`. A missing row means that building has no interior. An interior is another `worldId` on the existing load path. The controller calls that load path. `WorldManager` stays the load. Each interior `worldId` keeps its own world, actor, inventory, and ground tails, the same way Slice 58 keeps a dungeon. Entering does not overwrite the overworld tails. Leaving restores those overworld tails. `GamePlayState` adds `InteriorController` in `enter()`.
+- Uses: building domain, Slice 93 park, Slice 58 nested-load return, Slice 27/30 save. No new manager.
+- New architecture: `include/controllers/world/InteriorController.hpp` owns interior logic and the interior registry, in the same bucket as `HarvestController`. A missing row means that building has no interior. An interior is another `worldId` on the Slice 93 park path. `GamePlayState` stays the play state and owns the transition. `InteriorController` does not call `changeState`, `pushState`, or `WorldManager`. `WorldManager` stays the load. Enter parks the current world, including player position. Nested enter places the player at the interior enter point. Leave restores the parked position of the world that was current. An interior entered from a dungeon parks the dungeon; the overworld stays parked. Leave from that interior unparks the dungeon. Leave from the dungeon then unparks the overworld. Each interior `worldId` keeps its own world, actor, inventory, and ground tails for quit and load, the same way Slice 58 keeps a dungeon. Entering does not overwrite the parked world's tails. Leaving resumes the resident parked session. Save while an interior is current uses the Slice 93 extension of the Slice 30 caller. `GamePlayState` adds `InteriorController` in `enter()`.
 - Out of scope: furniture placement.
 
 Checklist:
 
-- [ ] Design: `InteriorController` in `controllers/world/`, interior rows, and the transition
+- [ ] Design: `InteriorController` in `controllers/world/`, interior rows, and the `GamePlayState` transition on the Slice 93 park path
 - [ ] Enter an authored hut interior
-- [ ] Leave: the overworld matches
+- [ ] Leave: the same parked session resumes, with the same player position
+- [ ] An interior entered from a dungeon parks the dungeon and leaves the overworld parked
 - [ ] A building with no row has no interior
 - [ ] Save and load keep the interior `worldId` tails
 - [ ] `GamePlayState` adds `InteriorController` in `enter()`
@@ -3330,7 +3394,7 @@ Checklist:
 
 Acceptance checks:
 
-- [ ] Enter and leave a hut: overworld tiles and actors match
+- [ ] Enter and leave a hut: parked-world tiles and actors match the parked session, and the player returns to the parked position
 - [ ] `ninja -C build` passes
 - [ ] Targeted Boost.Test: interior controller tests, `world_manager_tests`, `save_manager_tests`, `loading_state_tests`
 - [ ] Slice reviewed (`game-systems-architect`) before commit
@@ -3489,6 +3553,7 @@ Architecture notes:
 
 - Uses: inventories, `RestockController`, `SocialController`. No new manager. Player merchant trade stays `SocialController`.
 - New architecture: `include/controllers/social/MarketController.hpp` owns NPC market logic and the market registry, in the same bucket as `SocialController`. A missing row means no NPC market. Inventories stay EDM facts. The market tick runs on the main thread in `GamePlayState::update`. It is a domain tick, not an AI queue. Managers do not include `MarketController`. `GamePlayState` adds `MarketController` in `enter()`.
+- Hot path: the market tick sits on `GamePlayState::update`. Slice-complete runs the owning Debug benches.
 - Out of scope: a price editor, a player market domain.
 
 Checklist:
@@ -3506,6 +3571,7 @@ Acceptance checks:
 - [ ] Run one NPC market tick: stock moves and gold or goods match the row
 - [ ] `ninja -C build` passes
 - [ ] Targeted Boost.Test: market controller tests, `social_controller_tests`, `entity_data_manager_tests`
+- [ ] Debug benches meet the hot-path bar
 - [ ] Slice reviewed (`game-systems-architect`) before commit
 
 Status: Not started
@@ -3696,7 +3762,7 @@ Current foundation:
 Architecture notes:
 
 - Uses: Slice 30 save caller, `SaveGameManager`, `PauseState`. No new manager, no new controller, and no world module.
-- New architecture: autosave rows and the trigger live on the Slice 30 save caller. A missing row means no autosave. The write is that same caller. Pause chrome stays on the state.
+- New architecture: autosave rows and the trigger live on the Slice 30 save caller. A missing row means no autosave. The write is that same caller. After Slice 93, that caller already captures the current `worldId` and every parked `worldId`. Pause chrome stays on the state.
 - Out of scope: a second save slot manager.
 
 Checklist:
@@ -3792,7 +3858,7 @@ Current foundation:
 Architecture notes:
 
 - Uses: `LootController`, EDM containers and drops, `InventoryController`, Slice 41 ground tail. No new manager.
-- New architecture: `LootController` gains the loot-table registry. A missing row means that source fills nothing. A later table adds a row. Fill at world or dungeon load reads those same authored loot rows. `InventoryController` still opens the container and loots. Inventories stay EDM facts.
+- New architecture: `LootController` gains the loot-table registry. A missing row means that source fills nothing. A later table adds a row. Fill at world or dungeon load reads those same authored loot rows and does not include `LootController`. `InventoryController` still opens the container and loots. Inventories stay EDM facts.
 - Out of scope: a second loot UI.
 
 Checklist:
