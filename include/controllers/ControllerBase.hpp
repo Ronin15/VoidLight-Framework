@@ -8,32 +8,32 @@
 
 /**
  * @file ControllerBase.hpp
- * @brief Base class for lightweight state-scoped controllers
+ * @brief Base class for named gameplay-domain controllers
  *
- * Controllers are state-scoped helpers that monitor events, dispatch other
- * events, trigger manager actions, or coordinate state-local UI. They should
- * not own long-lived simulation/storage data; persistent data belongs in
- * managers or EDM.
+ * A controller is a named gameplay domain. It owns that domain's logic and
+ * the named items registered to that domain. A GameState selects the domains
+ * it needs through ControllerRegistry. Controllers do not own global data.
+ * That data lives in EDM.
  *
  * Key characteristics:
  * - Owned by GameState via ControllerRegistry
  * - Auto-unsubscribe on destruction
  * - Support suspend/resume for pause states
- * - Minimal state (subscription tokens, short-lived UI/view state, caches)
+ * - Domain logic, named-item registry, subscription tokens, and short-lived
+ *   UI/view state
  *
  * Controller types:
  * - Frame-updatable: Inherit ControllerBase AND IUpdatable
  * - Event-only: Inherit ControllerBase only
  *
  * Use a Controller when:
- * - Bridging one event type to another
- * - Triggering manager actions on specific events
- * - Coordinating UI that is only relevant while a state is active
- * - Logic is only relevant while in certain game states
+ * - The work is a named gameplay domain
+ * - Named items for that domain need one registry
+ * - A state should be able to add or omit that domain
+ * - Logic is only relevant while that domain's state is active
  *
- * Promote to Manager when:
- * - Significant data ownership required
- * - Complex simulation logic accumulates
+ * Use a Manager when:
+ * - The work is an engine service used across states
  * - Multiple systems depend on it globally
  */
 

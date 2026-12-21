@@ -19,14 +19,24 @@ Runtime ownership is the reverse of “managers run the game”:
 
 | Role | Owns | Does not own |
 |------|------|----------------|
-| **GameStates** | Screen lifecycle (`enter` / `exit` / pause / resume), which managers to use and when, state-scoped controllers, event tokens, what UI that screen shows | Permanent manager infrastructure, frame present, worker pools |
+| **GameStates** | Screen lifecycle (`enter` / `exit` / pause / resume), which managers to use and when, which domain controllers that screen needs, event tokens, what UI that screen shows | Permanent manager infrastructure, frame present, worker pools |
 | **Domain managers** (AI, World, UI, Collision, …) | Systems, data, and APIs states call (`prepareForStateTransition()`, load, query, update) | Screen flow, which state is active, menu/gameplay policy |
 | **GameStateManager** | Active state **stack** and transition order | Gameplay rules; it is **state-machine infrastructure** (lives under `managers/` for history, but is not a domain manager) |
 | **GameEngine** | Frame loop, init/shutdown, driving the state machine | Per-screen content |
 
 **Rule of thumb:** states *drive*; managers *serve*. Domain managers never advance the state graph or invent screen policy. States (or `GameStateManager` on their behalf for stack transitions) call manager services.
 
-Feature paths are in `AGENTS.md`. Game state is the persistent play runtime in EDM. `GameStates` own screen lifecycle. NPC decision policy lives in one AI module. Controllers own player, session, and screen flow.
+Feature paths are in `AGENTS.md`. Game state is the persistent play runtime in EDM. `GameStates` own screen lifecycle. NPC decision policy lives in one AI module.
+
+### Controllers are domains
+
+A controller is a named gameplay domain. It owns that domain's logic and the named items registered to that domain. `ControllerRegistry` is the state's list of those domains. A state adds the controllers it needs in `enter()` and clears them in `exit()`.
+
+Live domains already work this way: `HarvestController`, `CombatController`, `InventoryController`, `SocialController`, `HudController`, `WeatherController`, and `DayNightController`. `GamePlayState::enter()` picks that set with `m_controllers.add<T>()`.
+
+A new domain gets a named controller: crafting, farming, harvesting, fishing, building, survival, quests, and the same for later domains. A new crop, recipe, catch, building, quest, or other named item is a row on that domain's registry. Hundreds of named items stay findable because each name belongs to one domain.
+
+Controllers do not own global data. That data lives in EDM. Managers stay engine services. NPC decision policy stays in AI. A controller reads and writes those EDM facts through the domain logic. Managers do not depend on controllers.
 
 Current branch contracts:
 
