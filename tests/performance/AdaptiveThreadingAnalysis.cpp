@@ -246,8 +246,8 @@ BOOST_AUTO_TEST_CASE(CollisionManager_ThresholdLearning) {
     size_t initialThreshold = budgetMgr.getLearnedThreshold(VoidLight::SystemType::Collision);
     std::cout << "Initial threshold: " << initialThreshold << std::endl;
 
-    createEntities(2000);
-    std::cout << "Created 2000 entities for collision processing" << std::endl;
+    createEntities(10000);
+    std::cout << "Created 10000 entities for collision processing" << std::endl;
 
     std::cout << "\nRunning collision updates to trigger threshold learning..." << std::endl;
 
@@ -270,7 +270,8 @@ BOOST_AUTO_TEST_CASE(CollisionManager_ThresholdLearning) {
     std::cout << "  Learned threshold: " << finalThreshold << std::endl;
     std::cout << "  Threshold active: " << (finalActive ? "true" : "false") << std::endl;
 
-    BOOST_CHECK_MESSAGE(true, "Collision threshold learning test completed");
+    BOOST_CHECK_GT(finalThreshold, 0u);
+    BOOST_CHECK(finalActive);
     std::cout << "================================================\n"
               << std::endl;
 }

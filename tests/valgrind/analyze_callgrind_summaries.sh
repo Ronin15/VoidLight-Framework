@@ -368,7 +368,7 @@ find_global_hotspots() {
     echo -e "${BOLD}${RED}=== Global Performance Hotspots ===${NC}"
     echo ""
     
-    local scratch_dir="${PROJECT_ROOT}/.grok/tmp"
+    local scratch_dir="${PROJECT_ROOT}/.cursor/tmp"
     mkdir -p "${scratch_dir}"
     local all_functions="${scratch_dir}/all_functions.txt"
     local core_functions="${scratch_dir}/core_functions.txt"
@@ -516,7 +516,7 @@ EOF
     echo "" >> "${ANALYSIS_REPORT}"
     
     # Add function analysis summaries to report
-    local scratch_dir="${PROJECT_ROOT}/.grok/tmp"
+    local scratch_dir="${PROJECT_ROOT}/.cursor/tmp"
     mkdir -p "${scratch_dir}"
     local temp_file="${scratch_dir}/report_functions.txt"
     rm -f "$temp_file"

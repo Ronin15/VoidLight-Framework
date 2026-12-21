@@ -17,7 +17,6 @@
  * Features:
  * - Progress-based harvesting with type-specific durations
  * - Movement cancellation (moving during harvest cancels it)
- * - Tile-based deposit support (ore/gem deposits in world tiles)
  * - EDM harvestable entity support (trees, stones via WorldResourceManager)
  *
  * This controller implements IUpdatable for per-frame progress tracking.
@@ -74,8 +73,8 @@ public:
      * @brief Start harvesting the nearest resource
      * @return true if harvest started, false if no valid target
      *
-     * Finds nearest harvestable (EDM entity or tile deposit) within range,
-     * validates it's not depleted, and starts progress timer.
+     * Finds nearest harvestable from the WorldResourceManager spatial index
+     * within range, validates it's not depleted, and starts progress timer.
      */
     bool startHarvest();
 
@@ -126,7 +125,7 @@ private:
      * @param outStaticIndex Output: Static entity index for EDM harvestables
      * @return true if harvestable found
      *
-     * Searches both WRM spatial index and nearby tile deposits.
+     * Searches the WRM spatial index only.
      */
     bool findNearestHarvestable(EntityHandle& outHandle, size_t& outStaticIndex);
 

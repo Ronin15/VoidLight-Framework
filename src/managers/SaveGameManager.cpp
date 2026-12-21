@@ -15,11 +15,14 @@
 #include <filesystem>
 #include <fstream>
 #include <format>
+#include <unordered_set>
 
 // File signature constant
 constexpr char SAVE_SIGNATURE[9] = {'F', 'O', 'R', 'G', 'E',
     'S', 'A', 'V', 'E'};
 constexpr size_t SAVE_SIGNATURE_SIZE = sizeof(SAVE_SIGNATURE);
+constexpr uint32_t MAX_TRACKED_ACTOR_SAVE_RECORDS = 256;
+constexpr uint8_t MAX_TRACKED_ACTOR_NAME_LENGTH = 32;
 
 bool SaveGameManager::init() {
     if (m_isInitialized) {
@@ -63,6 +66,12 @@ bool SaveGameManager::save(const std::string& saveFileName,
 bool SaveGameManager::save(const std::string& saveFileName,
     const Player& player, const DiscoverySaveBlob& discovery,
     const PlayerStandingSaveBlob& standing) {
+    return save(saveFileName, player, discovery, standing, TrackedActorSaveBlob{});
+}
+
+bool SaveGameManager::save(const std::string& saveFileName,
+    const Player& player, const DiscoverySaveBlob& discovery,
+    const PlayerStandingSaveBlob& standing, const TrackedActorSaveBlob& actors) {
     if (discovery.bytes.size() > 65536) {
         SAVEGAME_ERROR("Discovery blob exceeds 65536 bytes");
         return false;
@@ -189,6 +198,91 @@ bool SaveGameManager::save(const std::string& saveFileName,
             }
         }
 
+        if (actors.records.size() > MAX_TRACKED_ACTOR_SAVE_RECORDS) {
+            SAVEGAME_ERROR(std::format("Actor record count exceeds {}, got {}",
+                MAX_TRACKED_ACTOR_SAVE_RECORDS, actors.records.size()));
+            file.close();
+            return false;
+        }
+        std::unordered_set<uint32_t> seenIds;
+        seenIds.reserve(actors.records.size());
+        for (const TrackedActorSaveRecord& record : actors.records) {
+            if (record.id == 0) {
+                SAVEGAME_ERROR("Actor record id must be nonzero");
+                file.close();
+                return false;
+            }
+            if (record.nameLength > MAX_TRACKED_ACTOR_NAME_LENGTH) {
+                SAVEGAME_ERROR(std::format("Actor name length exceeds {}, got {}",
+                    MAX_TRACKED_ACTOR_NAME_LENGTH, record.nameLength));
+                file.close();
+                return false;
+            }
+            if (record.hasNeed != 0 && record.hasNeed != 1) {
+                SAVEGAME_ERROR(std::format("Actor hasNeed must be 0 or 1, got {}",
+                    record.hasNeed));
+                file.close();
+                return false;
+            }
+            if (record.dead != 0 && record.dead != 1) {
+                SAVEGAME_ERROR(std::format("Actor dead must be 0 or 1, got {}",
+                    record.dead));
+                file.close();
+                return false;
+            }
+            if (!seenIds.insert(record.id).second) {
+                SAVEGAME_ERROR(std::format("Duplicate actor id {}", record.id));
+                file.close();
+                return false;
+            }
+        }
+
+        if (!writer.writeString(actors.worldId)) {
+            SAVEGAME_ERROR("Failed to write actor world id");
+            file.close();
+            return false;
+        }
+        const uint32_t recordCount = static_cast<uint32_t>(actors.records.size());
+        if (!writer.write(recordCount)) {
+            SAVEGAME_ERROR("Failed to write actor record count");
+            file.close();
+            return false;
+        }
+        for (const TrackedActorSaveRecord& record : actors.records) {
+            if (!writer.write(record.id) || !writer.write(record.nameLength)) {
+                SAVEGAME_ERROR("Failed to write actor identity");
+                file.close();
+                return false;
+            }
+            if (record.nameLength > 0) {
+                file.write(record.name.data(),
+                    static_cast<std::streamsize>(record.nameLength));
+                if (!file.good()) {
+                    SAVEGAME_ERROR("Failed to write actor name");
+                    file.close();
+                    return false;
+                }
+            }
+            if (!writer.write(record.category) || !writer.write(record.typeId) ||
+                !writer.write(record.subtypeId) || !writer.write(record.faction) ||
+                !writer.write(record.posX) || !writer.write(record.posY) ||
+                !writer.write(record.relationScore) || !writer.write(record.hasNeed)) {
+                SAVEGAME_ERROR("Failed to write actor record");
+                file.close();
+                return false;
+            }
+            if (record.hasNeed == 1 && !writer.write(record.needPressure)) {
+                SAVEGAME_ERROR("Failed to write actor need pressure");
+                file.close();
+                return false;
+            }
+            if (!writer.write(record.dead)) {
+                SAVEGAME_ERROR("Failed to write actor dead bit");
+                file.close();
+                return false;
+            }
+        }
+
         // End of data section - calculate data size
         std::streampos dataEnd = file.tellp();
         uint32_t dataSize = static_cast<uint32_t>(dataEnd - dataStart);
@@ -218,13 +312,19 @@ bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
 
 bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
     const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing) {
+    return saveToSlot(slotNumber, player, discovery, standing, TrackedActorSaveBlob{});
+}
+
+bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
+    const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+    const TrackedActorSaveBlob& actors) {
     if (slotNumber < 1) {
         SAVEGAME_ERROR(std::format("Invalid slot number: {}", slotNumber));
         return false;
     }
 
     std::string fileName = getSlotFileName(slotNumber);
-    return save(fileName, player, discovery, standing);
+    return save(fileName, player, discovery, standing, actors);
 }
 
 bool SaveGameManager::load(const std::string& saveFileName, Player& player) const {
@@ -241,8 +341,16 @@ bool SaveGameManager::load(const std::string& saveFileName,
 bool SaveGameManager::load(const std::string& saveFileName,
     Player& player, DiscoverySaveBlob& discovery,
     PlayerStandingSaveBlob& standing) const {
+    TrackedActorSaveBlob ignored;
+    return load(saveFileName, player, discovery, standing, ignored);
+}
+
+bool SaveGameManager::load(const std::string& saveFileName,
+    Player& player, DiscoverySaveBlob& discovery,
+    PlayerStandingSaveBlob& standing, TrackedActorSaveBlob& actors) const {
     discovery = DiscoverySaveBlob{};
     standing = PlayerStandingSaveBlob{};
+    actors = TrackedActorSaveBlob{};
     // No need for null check with references - they're always valid
 
     // Check if the file exists
@@ -268,7 +376,8 @@ bool SaveGameManager::load(const std::string& saveFileName,
             return false;
         }
 
-        if (header.version != 1 && header.version != 2 && header.version != 3) {
+        if (header.version != 1 && header.version != 2 && header.version != 3 &&
+            header.version != 4 && header.version != 5) {
             SAVEGAME_ERROR(std::format("Unsupported save version: {}", header.version));
             file.close();
             return false;
@@ -370,6 +479,107 @@ bool SaveGameManager::load(const std::string& saveFileName,
             }
         }
 
+        if (header.version >= 4) {
+            if (!reader.readString(actors.worldId)) {
+                SAVEGAME_ERROR("Error reading actor world id");
+                file.close();
+                return false;
+            }
+            uint32_t recordCount = 0;
+            if (!reader.read(recordCount)) {
+                SAVEGAME_ERROR("Error reading actor record count");
+                file.close();
+                return false;
+            }
+            if (recordCount > MAX_TRACKED_ACTOR_SAVE_RECORDS) {
+                SAVEGAME_ERROR(std::format("Actor record count exceeds {}, got {}",
+                    MAX_TRACKED_ACTOR_SAVE_RECORDS, recordCount));
+                file.close();
+                return false;
+            }
+            actors.records.reserve(recordCount);
+            std::unordered_set<uint32_t> seenIds;
+            seenIds.reserve(recordCount);
+            for (uint32_t i = 0; i < recordCount; ++i) {
+                TrackedActorSaveRecord record{};
+                if (!reader.read(record.id) || !reader.read(record.nameLength)) {
+                    SAVEGAME_ERROR("Error reading actor identity");
+                    file.close();
+                    return false;
+                }
+                if (record.id == 0) {
+                    SAVEGAME_ERROR("Actor record id must be nonzero");
+                    file.close();
+                    return false;
+                }
+                if (record.nameLength > MAX_TRACKED_ACTOR_NAME_LENGTH) {
+                    SAVEGAME_ERROR(std::format("Actor name length exceeds {}, got {}",
+                        MAX_TRACKED_ACTOR_NAME_LENGTH, record.nameLength));
+                    file.close();
+                    return false;
+                }
+                if (record.nameLength > 0) {
+                    file.read(record.name.data(),
+                        static_cast<std::streamsize>(record.nameLength));
+                    if (!file.good() ||
+                        file.gcount() != static_cast<std::streamsize>(record.nameLength)) {
+                        SAVEGAME_ERROR("Error reading actor name");
+                        file.close();
+                        return false;
+                    }
+                }
+                if (!reader.read(record.category) || !reader.read(record.typeId) ||
+                    !reader.read(record.subtypeId) || !reader.read(record.faction) ||
+                    !reader.read(record.posX) || !reader.read(record.posY) ||
+                    !reader.read(record.relationScore) || !reader.read(record.hasNeed)) {
+                    SAVEGAME_ERROR("Error reading actor record");
+                    file.close();
+                    return false;
+                }
+                if (record.category > 2) {
+                    SAVEGAME_ERROR(std::format("Unknown actor category {}", record.category));
+                    file.close();
+                    return false;
+                }
+                if (record.hasNeed != 0 && record.hasNeed != 1) {
+                    SAVEGAME_ERROR(std::format("Actor hasNeed must be 0 or 1, got {}",
+                        record.hasNeed));
+                    file.close();
+                    return false;
+                }
+                if (record.hasNeed == 1) {
+                    if (!reader.read(record.needPressure)) {
+                        SAVEGAME_ERROR("Error reading actor need pressure");
+                        file.close();
+                        return false;
+                    }
+                } else {
+                    record.needPressure = 0.0f;
+                }
+                if (header.version >= 5) {
+                    if (!reader.read(record.dead)) {
+                        SAVEGAME_ERROR("Error reading actor dead bit");
+                        file.close();
+                        return false;
+                    }
+                    if (record.dead != 0 && record.dead != 1) {
+                        SAVEGAME_ERROR(std::format("Actor dead must be 0 or 1, got {}",
+                            record.dead));
+                        file.close();
+                        return false;
+                    }
+                } else {
+                    record.dead = 0;
+                }
+                if (!seenIds.insert(record.id).second) {
+                    SAVEGAME_ERROR(std::format("Duplicate actor id {}", record.id));
+                    file.close();
+                    return false;
+                }
+                actors.records.push_back(record);
+            }
+        }
+
         // Apply player fields only after the full slot has been read.
         player.setVelocity(Vector2D(0, 0)); // Reset velocity
         player.setPosition(position);
@@ -398,13 +608,20 @@ bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
 
 bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
     DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing) const {
+    TrackedActorSaveBlob ignored;
+    return loadFromSlot(slotNumber, player, discovery, standing, ignored);
+}
+
+bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
+    DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing,
+    TrackedActorSaveBlob& actors) const {
     if (slotNumber < 1) {
         SAVEGAME_ERROR(std::format("Invalid slot number: {}", slotNumber));
         return false;
     }
 
     std::string fileName = getSlotFileName(slotNumber);
-    return load(fileName, player, discovery, standing);
+    return load(fileName, player, discovery, standing, actors);
 }
 
 bool SaveGameManager::deleteSave(const std::string& saveFileName) const {
@@ -696,7 +913,7 @@ bool SaveGameManager::writeHeader(std::ofstream& file,
     // Initialize signature using the same constant
     std::memcpy(header.signature, SAVE_SIGNATURE,
         SAVE_SIGNATURE_SIZE);
-    header.version = 3;
+    header.version = 5;
     header.timestamp =
         std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     header.dataSize = dataSize;

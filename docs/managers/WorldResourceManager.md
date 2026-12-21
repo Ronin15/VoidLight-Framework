@@ -114,6 +114,9 @@ notifyHarvestableStateChanged();  // bump only; WRM stores no availability state
 `notifyHarvestableStateChanged` (called by `HarvestCommit` after the EDM
 depletion write, and by `HarvestRespawn` after a restore). `update` forwards
 to `HarvestRespawn::tick` and stores no timer, depleted index, or scarce cell.
+`HarvestRespawn` keeps the edge-triggered scarce-cell record.
+`HarvestRespawn::copyScarceAreas` copies that record on the main thread.
+`HarvestRespawn::clear` runs from WRM `clean` and `prepareForStateTransition`.
 `AIManager` reads the version before copying indices and rebuilds its
 worker harvestable snapshot only when it changes.
 

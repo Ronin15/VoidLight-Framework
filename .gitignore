@@ -23,6 +23,10 @@ bin/
 res/*.json
 
 # Working design, landing, and review reports
-.grok/reports/
+.cursor/reports/
 # Agent and gate scratch logs
-.grok/tmp/
+.cursor/tmp/
+
+# Local Claude Code caches; project agents, rules, and skills live in .cursor/
+.claude/
+.grok/

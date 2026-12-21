@@ -162,4 +162,12 @@ bool tryEnterScarce(const Vector2D& position) {
     return true;
 }
 
+void copyScarceAreas(std::vector<ScarceAreaRecord>& out) {
+    out.clear();
+    out.reserve(g_scarce.size());
+    for (const ScarceCell& cell : g_scarce) {
+        out.push_back(ScarceAreaRecord{cell.cellX, cell.cellY, cell.center});
+    }
+}
+
 } // namespace VoidLight::HarvestRespawn

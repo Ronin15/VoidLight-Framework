@@ -22,11 +22,11 @@ The template ships with the systems a game needs already working together (GPU r
 
 - **High-Performance AI System**
 
-    Batch-processed AI that keeps 10K+ entities running at 60+ FPS. Entities near the player get full simulation while distant ones run at reduced cost, and a library of behaviors (idle, wander, patrol, guard, follow, chase, flee, attack, and forage) comes with pathfinding and combat built in.
+    Batch-processed AI that keeps 10K+ entities running at 60+ FPS. Entities near the player get full simulation while distant ones run at reduced cost, and a library of behaviors (idle, wander, patrol, guard, follow, chase, flee, attack, and forage) comes with pathfinding and combat built in. Hunger, kin follow, role schedules, and scarcity travel sit on that same selector.
 
 - **Living World Simulation**
 
-    Procedurally generated worlds populated with settlements, wilderness Warriors, and capped wildlife. Factions keep relationships with each other and with the player, wildlife keep a per-creature player score, NPCs pursue their own needs, and AI responds to the time of day and the weather.
+    Procedurally generated worlds populated with settlements, wilderness Warriors, and capped wildlife. Factions keep relationships with each other and with the player, and quiet time or a peace act can step a Hostile pair back toward Allied. Wildlife keep a per-creature player score; same-kind witnesses take a smaller step of that change. NPCs pursue their own needs, predators hunt when hungry, pups follow the nearest adult of their species, civilians leave a scarce home toward food, and role schedules bias the home role by time of day. Distant creatures on the coarse clock can resolve one fight or flee. A death is a short-lived fact other systems can read. AI also responds to the time of day and the weather.
 
 - **Event & State Management**
 
@@ -50,11 +50,11 @@ The template ships with the systems a game needs already working together (GPU r
 
 - **Fast, Safe Serialization**
   
-    Header-only binary serialization with smart pointer memory management. It is the foundation for SaveGameManager's versioned, cross-platform save files; full save/load is still in progress.
+    Header-only binary serialization with smart pointer memory management. It is the foundation for SaveGameManager's versioned, cross-platform save files. Version-5 slots store discovery, faction standing, and tracked actors, including a dead bit so a killed tracked id is not restored. Anonymous wildlife still generate on load. Full GamePlayState save/load wiring is still in progress.
 
 - **Testing & Analysis**
 
-    84 core Boost.Test executables plus 8 GPU-specific test targets covering unit, integration, and performance testing, including AI+Collision integration, GPU rendering, SIMD correctness, and thread-safety tests with documented TSAN suppressions. Static analysis (cppcheck, clang-tidy), AddressSanitizer (ASAN), ThreadSanitizer (TSAN), and Valgrind are wired into the test scripts.
+    85 core Boost.Test executables plus 8 GPU-specific test targets covering unit, integration, and performance testing, including AI+Collision integration, GPU rendering, SIMD correctness, GamePlayState discovery, and thread-safety tests with documented TSAN suppressions. Static analysis (cppcheck, clang-tidy), AddressSanitizer (ASAN), ThreadSanitizer (TSAN), and Valgrind are wired into the test scripts.
 
 - **Debug Profiling Tools**
 
@@ -229,9 +229,9 @@ For the full workflow, command reference, file locations, and seasonal texture g
 - **Event System:** [Overview](docs/events/EventManager.md), [Quick Reference](docs/events/EventManager_QuickReference.md), [Advanced](docs/events/EventManager_Advanced.md), [TimeEvents](docs/events/TimeEvents.md)
 - **Controllers:** [Overview](docs/controllers/README.md), [ControllerRegistry](docs/controllers/ControllerRegistry.md), [WeatherController](docs/controllers/WeatherController.md), [DayNightController](docs/controllers/DayNightController.md), [CombatController](docs/controllers/CombatController.md), [HudController](docs/controllers/HudController.md), [InventoryController](docs/controllers/InventoryController.md), [HarvestController](docs/controllers/HarvestController.md), [SocialController](docs/controllers/SocialController.md)
 - **Managers:** [BackgroundSimulationManager](docs/managers/BackgroundSimulationManager.md), [CollisionManager](docs/managers/CollisionManager.md), [EntityDataManager](docs/managers/EntityDataManager.md), [FontManager](docs/managers/FontManager.md), [InputManager](docs/managers/InputManager.md), [ParticleManager](docs/managers/ParticleManager.md), [PathfinderManager](docs/managers/PathfinderManager.md), [ProjectileManager](docs/managers/ProjectileManager.md), [ResourceFactory](docs/managers/ResourceFactory.md), [ResourceTemplateManager](docs/managers/ResourceTemplateManager.md), [SoundManager](docs/managers/SoundManager.md), [TextureManager](docs/managers/TextureManager.md), [WorldManager](docs/managers/WorldManager.md), [WorldResourceManager](docs/managers/WorldResourceManager.md)
-- **UI:** [UIManager Guide](docs/ui/UIManager_Guide.md), [UIConstants Reference](docs/ui/UIConstants.md), [Auto-Sizing](docs/ui/Auto_Sizing_System.md), [DPI-Aware Fonts](docs/ui/DPI_Aware_Font_System.md), [Minimap Implementation](docs/ui/Minimap_Implementation.md)
+- **UI:** [UIManager Guide](docs/ui/UIManager_Guide.md), [UIConstants Reference](docs/ui/UIConstants.md), [Auto-Sizing](docs/ui/Auto_Sizing_System.md), [DPI-Aware Fonts](docs/ui/DPI_Aware_Font_System.md), [Minimap](docs/ui/Minimap.md)
 - **GPU Rendering:** [GPU System Overview](docs/gpu/GPURendering.md)
-- **GameStates:** [Overview](docs/gameStates/README.md), [LoadingState](docs/gameStates/LoadingState.md), [SettingsMenuState](docs/gameStates/SettingsMenuState.md), [GameOverState](docs/gameStates/GameOverState.md)
+- **GameStates:** [Overview](docs/gameStates/README.md), [GamePlayState](docs/gameStates/GamePlayState.md), [LoadingState](docs/gameStates/LoadingState.md), [SettingsMenuState](docs/gameStates/SettingsMenuState.md), [GameOverState](docs/gameStates/GameOverState.md)
 - **Utilities:** [FrameProfiler](docs/utils/FrameProfiler.md), [Camera](docs/utils/Camera.md), [JsonReader](docs/utils/JsonReader.md), [JSON Resource Loading](docs/utils/JSON_Resource_Loading_Guide.md), [MenuNavigation](docs/utils/MenuNavigation.md), [Serialization](docs/utils/SERIALIZATION.md), [ResourceHandle System](docs/utils/ResourceHandle_System.md)
 - **Architecture:** [Interpolation System](docs/architecture/InterpolationSystem.md)
 - **Performance:** [Power Efficiency](docs/performance/PowerEfficiency.md), [EntityDataManager Power Analysis](docs/performance_reports/power_profile_edm_comparison_2026-01-29.md)

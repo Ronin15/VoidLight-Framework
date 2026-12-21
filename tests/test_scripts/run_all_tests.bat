@@ -100,6 +100,7 @@ for %%T in (
     run_buffer_reuse_tests.bat
     run_rendering_pipeline_tests.bat
     run_loading_state_tests.bat
+    run_game_play_state_tests.bat
     run_ui_manager_functional_tests.bat
     run_ai_collision_integration_tests.bat
     run_event_coordination_integration_tests.bat

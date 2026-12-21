@@ -49,6 +49,7 @@ set(ALL_TESTS
     buffer_reuse_tests
     rendering_pipeline_tests
     loading_state_tests
+    game_play_state_tests
     manager_runtime_tests
     ui_manager_functional_tests
     integrated_system_benchmark
@@ -195,6 +196,8 @@ foreach(test_name ${ALL_TESTS})
         set(test_source "RenderingPipelineTests.cpp")
     elseif(${test_name} STREQUAL "loading_state_tests")
         set(test_source "LoadingStateTests.cpp")
+    elseif(${test_name} STREQUAL "game_play_state_tests")
+        set(test_source "GamePlayStateTests.cpp")
     elseif(${test_name} STREQUAL "manager_runtime_tests")
         set(test_source "managers/ManagerRuntimeTests.cpp")
     elseif(${test_name} STREQUAL "ui_manager_functional_tests")

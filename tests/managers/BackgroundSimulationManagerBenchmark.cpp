@@ -248,6 +248,7 @@ protected:
             BOOST_REQUIRE(!edm.hasActorIdentity(creature.index));
             BOOST_REQUIRE_EQUAL(static_cast<int>(edm.getHotDataByIndex(creature.index).tier),
                 static_cast<int>(SimulationTier::Hibernated));
+            BOOST_REQUIRE(edm.hasNpcNeed(creature.index));
         }
     }
 

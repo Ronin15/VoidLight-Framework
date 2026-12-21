@@ -336,6 +336,8 @@ public:
     [[nodiscard]] bool isWorldPopulated(const std::string& worldId) const;
     [[nodiscard]] size_t getPopulatedNpcCount(const std::string& worldId) const;
     [[nodiscard]] std::vector<VoidLight::SettlementRecord> getSettlements() const;
+    // Main thread. Fills `out` under the world lock. Clears `out` first.
+    void copySettlements(std::vector<VoidLight::SettlementRecord>& out) const;
     // Discovery lives on WorldData. These lock and forward; the 3×3 mark does not.
     [[nodiscard]] bool markPlayerDiscovery(int tileX, int tileY);
     [[nodiscard]] bool copyDiscovery(std::string& worldId, int& chunksX, int& chunksY,
@@ -350,6 +352,11 @@ public:
     // Does not unload tiles. Does not drain EDM's destruction queue (main thread
     // only — see EntityDataManager::processDestructionQueue).
     void clearPopulatedNpcs(const std::string& worldId);
+    // Populate the current world. The no-arg form is the loadNewWorld path.
+    // The span form seeds live restored handles, then populate skips a second
+    // tracked set when that seed is non-empty. Restore does not register handles.
+    void populateWorldEntities();
+    void populateWorldEntities(std::span<const EntityHandle> restoredHandles);
 
 private:
     WorldManager() = default;
@@ -365,7 +372,6 @@ private:
     void fireWorldLoadedEvent(const std::string& worldId);
     void fireWorldUnloadedEvent(const std::string& worldId);
     void initializeWorldResources();
-    void populateWorldEntities();
     void destroyHarvestablesForWorld(const std::string& worldId);
     void clearPopulatedEntities(const std::string& worldId);
     std::optional<std::string> unloadWorldLocked(); // Assumes caller already holds lock

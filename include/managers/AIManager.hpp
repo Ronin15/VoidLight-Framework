@@ -29,6 +29,8 @@
 #include "entities/EntityHandle.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/EventManager.hpp"
+#include "world/HarvestRespawn.hpp"
+#include "world/WorldData.hpp"
 #include <array>
 #include <atomic>
 #include <future>
@@ -201,6 +203,8 @@ public:
         bool excludePlayer = true) const;
 
     static constexpr uint8_t MAX_FACTIONS = kFactionStanceRowSize;
+    static constexpr float STANCE_RECOVERY_QUIET_GAME_SECONDS = 3600.0f;
+    static constexpr uint8_t STANCE_RECOVERY_PEACE_ACTS_PER_STEP = 1;
 
     /**
    * @brief Directed stance of fromFaction toward towardFaction.
@@ -215,6 +219,19 @@ public:
     [[nodiscard]] bool isAlliedTo(uint8_t fromFaction, uint8_t towardFaction) const;
     /** Allied → Neutral → Hostile. Out-of-range or diagonal is a no-op. */
     void worsenStance(uint8_t fromFaction, uint8_t towardFaction);
+    /** Hostile → Neutral → Allied. Out-of-range or diagonal is a no-op. */
+    void improveStance(uint8_t fromFaction, uint8_t towardFaction);
+    /**
+     * @brief One gift or completed trade between members of two NPC factions.
+     *        Steps each eligible directed cell back once. Allied cells ignore
+     *        the act. Same-faction or out-of-range is a no-op. Main thread.
+     */
+    void noteFactionPeaceAct(uint8_t factionA, uint8_t factionB);
+    /**
+     * @brief Step armed Hostile/Neutral cells one step toward Allied after
+     *        STANCE_RECOVERY_QUIET_GAME_SECONDS with no disturb. Main thread.
+     */
+    void tickFactionStanceRecovery();
     /**
      * @brief Allied diagonal, Neutral elsewhere, then Hostile from
      *        kMonsterFactionId toward every other faction except
@@ -236,6 +253,11 @@ public:
     // Derived relation: standing <= HOSTILE_AT is Hostile, >= ALLIED_AT is Allied.
     static constexpr int8_t PLAYER_STANDING_HOSTILE_AT = -50;
     static constexpr int8_t PLAYER_STANDING_ALLIED_AT = 50;
+    // Wildlife witness: same-kind creatures in radius take half the victim's
+    // applied score change. Radius matches Behaviors::HOSTILE_ENGAGE_RANGE.
+    static constexpr int8_t PLAYER_INCIDENT_WITNESS_NUMERATOR = 1;
+    static constexpr int8_t PLAYER_INCIDENT_WITNESS_DENOMINATOR = 2;
+    static constexpr float PLAYER_INCIDENT_WITNESS_RADIUS = 250.0f;
 
     enum class PlayerIncident : uint8_t {
         Assault, // Non-lethal player hit; applies only while not already Hostile
@@ -256,6 +278,12 @@ public:
    *          emits StanceChangedEvent (towardPlayer, settlement at the NPC)
    *          and, for the current player handle, resyncs collision: the
    *          faction for a humanoid, that creature only for wildlife.
+   *          After a Monster or Animal score actually changes, living
+   *          same-kind creatures in PLAYER_INCIDENT_WITNESS_RADIUS add
+   *          PLAYER_INCIDENT_WITNESS_NUMERATOR /
+   *          PLAYER_INCIDENT_WITNESS_DENOMINATOR of the victim's applied
+   *          delta to their own score. Humanoid incidents stay on faction
+   *          standing and do not witness.
    */
     void recordPlayerIncident(PlayerIncident incident, EntityHandle player, EntityHandle npc);
     /**
@@ -279,6 +307,14 @@ public:
         std::string_view savedWorldId,
         std::span<const int8_t> scores,
         std::string_view currentWorldId);
+    /**
+     * @brief Replace a wildlife player score from a saved actor record.
+     *        Main thread only. No-op unless edmIndex is a live Monster or Animal.
+     *        Clamps to [PLAYER_STANDING_MIN, PLAYER_STANDING_MAX], writes the
+     *        sidecar, and resyncs that creature's collision when m_playerHandle
+     *        is live. No incident, no witness, no StanceChangedEvent.
+     */
+    void restorePlayerCreatureScore(size_t edmIndex, int8_t score);
     /**
    * @brief Relation of an NPC faction toward the current player handle, derived
    *        from standing. Neutral without a player or for an out-of-range
@@ -322,6 +358,29 @@ public:
         std::vector<size_t>& outEdmIndices,
         bool excludePlayer = true) const;
     /**
+     * @brief Nearest registered NPC whose faction is Hostile from fromFaction.
+     *        Walks Hostile faction lists against positions published by
+     *        publishCoarseFrameCaches. Skips unpublished, unregistered, and
+     *        optionally the player. Returns SIZE_MAX when none exist.
+     *        No allocation. Safe for worker reads after publish.
+     */
+    [[nodiscard]] size_t findNearestHostileIndex(uint8_t fromFaction, const Vector2D& center,
+        bool excludePlayer = true) const;
+    /**
+     * @brief Position published for edmIndex by publishCoarseFrameCaches.
+     *        False when the slot was not in that publish. Worker-safe after publish.
+     */
+    [[nodiscard]] bool getPublishedNpcPosition(size_t edmIndex, Vector2D& outPosition) const;
+    /**
+     * @brief Visit every registered living NPC in radius using published positions.
+     *        Uses the published grid after publishCoarseFrameCaches. If the grid
+     *        is empty, walks registered live NPCs with live positions. No prey
+     *        filter. No allocation. Safe for worker reads after publish.
+     */
+    template <typename Visitor>
+    void walkPublishedNpcInRadius(const Vector2D& center, float radius, Visitor&& visitor,
+        bool excludePlayer = true) const;
+    /**
      * @brief Visit allied entities in radius without a sorted hit list.
      * Same membership as scanAlliedInRadius. Visitor receives the published
      * grid entry, or an equivalent fill when the grid is empty. Safe for
@@ -330,6 +389,13 @@ public:
     template <typename Visitor>
     void walkAlliedInRadius(uint8_t fromFaction, const Vector2D& center, float radius,
         Visitor&& visitor, bool excludePlayer = true) const;
+    /**
+     * @brief Visit every registered living NPC in radius using live positions.
+     *        Main thread only, after BSM batches have joined.
+     */
+    template <typename Visitor>
+    void walkLiveNpcInRadius(const Vector2D& center, float radius, Visitor&& visitor,
+        bool excludePlayer = true) const;
 
     // Global controls
     void setGlobalPause(bool paused);
@@ -389,12 +455,30 @@ public:
      */
     [[nodiscard]] bool isCreatureHostileTowardPlayer(size_t edmIndex) const;
 
+    /**
+     * @brief Live hostileTowardPlayer bit for an EDM index.
+     *
+     * Uses the published coarse player-valid flag and the wildlife/faction
+     * caches. Worker-safe after publishCoarseFrameCaches.
+     */
+    [[nodiscard]] bool hostileTowardPlayer(size_t edmIndex) const;
+
     [[nodiscard]] EntityHandle getCoarsePlayerHandle() const noexcept { return m_coarsePlayerHandle; }
     [[nodiscard]] Vector2D getCoarsePlayerPosition() const noexcept { return m_coarsePlayerPosition; }
     [[nodiscard]] Vector2D getCoarsePlayerVelocity() const noexcept { return m_coarsePlayerVelocity; }
     [[nodiscard]] bool isCoarsePlayerValid() const noexcept { return m_coarsePlayerValid; }
     [[nodiscard]] float getCoarseGameTime() const noexcept { return m_coarseGameTime; }
     [[nodiscard]] HarvestableSnapshotView getHarvestableSnapshotView() const;
+    [[nodiscard]] std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord>
+    getPublishedScarceAreas() const {
+        return m_scarceAreas;
+    }
+    [[nodiscard]] std::span<const ScarcitySettlementCenter> getPublishedSettlementCenters() const {
+        return m_settlementCenters;
+    }
+    [[nodiscard]] std::span<const ScarcityCluster> getPublishedScarcityClusters() const {
+        return m_scarcityClusters;
+    }
     [[nodiscard]] const std::array<FactionStance, MAX_FACTIONS>& getFactionStanceRow(
         uint8_t faction) const;
 
@@ -574,6 +658,15 @@ private:
     // plus m_factionHasHostile[faction] — no per-entity copy or scan.
     std::array<std::array<FactionStance, MAX_FACTIONS>, MAX_FACTIONS> m_factionStances{};
     std::array<bool, MAX_FACTIONS> m_factionHasHostile{};
+    // Quiet-interval clocks for stance recovery. Main-thread writes only.
+    // Workers keep reading the const stance row and never touch this table.
+    struct FactionStanceRecoveryCell {
+        float lastDisturbGameTime{0.0f};
+        uint8_t peaceActs{0};
+        bool armed{false};
+    };
+    std::array<std::array<FactionStanceRecoveryCell, MAX_FACTIONS>, MAX_FACTIONS>
+        m_stanceRecovery{};
     EventManager::HandlerToken m_combatHandlerToken{};
     bool m_combatHandlerRegistered{false};
     EventManager::HandlerToken m_weatherHandlerToken{};
@@ -589,6 +682,8 @@ private:
     // Main-thread rebuild from live AI-registered indices; workers query after publish.
     AISpatialGrid m_npcSpatialGrid;
     std::vector<size_t> m_spatialIndexBuffer;
+    std::vector<Vector2D> m_publishedNpcPositions;
+    std::vector<uint8_t> m_publishedNpcValid;
     // Faction-index walk rank for each EDM slot. UINT32_MAX = not in a faction list.
     std::vector<uint32_t> m_spatialScanRank;
     std::vector<VoidLight::AICommandBus::BehaviorMessageCommand> m_pendingBehaviorMessages;
@@ -615,11 +710,20 @@ private:
     uint64_t m_harvestableSnapshotVersion{UINT64_MAX};
     size_t m_harvestableSnapshotRebuilds{0};
 
+    // Scarcity relocation publish. Main-thread copy of HarvestRespawn, settlement
+    // centers, and stocked snapshot clusters. Workers read the spans after publish.
+    std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> m_scarceAreas;
+    std::vector<ScarcitySettlementCenter> m_settlementCenters;
+    std::vector<ScarcityCluster> m_scarcityClusters;
+    std::vector<VoidLight::SettlementRecord> m_settlementScratch;
+
     void addToIndices(size_t edmIndex, BehaviorType behaviorType);
     void removeFromIndices(size_t edmIndex, BehaviorType oldBehaviorType);
     void refreshFactionHasHostile(uint8_t faction);
     void commitDirectedStance(uint8_t fromFaction, uint8_t towardFaction,
         FactionStance newStance, uint32_t settlementId);
+    void restartStanceRecovery(uint8_t fromFaction, uint8_t towardFaction);
+    void clearStanceRecovery();
     void emitStanceChanged(uint8_t fromFaction, uint8_t towardFaction,
         FactionStance oldStance, FactionStance newStance,
         uint32_t settlementId, bool towardPlayer);
@@ -628,6 +732,8 @@ private:
     void seedPlayerCreatureRelationIfAbsent(size_t edmIndex);
     void applyPlayerCreatureIncident(EntityHandle player, size_t npcIdx,
         PlayerIncident incident);
+    void applyWitnessedCreatureIncident(EntityHandle player, size_t victimIdx,
+        int16_t appliedDelta);
     void syncNpcCollisionTowardPlayer(size_t edmIndex);
     void syncFactionCollisionTowardPlayer(uint8_t faction);
     void commitQueuedFactionChanges();
@@ -638,6 +744,8 @@ private:
     void bucketHarvestableSnapshot();
     [[nodiscard]] HarvestableSnapshotView harvestableSnapshotView() const;
     void clearHarvestableSnapshot();
+    void refreshScarcityPublish(bool snapshotRebuilt);
+    void rebuildScarcityClusters();
     void syncNeedForRole(size_t edmIndex, BehaviorType behaviorType, bool defaultConfig);
     void rebuildNpcSpatialGrid();
     void emitFactionScanHits(uint8_t fromFaction, FactionStance requiredStance,
@@ -661,6 +769,9 @@ private:
         float gameTime,
         EnvironmentSnapshot envSnapshot,
         const HarvestableSnapshotView& harvestables,
+        std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceAreas,
+        std::span<const ScarcitySettlementCenter> settlementCenters,
+        std::span<const ScarcityCluster> scarcityClusters,
         uint64_t frameCounter,
         std::vector<EventManager::DeferredEvent>& outEvents,
         std::vector<uint32_t>& outKnockbackClears,
@@ -719,6 +830,82 @@ void AIManager::walkAlliedInRadius(uint8_t fromFaction, const Vector2D& center,
             }
             visitor(entry);
         });
+}
+
+template <typename Visitor>
+void AIManager::walkPublishedNpcInRadius(const Vector2D& center, float radius,
+    Visitor&& visitor, bool excludePlayer) const {
+    auto& edm = EntityDataManager::Instance();
+    if (m_npcSpatialGrid.empty()) {
+        const float radiusSq = radius * radius;
+        for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+            for (size_t edmIdx : m_factionEdmIndices[faction]) {
+                if (edmIdx >= m_edmToStorageIndex.size()) {
+                    continue;
+                }
+                const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+                if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                    continue;
+                }
+                const auto& hotData = edm.getHotDataByIndex(edmIdx);
+                if (!hotData.isAlive()) {
+                    continue;
+                }
+                if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX &&
+                    edmIdx == m_cachedPlayerEdmIdx) {
+                    continue;
+                }
+                const float distSq =
+                    Vector2D::distanceSquared(center, hotData.transform.position);
+                if (distSq > radiusSq) {
+                    continue;
+                }
+                visitor(fillAlliedWalkEntry(edmIdx));
+            }
+        }
+        return;
+    }
+
+    m_npcSpatialGrid.queryRadius(center, radius,
+        [&](const AISpatialGrid::Entry& entry) {
+            if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX &&
+                entry.edmIndex == m_cachedPlayerEdmIdx) {
+                return;
+            }
+            visitor(entry);
+        });
+}
+
+template <typename Visitor>
+void AIManager::walkLiveNpcInRadius(const Vector2D& center, float radius, Visitor&& visitor,
+    bool excludePlayer) const {
+    auto& edm = EntityDataManager::Instance();
+    const float radiusSq = radius * radius;
+    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+        for (size_t edmIdx : m_factionEdmIndices[faction]) {
+            if (edmIdx >= m_edmToStorageIndex.size()) {
+                continue;
+            }
+            const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+            if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                continue;
+            }
+            const auto& hotData = edm.getHotDataByIndex(edmIdx);
+            if (!hotData.isAlive()) {
+                continue;
+            }
+            if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX &&
+                edmIdx == m_cachedPlayerEdmIdx) {
+                continue;
+            }
+            const float distSq =
+                Vector2D::distanceSquared(center, hotData.transform.position);
+            if (distSq > radiusSq) {
+                continue;
+            }
+            visitor(fillAlliedWalkEntry(edmIdx));
+        }
+    }
 }
 
 #endif // AI_MANAGER_HPP

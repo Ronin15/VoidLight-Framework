@@ -66,5 +66,6 @@ EnvironmentSnapshot combineEnvironmentScales(TimePeriod period, WeatherType weat
     out.detectionScale = clampEnvironmentScale(timeScales.detection * weatherScales.detection);
     out.moveSpeedScale = clampEnvironmentScale(timeScales.moveSpeed * weatherScales.moveSpeed);
     out.cautionScale = clampEnvironmentScale(timeScales.caution * weatherScales.caution);
+    out.period = period;
     return out;
 }

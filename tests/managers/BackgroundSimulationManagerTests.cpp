@@ -22,12 +22,17 @@
 #include "world/NpcSpawn.hpp"
 #include "entities/Entity.hpp" // For AnimationConfig
 #include "entities/EntityHandle.hpp"
+#include "entities/Player.hpp"
+#include "events/EntityEvents.hpp"
 #include "utils/Vector2D.hpp"
+#include <memory>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <memory>
 #include <stdexcept>
+#include <vector>
 
 // Test tolerance for floating-point comparisons
 constexpr float EPSILON = 0.001f;
@@ -58,6 +63,50 @@ void stampPatrolRoute(EntityDataManager& edm, size_t index,
     patrol.currentPatrolIndex = currentIndex;
     patrol.currentPatrolTarget = targets[currentIndex % 4];
     patrol.patrolMoveTimer = timer;
+}
+
+void initEncounterManagers() {
+    BOOST_REQUIRE(GameTimeManager::Instance().init());
+    BOOST_REQUIRE(EventManager::Instance().init());
+    BOOST_REQUIRE(CollisionManager::Instance().init());
+    BOOST_REQUIRE(PathfinderManager::Instance().init());
+    BOOST_REQUIRE(AIManager::Instance().init());
+}
+
+void cleanEncounterManagers() {
+    AIManager::Instance().clean();
+    PathfinderManager::Instance().clean();
+    CollisionManager::Instance().clean();
+    EventManager::Instance().clean();
+}
+
+void pinFightMemory(EntityDataManager& edm, size_t index) {
+    auto& memory = edm.getMemoryData(index);
+    memory.personality.bravery = 0.9f;
+    memory.personality.aggression = 0.9f;
+    memory.personality.composure = 0.5f;
+    memory.personality.loyalty = 0.5f;
+    memory.emotions.fear = 0.0f;
+    memory.emotions.aggression = 0.9f;
+}
+
+void pinMoveSpeed(EntityDataManager& edm, size_t index, float speed) {
+    edm.getCharacterDataByIndex(index).moveSpeed = speed;
+    if (edm.hasBehaviorData(index)) {
+        edm.getBehaviorData(index).moveSpeed = speed;
+    }
+}
+
+void forceFarTiers(BackgroundSimulationManager& bgsm) {
+    bgsm.setActiveRadius(500.0f);
+    bgsm.setBackgroundRadius(1000.0f);
+    bgsm.setUpdateRate(10.0f);
+    bgsm.invalidateTiers();
+    bgsm.update(Vector2D(0.0f, 0.0f), 0.0f);
+}
+
+void runFarSecond(BackgroundSimulationManager& bgsm) {
+    bgsm.update(Vector2D(0.0f, 0.0f), 1.0f);
 }
 
 // ============================================================================
@@ -1635,6 +1684,657 @@ BOOST_AUTO_TEST_CASE(TestHibernatedGatherDoesNotRetrainBackgroundSimBudget) {
     AIManager::Instance().clean();
     PathfinderManager::Instance().clean();
     CollisionManager::Instance().clean();
+}
+
+BOOST_AUTO_TEST_CASE(TestFarTrackedMonsterAndVillagerCommitOneHit) {
+    initEncounterManagers();
+
+    EntityHandle monster = VoidLight::spawnMonster(Vector2D(1500.0f, 0.0f), "Goblin", "Scout");
+    EntityHandle villager = VoidLight::spawnNpc(Vector2D(1600.0f, 0.0f), "Human", "Villager");
+    BOOST_REQUIRE(monster.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    const size_t monsterIdx = edm->getIndex(monster);
+    const size_t villagerIdx = edm->getIndex(villager);
+    BOOST_REQUIRE(edm->isTrackedActor(monsterIdx));
+    BOOST_REQUIRE(edm->isTrackedActor(villagerIdx));
+    pinFightMemory(*edm, monsterIdx);
+    pinFightMemory(*edm, villagerIdx);
+    pinMoveSpeed(*edm, monsterIdx, 0.0f);
+    pinMoveSpeed(*edm, villagerIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(monster).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(villager).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    const float villagerHealth = edm->getCharacterDataByIndex(villagerIdx).health;
+    const float monsterHealth = edm->getCharacterDataByIndex(monsterIdx).health;
+    const float hitDamage = edm->getCharacterDataByIndex(monsterIdx).attackDamage;
+    runFarSecond(*bgsm);
+
+    const float villagerAfter = edm->getCharacterDataByIndex(villagerIdx).health;
+    BOOST_CHECK_LT(villagerAfter, villagerHealth);
+    BOOST_CHECK_GE(villagerAfter, villagerHealth - hitDamage - 0.01f);
+    BOOST_CHECK(approxEqual(edm->getCharacterDataByIndex(monsterIdx).health, monsterHealth));
+    BOOST_CHECK(!edm->getPathData(monsterIdx).hasPath);
+    BOOST_CHECK(!edm->getPathData(villagerIdx).hasPath);
+    BOOST_CHECK_EQUAL(edm->getPathData(monsterIdx).pathRequestPending.load(), 0);
+    BOOST_CHECK_EQUAL(edm->getPathData(villagerIdx).pathRequestPending.load(), 0);
+    BOOST_CHECK(!edm->hasKnockback(villagerIdx));
+
+    cleanEncounterManagers();
+    edm->destroyEntity(monster);
+    edm->destroyEntity(villager);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestZeroHzDeerIncludedThenStaysZeroHz) {
+    initEncounterManagers();
+
+    EntityHandle wolf = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1600.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm->getIndex(wolf);
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE(edm->isTrackedActor(wolfIdx));
+    BOOST_REQUIRE(!edm->hasActorIdentity(deerIdx));
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfIdx));
+    edm->setNpcNeedPressure(wolfIdx, 1.0f);
+    pinMoveSpeed(*edm, wolfIdx, 0.0f);
+    pinMoveSpeed(*edm, deerIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    BOOST_REQUIRE(AIManager::Instance().isCreatureHostileTowardPlayer(wolfIdx));
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(wolf).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(deer).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    const float deerHealth = edm->getCharacterDataByIndex(deerIdx).health;
+    const Vector2D deerPos = edm->getTransform(deer).position;
+    runFarSecond(*bgsm);
+
+    BOOST_CHECK_LT(edm->getCharacterDataByIndex(deerIdx).health, deerHealth);
+    BOOST_CHECK_EQUAL(static_cast<int>(edm->getHotData(deer).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+    BOOST_CHECK(!edm->hasActorIdentity(deerIdx));
+    BOOST_CHECK(approxEqual(edm->getTransform(deer).position.getX(), deerPos.getX()));
+    BOOST_CHECK(approxEqual(edm->getTransform(deer).position.getY(), deerPos.getY()));
+    BOOST_CHECK_EQUAL(edm->getNpcNeedPressure(wolfIdx), 0.0f);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(wolf);
+    edm->destroyEntity(deer);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestFarAnonymousMonsterDoesNotTravelToFight) {
+    initEncounterManagers();
+
+    EntityHandle monster = edm->createMonster(Vector2D(1500.0f, 0.0f), "Goblin", "Scout");
+    EntityHandle villager = VoidLight::spawnNpc(Vector2D(1900.0f, 0.0f), "Human", "Villager");
+    BOOST_REQUIRE(monster.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    const size_t monsterIdx = edm->getIndex(monster);
+    const size_t villagerIdx = edm->getIndex(villager);
+    BOOST_REQUIRE(!edm->hasActorIdentity(monsterIdx));
+    pinMoveSpeed(*edm, monsterIdx, 80.0f);
+    pinMoveSpeed(*edm, villagerIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(monster).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    const Vector2D monsterSpawn = edm->getTransform(monster).position;
+    const float villagerHealth = edm->getCharacterDataByIndex(villagerIdx).health;
+    runFarSecond(*bgsm);
+
+    BOOST_CHECK(approxEqual(edm->getTransform(monster).position.getX(), monsterSpawn.getX()));
+    BOOST_CHECK(approxEqual(edm->getTransform(monster).position.getY(), monsterSpawn.getY()));
+    BOOST_CHECK(approxEqual(edm->getCharacterDataByIndex(villagerIdx).health, villagerHealth));
+
+    cleanEncounterManagers();
+    edm->destroyEntity(monster);
+    edm->destroyEntity(villager);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestTrackedMonsterWalksTowardFarVillager) {
+    initEncounterManagers();
+
+    auto player = std::make_shared<Player>();
+    player->setPosition(Vector2D(0.0f, 0.0f));
+    AIManager::Instance().setPlayerHandle(player->getHandle());
+
+    EntityHandle monster = VoidLight::spawnMonster(Vector2D(1500.0f, 0.0f), "Goblin", "Scout");
+    EntityHandle villager = VoidLight::spawnNpc(Vector2D(2300.0f, 0.0f), "Human", "Villager");
+    BOOST_REQUIRE(monster.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    const size_t monsterIdx = edm->getIndex(monster);
+    const size_t villagerIdx = edm->getIndex(villager);
+    pinFightMemory(*edm, monsterIdx);
+    pinMoveSpeed(*edm, villagerIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    const float startDist = (edm->getTransform(monster).position -
+        edm->getTransform(villager).position)
+                                .length();
+    const float playerHealth = edm->getCharacterData(player->getHandle()).health;
+    for (int second = 0; second < 5; ++second) {
+        runFarSecond(*bgsm);
+    }
+    const float endDist = (edm->getTransform(monster).position -
+        edm->getTransform(villager).position)
+                              .length();
+    BOOST_CHECK_LT(endDist, startDist);
+    BOOST_CHECK(approxEqual(edm->getCharacterData(player->getHandle()).health, playerHealth));
+
+    cleanEncounterManagers();
+    edm->destroyEntity(monster);
+    edm->destroyEntity(villager);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestCoarseEncounterSkipsPlayer) {
+    initEncounterManagers();
+
+    auto player = std::make_shared<Player>();
+    player->setPosition(Vector2D(1500.0f, 0.0f));
+    AIManager::Instance().setPlayerHandle(player->getHandle());
+
+    EntityHandle monster = VoidLight::spawnMonster(Vector2D(1600.0f, 0.0f), "Goblin", "Scout");
+    BOOST_REQUIRE(monster.isValid());
+    const size_t monsterIdx = edm->getIndex(monster);
+    pinFightMemory(*edm, monsterIdx);
+    pinMoveSpeed(*edm, monsterIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    const float playerHealth = edm->getCharacterData(player->getHandle()).health;
+    runFarSecond(*bgsm);
+    BOOST_CHECK(approxEqual(edm->getCharacterData(player->getHandle()).health, playerHealth));
+
+    cleanEncounterManagers();
+    edm->destroyEntity(monster);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestNearBandPairDoesNotUseCoarseCommit) {
+    initEncounterManagers();
+
+    EntityHandle monster = VoidLight::spawnMonster(Vector2D(100.0f, 0.0f), "Goblin", "Scout");
+    EntityHandle villager = VoidLight::spawnNpc(Vector2D(130.0f, 0.0f), "Human", "Villager");
+    BOOST_REQUIRE(monster.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    const size_t monsterIdx = edm->getIndex(monster);
+    const size_t villagerIdx = edm->getIndex(villager);
+    pinFightMemory(*edm, monsterIdx);
+    pinFightMemory(*edm, villagerIdx);
+
+    bgsm->setActiveRadius(500.0f);
+    bgsm->setBackgroundRadius(1000.0f);
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(monster).tier),
+        static_cast<int>(SimulationTier::Active));
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(villager).tier),
+        static_cast<int>(SimulationTier::Active));
+
+    const float monsterHealth = edm->getCharacterDataByIndex(monsterIdx).health;
+    const float villagerHealth = edm->getCharacterDataByIndex(villagerIdx).health;
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
+    BOOST_CHECK(approxEqual(edm->getCharacterDataByIndex(monsterIdx).health, monsterHealth));
+    BOOST_CHECK(approxEqual(edm->getCharacterDataByIndex(villagerIdx).health, villagerHealth));
+    BOOST_CHECK(!edm->getPathData(monsterIdx).hasPath);
+    BOOST_CHECK(!edm->getPathData(villagerIdx).hasPath);
+
+    bool healthDropped = false;
+    for (int frame = 0; frame < 30; ++frame) {
+        AIManager::Instance().update(0.1f);
+        EventManager::Instance().update();
+        if (edm->getCharacterDataByIndex(villagerIdx).health < villagerHealth) {
+            healthDropped = true;
+            break;
+        }
+    }
+    BOOST_CHECK(healthDropped);
+    BOOST_CHECK_LT(edm->getCharacterDataByIndex(villagerIdx).health, villagerHealth);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(monster);
+    edm->destroyEntity(villager);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestCoarseFleeResolvesWithoutDamage) {
+    initEncounterManagers();
+
+    EntityHandle monster = VoidLight::spawnMonster(Vector2D(1500.0f, 0.0f), "Goblin", "Scout");
+    EntityHandle villager = VoidLight::spawnNpc(Vector2D(1600.0f, 0.0f), "Human", "Villager");
+    BOOST_REQUIRE(monster.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    const size_t monsterIdx = edm->getIndex(monster);
+    const size_t villagerIdx = edm->getIndex(villager);
+    pinFightMemory(*edm, monsterIdx);
+    pinMoveSpeed(*edm, monsterIdx, 0.0f);
+    pinMoveSpeed(*edm, villagerIdx, 0.0f);
+
+    auto& villagerMem = edm->getMemoryData(villagerIdx);
+    villagerMem.personality.bravery = 0.2f;
+    villagerMem.personality.aggression = 0.2f;
+    villagerMem.emotions.fear = 0.85f;
+    villagerMem.emotions.aggression = 0.1f;
+    auto& villagerChar = edm->getCharacterDataByIndex(villagerIdx);
+    villagerChar.health = villagerChar.maxHealth * 0.2f;
+
+    forceFarTiers(*bgsm);
+    const float villagerHealth = villagerChar.health;
+    runFarSecond(*bgsm);
+
+    BOOST_CHECK(approxEqual(edm->getCharacterDataByIndex(villagerIdx).health, villagerHealth));
+    BOOST_CHECK_EQUAL(static_cast<int>(edm->getBehaviorConfigRef(villagerIdx).type),
+        static_cast<int>(BehaviorType::Flee));
+    const BehaviorConfigRef fleeRef = edm->getBehaviorConfigRef(villagerIdx);
+    BOOST_CHECK(edm->getFleeState(fleeRef.index).hasValidThreat);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(monster);
+    edm->destroyEntity(villager);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestPrepareAndCleanDropEncounterScratch) {
+    initEncounterManagers();
+
+    auto spawnPair = [this](EntityHandle& monster, EntityHandle& villager) {
+        monster = VoidLight::spawnMonster(Vector2D(1500.0f, 0.0f), "Goblin", "Scout");
+        villager = VoidLight::spawnNpc(Vector2D(1600.0f, 0.0f), "Human", "Villager");
+        BOOST_REQUIRE(monster.isValid());
+        BOOST_REQUIRE(villager.isValid());
+        pinFightMemory(*edm, edm->getIndex(monster));
+        pinFightMemory(*edm, edm->getIndex(villager));
+        pinMoveSpeed(*edm, edm->getIndex(monster), 0.0f);
+        pinMoveSpeed(*edm, edm->getIndex(villager), 0.0f);
+        forceFarTiers(*bgsm);
+    };
+
+    EntityHandle monster;
+    EntityHandle villager;
+    spawnPair(monster, villager);
+    const size_t villagerIdx = edm->getIndex(villager);
+    const float startHealth = edm->getCharacterDataByIndex(villagerIdx).health;
+    const float hitDamage = edm->getCharacterDataByIndex(edm->getIndex(monster)).attackDamage;
+    runFarSecond(*bgsm);
+    const float afterFirst = edm->getCharacterDataByIndex(villagerIdx).health;
+    BOOST_CHECK_LT(afterFirst, startHealth);
+    BOOST_CHECK_GE(afterFirst, startHealth - hitDamage - 0.01f);
+
+    bgsm->prepareForStateTransition();
+    forceFarTiers(*bgsm);
+    runFarSecond(*bgsm);
+    const float afterPrepare = edm->getCharacterDataByIndex(villagerIdx).health;
+    BOOST_CHECK_LT(afterPrepare, afterFirst);
+    BOOST_CHECK_GE(afterPrepare, afterFirst - hitDamage - 0.01f);
+
+    bgsm->clean();
+    BOOST_REQUIRE(bgsm->init());
+    forceFarTiers(*bgsm);
+    runFarSecond(*bgsm);
+    const float afterClean = edm->getCharacterDataByIndex(villagerIdx).health;
+    BOOST_CHECK_LT(afterClean, afterPrepare);
+    BOOST_CHECK_GE(afterClean, afterPrepare - hitDamage - 0.01f);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(monster);
+    edm->destroyEntity(villager);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestCoarseEncounterResolvesAfterClosingMove) {
+    initEncounterManagers();
+
+    EntityHandle monster = VoidLight::spawnMonster(Vector2D(1500.0f, 0.0f), "Goblin", "Scout");
+    EntityHandle villager = VoidLight::spawnNpc(Vector2D(1800.0f, 0.0f), "Human", "Villager");
+    BOOST_REQUIRE(monster.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    const size_t monsterIdx = edm->getIndex(monster);
+    const size_t villagerIdx = edm->getIndex(villager);
+    pinFightMemory(*edm, monsterIdx);
+    pinFightMemory(*edm, villagerIdx);
+    pinMoveSpeed(*edm, villagerIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    const float startGap = (edm->getTransform(monster).position -
+        edm->getTransform(villager).position)
+                               .length();
+    BOOST_REQUIRE_GT(startGap, Behaviors::HOSTILE_ENGAGE_RANGE);
+    const float villagerHealth = edm->getCharacterDataByIndex(villagerIdx).health;
+    runFarSecond(*bgsm);
+
+    const float endGap = (edm->getTransform(monster).position -
+        edm->getTransform(villager).position)
+                             .length();
+    BOOST_CHECK_LT(endGap, startGap);
+    BOOST_CHECK_LE(endGap, Behaviors::HOSTILE_ENGAGE_RANGE);
+    BOOST_CHECK_LT(edm->getCharacterDataByIndex(villagerIdx).health, villagerHealth);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(monster);
+    edm->destroyEntity(villager);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestThreadedCoarseEncounterCommitsOneHit) {
+    initEncounterManagers();
+
+    constexpr size_t kThreadedWorkload = 100;
+    primeBackgroundThreadingDecision(kThreadedWorkload);
+
+    std::vector<EntityHandle> guards;
+    guards.reserve(kThreadedWorkload - 2);
+    for (size_t i = 0; i < kThreadedWorkload - 2; ++i) {
+        EntityHandle guard = VoidLight::spawnNpc(
+            Vector2D(2200.0f, static_cast<float>(i) * 8.0f), "Human", "Guard");
+        BOOST_REQUIRE(guard.isValid());
+        pinMoveSpeed(*edm, edm->getIndex(guard), 0.0f);
+        guards.push_back(guard);
+    }
+
+    EntityHandle monster = VoidLight::spawnMonster(Vector2D(1500.0f, 0.0f), "Goblin", "Scout");
+    EntityHandle villager = VoidLight::spawnNpc(Vector2D(1600.0f, 0.0f), "Human", "Villager");
+    BOOST_REQUIRE(monster.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    const size_t monsterIdx = edm->getIndex(monster);
+    const size_t villagerIdx = edm->getIndex(villager);
+    pinFightMemory(*edm, monsterIdx);
+    pinFightMemory(*edm, villagerIdx);
+    pinMoveSpeed(*edm, monsterIdx, 0.0f);
+    pinMoveSpeed(*edm, villagerIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    const float villagerHealth = edm->getCharacterDataByIndex(villagerIdx).health;
+    const float monsterHealth = edm->getCharacterDataByIndex(monsterIdx).health;
+    runFarSecond(*bgsm);
+
+    BOOST_CHECK(bgsm->getPerfStats().lastWasThreaded);
+    BOOST_CHECK_LT(edm->getCharacterDataByIndex(villagerIdx).health, villagerHealth);
+    BOOST_CHECK(approxEqual(edm->getCharacterDataByIndex(monsterIdx).health, monsterHealth));
+    BOOST_CHECK(!edm->hasKnockback(villagerIdx));
+
+    cleanEncounterManagers();
+    edm->destroyEntity(monster);
+    edm->destroyEntity(villager);
+    for (const EntityHandle& guard : guards) {
+        edm->destroyEntity(guard);
+    }
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHungryWolfCoarseClosesOnDeer) {
+    initEncounterManagers();
+
+    EntityHandle wolf = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1600.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm->getIndex(wolf);
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE(edm->isTrackedActor(wolfIdx));
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfIdx));
+    edm->setNpcNeedPressure(wolfIdx, 1.0f);
+    pinMoveSpeed(*edm, deerIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    const float startDist = Vector2D::distance(
+        edm->getTransform(wolf).position, edm->getTransform(deer).position);
+    BOOST_REQUIRE_GT(startDist, 40.0f);
+    BOOST_REQUIRE_LE(startDist, Behaviors::HOSTILE_ENGAGE_RANGE);
+
+    runFarSecond(*bgsm);
+
+    const float endDist = Vector2D::distance(
+        edm->getTransform(wolf).position, edm->getTransform(deer).position);
+    BOOST_CHECK_LT(endDist, startDist);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(wolf);
+    edm->destroyEntity(deer);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHuntCommitDropsWolfPressure) {
+    initEncounterManagers();
+
+    EntityHandle wolf = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1600.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm->getIndex(wolf);
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfIdx));
+    edm->setNpcNeedPressure(wolfIdx, 1.0f);
+    pinMoveSpeed(*edm, wolfIdx, 0.0f);
+    pinMoveSpeed(*edm, deerIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    const float deerHealth = edm->getCharacterDataByIndex(deerIdx).health;
+    runFarSecond(*bgsm);
+
+    BOOST_CHECK_LT(edm->getCharacterDataByIndex(deerIdx).health, deerHealth);
+    BOOST_CHECK_EQUAL(edm->getNpcNeedPressure(wolfIdx), 0.0f);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(wolf);
+    edm->destroyEntity(deer);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestSatedWolfDoesNotCoarseHuntDeer) {
+    initEncounterManagers();
+
+    EntityHandle wolf = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1600.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm->getIndex(wolf);
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfIdx));
+    edm->setNpcNeedPressure(wolfIdx, 0.0f);
+    pinMoveSpeed(*edm, wolfIdx, 0.0f);
+    pinMoveSpeed(*edm, deerIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    const float deerHealth = edm->getCharacterDataByIndex(deerIdx).health;
+    runFarSecond(*bgsm);
+
+    BOOST_CHECK_EQUAL(edm->getCharacterDataByIndex(deerIdx).health, deerHealth);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(wolf);
+    edm->destroyEntity(deer);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHuntReadyFleeingWolfDoesNotCloseOnDeer) {
+    initEncounterManagers();
+
+    EntityHandle wolf = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1600.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm->getIndex(wolf);
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE(edm->isTrackedActor(wolfIdx));
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfIdx));
+    edm->setNpcNeedPressure(wolfIdx, 1.0f);
+    pinMoveSpeed(*edm, deerIdx, 0.0f);
+
+    auto& memory = edm->getMemoryData(wolfIdx);
+    memory.personality.loyalty = 0.5f;
+    memory.personality.bravery = 0.0f;
+    memory.personality.aggression = 0.5f;
+    memory.emotions.fear = 1.0f;
+    memory.emotions.aggression = 0.0f;
+    memory.selectorCooldown = Behaviors::SELECTOR_COOLDOWN_SECONDS;
+
+    AIManager::Instance().assignBehavior(wolf, "Flee");
+    const BehaviorConfigRef wolfRef = edm->getBehaviorConfigRef(wolfIdx);
+    BOOST_REQUIRE(wolfRef.type == BehaviorType::Flee);
+    VoidLight::FleeStateData& flee = edm->getFleeState(wolfRef.index);
+    flee.hasValidThreat = true;
+    flee.lastThreatPosition = edm->getTransform(deer).position;
+    flee.isFleeing = true;
+
+    forceFarTiers(*bgsm);
+    const float startDist = Vector2D::distance(
+        edm->getTransform(wolf).position, edm->getTransform(deer).position);
+    BOOST_REQUIRE_GT(startDist, 40.0f);
+    BOOST_REQUIRE_LE(startDist, Behaviors::HOSTILE_ENGAGE_RANGE);
+    const float startX = edm->getTransform(wolf).position.getX();
+
+    runFarSecond(*bgsm);
+
+    const float endDist = Vector2D::distance(
+        edm->getTransform(wolf).position, edm->getTransform(deer).position);
+    BOOST_CHECK_GT(endDist, startDist);
+    BOOST_CHECK_LT(edm->getTransform(wolf).position.getX(), startX);
+    BOOST_CHECK_EQUAL(static_cast<int>(edm->getBehaviorConfigRef(wolfIdx).type),
+        static_cast<int>(BehaviorType::Flee));
+
+    cleanEncounterManagers();
+    edm->destroyEntity(wolf);
+    edm->destroyEntity(deer);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestNonPredatorAnimalHasNoNeedOnCoarseStep) {
+    initEncounterManagers();
+
+    ActorIdentitySpec deerSpec{};
+    EntityHandle deer = edm->createAnimal(Vector2D(1500.0f, 0.0f), "Deer", "Adult",
+        Sex::Unknown, 0xFF, deerSpec);
+    BOOST_REQUIRE(deer.isValid());
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE(edm->isTrackedActor(deerIdx));
+    BOOST_REQUIRE(!edm->hasNpcNeed(deerIdx));
+
+    forceFarTiers(*bgsm);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(deer).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+    for (int i = 0; i < 3; ++i) {
+        runFarSecond(*bgsm);
+    }
+
+    BOOST_CHECK(!edm->hasNpcNeed(deerIdx));
+    BOOST_CHECK_EQUAL(edm->getNpcNeedPressure(deerIdx), 0.0f);
+    BOOST_CHECK(edm->getBehaviorConfigRef(deerIdx).type != BehaviorType::Forage);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(deer);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestCoarseHungryWolfConsumesFreshDeerDeath) {
+    initEncounterManagers();
+
+    EntityHandle wolf = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1600.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm->getIndex(wolf);
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfIdx));
+    edm->setNpcNeedPressure(wolfIdx, 1.0f);
+    pinMoveSpeed(*edm, wolfIdx, 0.0f);
+    const size_t droppedBefore = edm->getEntityCount(EntityKind::DroppedItem);
+
+    Player player;
+    const EntityHandle playerHandle = player.getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, deer, 10000.0f);
+    EventManager::Instance().dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(hit->wasLethal());
+    edm->processDestructionQueue();
+    BOOST_REQUIRE(!edm->deathRecords().empty());
+
+    forceFarTiers(*bgsm);
+    runFarSecond(*bgsm);
+
+    BOOST_CHECK_EQUAL(edm->getNpcNeedPressure(wolfIdx), 0.0f);
+    BOOST_CHECK_EQUAL(edm->getEntityCount(EntityKind::DroppedItem), droppedBefore);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(wolf);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestTwoCoarseHungryWolvesConsumeOneDeerDeath) {
+    initEncounterManagers();
+
+    constexpr size_t kThreadedWorkload = 100;
+    primeBackgroundThreadingDecision(kThreadedWorkload);
+
+    std::vector<EntityHandle> guards;
+    guards.reserve(kThreadedWorkload - 2);
+    for (size_t i = 0; i < kThreadedWorkload - 2; ++i) {
+        EntityHandle guard = VoidLight::spawnNpc(
+            Vector2D(2200.0f, static_cast<float>(i) * 8.0f), "Human", "Guard");
+        BOOST_REQUIRE(guard.isValid());
+        pinMoveSpeed(*edm, edm->getIndex(guard), 0.0f);
+        guards.push_back(guard);
+    }
+
+    EntityHandle wolfA = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle wolfB = VoidLight::spawnAnimal(Vector2D(1550.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1600.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolfA.isValid());
+    BOOST_REQUIRE(wolfB.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfAIdx = edm->getIndex(wolfA);
+    const size_t wolfBIdx = edm->getIndex(wolfB);
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfAIdx));
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfBIdx));
+    edm->setNpcNeedPressure(wolfAIdx, 1.0f);
+    edm->setNpcNeedPressure(wolfBIdx, 1.0f);
+    pinMoveSpeed(*edm, wolfAIdx, 0.0f);
+    pinMoveSpeed(*edm, wolfBIdx, 0.0f);
+    const size_t droppedBefore = edm->getEntityCount(EntityKind::DroppedItem);
+
+    Player player;
+    const EntityHandle playerHandle = player.getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, deer, 10000.0f);
+    EventManager::Instance().dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(hit->wasLethal());
+    edm->processDestructionQueue();
+    BOOST_REQUIRE(!edm->deathRecords().empty());
+
+    forceFarTiers(*bgsm);
+    runFarSecond(*bgsm);
+
+    BOOST_CHECK(bgsm->getPerfStats().lastWasThreaded);
+    const float pressureA = edm->getNpcNeedPressure(wolfAIdx);
+    const float pressureB = edm->getNpcNeedPressure(wolfBIdx);
+    const bool aSated = pressureA == 0.0f;
+    const bool bSated = pressureB == 0.0f;
+    BOOST_CHECK(aSated != bSated);
+    if (aSated) {
+        BOOST_CHECK_GE(pressureB, Behaviors::FORAGE_ENTER_THRESHOLD);
+    } else {
+        BOOST_CHECK_GE(pressureA, Behaviors::FORAGE_ENTER_THRESHOLD);
+    }
+    BOOST_CHECK(edm->deathRecords().empty());
+    BOOST_CHECK_EQUAL(edm->getEntityCount(EntityKind::DroppedItem), droppedBefore);
+
+    cleanEncounterManagers();
+    edm->destroyEntity(wolfA);
+    edm->destroyEntity(wolfB);
+    for (const EntityHandle& guard : guards) {
+        edm->destroyEntity(guard);
+    }
+    edm->processDestructionQueue();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

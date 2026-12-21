@@ -392,7 +392,15 @@ bool tryAcquireTarget(BehaviorContext& ctx, VoidLight::AttackStateData& attack,
     }
 
     if (!bestTarget.isValid()) {
-        return false;
+        EntityHandle prey{};
+        Vector2D preyPos{};
+        if (!Behaviors::acquireHuntPrey(ctx, config.attackRange, prey, preyPos)) {
+            return false;
+        }
+        attack.hasTarget = true;
+        ctx.memoryData.lastTarget = prey;
+        targetPos = preyPos;
+        return true;
     }
 
     attack.hasTarget = true;
@@ -858,11 +866,11 @@ void executeAttack(BehaviorContext& ctx, const VoidLight::AttackBehaviorConfig& 
     if (!hasTarget && ctx.memoryData.lastTarget.isValid()) {
         size_t targetIdx = edm.getIndex(ctx.memoryData.lastTarget);
         if (targetIdx != SIZE_MAX && edm.getHotDataByIndex(targetIdx).isAlive()) {
-            if (Behaviors::shouldKeepCombatTarget(ctx, targetIdx, ctx.memoryData.lastTarget)) {
+            if (Behaviors::shouldKeepCombatTarget(ctx, targetIdx, ctx.memoryData.lastTarget) ||
+                Behaviors::keepHuntTarget(ctx, targetIdx)) {
                 targetPos = edm.getHotDataByIndex(targetIdx).transform.position;
                 hasTarget = true;
             } else {
-                // De-escalated (standing or stance no longer Hostile): drop it.
                 ctx.memoryData.lastTarget = EntityHandle{};
             }
         }

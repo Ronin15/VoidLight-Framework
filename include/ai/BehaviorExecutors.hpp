@@ -27,13 +27,14 @@
 #include "ai/BehaviorCommonState.hpp" // For BehaviorData, PathData
 #include "ai/BehaviorConfig.hpp"
 #include "ai/BehaviorStateData.hpp"
+#include "ai/CreatureNeed.hpp"
 #include "ai/EnvironmentModifiers.hpp"
 #include "ai/FactionStance.hpp"
 #include "managers/EntityDataTypes.hpp" // For TransformData, EntityHotData, CharacterData, KnockbackData, NPCMemoryData
 #include "managers/EventManager.hpp" // For EventManager::DeferredEvent
 #include "managers/SparseSidecar.hpp" // For SparseSidecar<KnockbackData>, SparseSidecar<NpcNeedData>
 #include "world/HarvestCommit.hpp" // For HARVEST_RANGE (shared forage reach)
-#include "world/WorldData.hpp" // For VILLAGE_RADIUS, TILE_SIZE (merchant forage leash)
+#include "world/HarvestRespawn.hpp"
 #include <array>
 #include <cstdint>
 #include <span>
@@ -88,6 +89,27 @@ private:
         const float last = static_cast<float>(count - 1);
         return cell >= last ? count - 1 : static_cast<uint32_t>(cell);
     }
+};
+
+/**
+ * @brief Published settlement destination for scarcity relocation
+ *
+ * Built on the main thread by AIManager from WorldManager::copySettlements.
+ * Pixel center is (centerTile + 0.5) * TILE_SIZE. Workers read the span only.
+ */
+struct ScarcitySettlementCenter {
+    uint32_t id{0};
+    Vector2D center{};
+};
+
+/**
+ * @brief Published stocked harvestable-snapshot cluster for scarcity relocation
+ *
+ * A snapshot cell with at least SCARCITY_THRESHOLD available nodes. centroid is
+ * the mean of that cell's entries. Workers read the span only.
+ */
+struct ScarcityCluster {
+    Vector2D centroid{};
 };
 
 /**
@@ -154,6 +176,13 @@ struct BehaviorContext {
     // Read-only harvestable snapshot (main-thread built, immutable while batches run).
     HarvestableSnapshotView harvestables{};
 
+    // Published scarcity relocation views. Empty by default so existing test
+    // constructors still compile. Direct-context tests that need relocation
+    // must publish first or fill these views.
+    std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceAreas{};
+    std::span<const ScarcitySettlementCenter> settlementCenters{};
+    std::span<const ScarcityCluster> scarcityClusters{};
+
     BehaviorContext(TransformData& t, EntityHotData& h, EntityHandle::IDType id, size_t idx, float dt,
         EntityHandle pHandle, const Vector2D& pPos, const Vector2D& pVel, bool pValid,
         BehaviorData& bData, PathData* pData, NPCMemoryData& mData,
@@ -166,8 +195,11 @@ struct BehaviorContext {
         SparseSidecar<KnockbackData>& kbSidecar,
         SparseSidecar<NpcNeedData>& needSidecar,
         EnvironmentSnapshot env = {},
-        const HarvestableSnapshotView& harvestableView = {})
-        : transform(t), hotData(h), entityId(id), edmIndex(idx), deltaTime(dt), playerHandle(pHandle), playerPosition(pPos), playerVelocity(pVel), playerValid(pValid), sharedState(bData), pathData(pData), memoryData(mData), characterData(cData), worldMinX(wMinX), worldMinY(wMinY), worldMaxX(wMaxX), worldMaxY(wMaxY), worldBoundsValid(wBoundsValid), gameTime(gTime), factionStanceRow(stanceRow), hostileTowardPlayer(hostileTowardPlayerFlag), hasHostileInRow(hostileInRow), knockback(kbSidecar), needs(needSidecar), envSnapshot(env), harvestables(harvestableView) {
+        const HarvestableSnapshotView& harvestableView = {},
+        std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceView = {},
+        std::span<const ScarcitySettlementCenter> settlementView = {},
+        std::span<const ScarcityCluster> clusterView = {})
+        : transform(t), hotData(h), entityId(id), edmIndex(idx), deltaTime(dt), playerHandle(pHandle), playerPosition(pPos), playerVelocity(pVel), playerValid(pValid), sharedState(bData), pathData(pData), memoryData(mData), characterData(cData), worldMinX(wMinX), worldMinY(wMinY), worldMaxX(wMaxX), worldMaxY(wMaxY), worldBoundsValid(wBoundsValid), gameTime(gTime), factionStanceRow(stanceRow), hostileTowardPlayer(hostileTowardPlayerFlag), hasHostileInRow(hostileInRow), knockback(kbSidecar), needs(needSidecar), envSnapshot(env), harvestables(harvestableView), scarceAreas(scarceView), settlementCenters(settlementView), scarcityClusters(clusterView) {
     }
 };
 
@@ -228,28 +260,8 @@ constexpr float COMBAT_TIMEOUT_SECONDS = 5.0f;
 // by ctx.envSnapshot.detectionScale; nothing acquires beyond that range.
 constexpr float HOSTILE_ENGAGE_RANGE = 250.0f;
 
-// Survival need policy (civilian Idle/Wander NPCs). EDM stores NpcNeedData only.
-// Need pressure growth per second; reaches the forage threshold after ~126 s.
-inline constexpr float NEED_PRESSURE_PER_SECOND = 1.0f / 180.0f;
-// Pressure at which Idle/Wander consider switching to Forage.
-inline constexpr float FORAGE_ENTER_THRESHOLD = 0.7f;
-// Base retry cooldown (s) after a failed forage attempt; doubles per failure.
-inline constexpr float FORAGE_RETRY_COOLDOWN = 15.0f;
-// Backoff cap: FORAGE_RETRY_COOLDOWN << 4 = 240 s.
-inline constexpr uint8_t FORAGE_MAX_BACKOFF_SHIFT = 4;
-// Arrival tolerance for a stalled forager and the main-thread commit reach check.
-inline constexpr float FORAGE_STALL_REACH = 1.5f * VoidLight::HarvestCommit::HARVEST_RANGE;
-// Rejected commits / far stalls one Forage episode tolerates before it backs off
-// and returns to its origin role.
-inline constexpr uint8_t FORAGE_MAX_FAILED_ATTEMPTS = 3;
-// New need entries start with up to this many seconds of pressure (deterministic
-// per entity) so NPCs created together do not reach the threshold on one frame.
-inline constexpr float NEED_ENTRY_STAGGER_SECONDS = 30.0f;
-// Merchants forage only within this distance of their need-entry home anchor
-// (px): one settlement radius (VILLAGE_RADIUS 12 tiles * TILE_SIZE 32 = 384).
-// Other roles are unleashed (0).
-inline constexpr float MERCHANT_FORAGE_LEASH_RADIUS =
-    static_cast<float>(VoidLight::VILLAGE_RADIUS) * VoidLight::TILE_SIZE;
+[[nodiscard]] bool coarseFleeBeatsAttack(const NPCMemoryData& memory,
+    const CharacterData& character, float cautionScale);
 
 // Slice 7 autonomous selector (cross-behavior preemption in the fused loop).
 inline constexpr float SELECTOR_HYSTERESIS = 0.15f;
@@ -271,6 +283,15 @@ inline constexpr float FEAR_CONTAGION_RATE = 0.5f;
  */
 [[nodiscard]] float scaleEmotionDelta(const PersonalityTraits& personality,
     float classResilience, float rawDelta);
+
+/**
+ * @brief Raw social emotion deltas for Trade/Gift/Help/Theft/Greeting/Insult.
+ *
+ * interactionType matches AIManager::SocialInteractionType ordinals.
+ * AIManager scales the result with scaleEmotionDelta before modifyEmotions.
+ */
+void rawSocialEmotionDeltas(uint8_t interactionType, float value, float& aggression,
+    float& fear, float& curiosity, float& suspicion);
 
 /**
  * @brief Pull allied fear onto this creature (worker-safe, own memory only).
@@ -298,30 +319,6 @@ void applyFearContagion(size_t edmIndex, float effectiveDt);
  */
 void pushFearContagionToHibernated(std::span<const size_t> sources, float effectiveDt,
     uint64_t frameCounter, bool staggerActive);
-
-/**
- * @brief Initialize a newly created need entry (main thread)
- *
- * Seeds pressure with a deterministic per-entity offset of up to
- * NEED_ENTRY_STAGGER_SECONDS of growth, so a batch of NPCs created on the same
- * frame crosses FORAGE_ENTER_THRESHOLD spread over that window. Stores `home`
- * as the forage leash anchor and sets leashRadius to
- * MERCHANT_FORAGE_LEASH_RADIUS for merchants (CharacterData::isMerchant()),
- * 0 (unleashed) otherwise.
- */
-void seedNeed(NpcNeedData& need, EntityHandle::IDType entityId, const Vector2D& home,
-    const CharacterData& charData);
-
-/**
- * @brief Abandon a Forage episode whose yield cannot fit the inventory (main thread)
- *
- * Called by AIManager::commitQueuedHarvests() when consumeForHarvest cannot
- * free the yield, before any depletion. A capacity miss that sheds successfully
- * commits instead. Sets the retry cooldown to the backoff cap
- * (FORAGE_RETRY_COOLDOWN << FORAGE_MAX_BACKOFF_SHIFT), counts a failure, and
- * restores the assign-time home role via restoreHomeRole. Pressure is not reset.
- */
-void abandonForageInventoryFull(size_t edmIndex, NpcNeedData& need);
 
 /**
  * @brief Shed Material so a pending harvest yield can fit (main thread)
@@ -362,18 +359,11 @@ void abandonForageInventoryFull(size_t edmIndex, NpcNeedData& need);
 void tickSelectorCooldown(NPCMemoryData& memory, float dt);
 
 /**
- * @brief True when the Slice 6 forage candidate filter finds a node in range.
+ * @brief Restore the scheduled home role/config (Slice 7 Forage exit owner).
  *
- * Same filter as shouldStartForage / Forage Searching (SCARCITY_RADIUS, reserve,
- * leash). Requires a need entry on ctx.
- */
-[[nodiscard]] bool hasForageCandidate(const BehaviorContext& ctx);
-
-/**
- * @brief Restore the assign-time home role/config (Slice 7 Forage exit owner).
- *
- * Enqueues switchBehavior with AIManager::getHomeConfig. Falls back to
- * need.returnBehavior when homeRole is None / no storage, else Idle default.
+ * Enqueues switchBehavior with scheduledHomeConfig for the published period.
+ * Falls back to need.returnBehavior when homeRole is None / no storage, else
+ * Idle default.
  */
 void restoreHomeRole(size_t edmIndex);
 
@@ -388,32 +378,6 @@ void restoreHomeRole(size_t edmIndex);
  * @return true if a transition was enqueued
  */
 [[nodiscard]] bool selectBehaviorIfNeeded(BehaviorContext& ctx);
-
-/**
- * @brief Advance an NPC's survival need by one tick (worker-safe, own entry only)
- *
- * Grows pressure by NEED_PRESSURE_PER_SECOND * dt (clamped to 1) and counts the
- * retry cooldown down. Never switches behavior; Forage entry is decided inside
- * the Idle/Wander executors.
- */
-void tickNeed(NpcNeedData& need, float deltaTime);
-
-/**
- * @brief Decide whether an Idle/Wander civilian should start foraging (worker-safe)
- *
- * Requires a need entry with pressure >= FORAGE_ENTER_THRESHOLD and no active
- * retry cooldown. Looks for a candidate in ctx.harvestables within
- * HarvestCommit::SCARCITY_RADIUS that keeps at least NPC_HARVEST_RESERVE other
- * nodes within SCARCITY_RADIUS of itself (the same rule HarvestCommit enforces)
- * and, for a leashed need entry, lies within leashRadius of need.home.
- * With a candidate it records currentType as the need's returnBehavior and
- * enqueues a switch to Forage. Otherwise it applies the exponential retry
- * backoff so an exhausted area does not cause Forage churn.
- * @param ctx Behavior context of the executing NPC
- * @param currentType Behavior to resume after foraging (Idle or Wander)
- * @return true if a switch to Forage was enqueued (caller should return)
- */
-bool shouldStartForage(BehaviorContext& ctx, BehaviorType currentType);
 
 /**
  * @brief Nearest snapshot harvestable that passes the forage filter.

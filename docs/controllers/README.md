@@ -2,7 +2,7 @@
 
 ## Overview
 
-Controllers are state-scoped helpers owned by `ControllerRegistry`. They do not own global data. They coordinate player actions, event subscriptions, and UI-facing state for a single GameState.
+A controller is a named gameplay domain. It owns that domain's logic and the named items registered to that domain. Controllers do not own global data. That data lives in EDM. `ControllerRegistry` holds the domains a GameState selected. The state adds the controllers it needs in `enter()` and clears them in `exit()`.
 
 Current controller families:
 
@@ -53,7 +53,8 @@ bool GamePlayState::exit() {
 ## Rules
 
 - Controllers may subscribe to events, but GameStates still own overall teardown order.
-- Controllers should not become shadow managers or alternate data stores.
+- A controller owns its domain logic and that domain's named-item registry. Controllers do not own global data. That data lives in EDM.
+- A new named item registers on the domain that owns it. A state does not reimplement that domain.
 - Controllers must not directly mutate AI behavior state in EDM. Queue behavior messages instead.
 - UI-facing values are fine, but GameStates should remain responsible for deciding when and how to render UI. Reusable gameplay HUD flow (vitals, target, hotbar, harvest widget) belongs on `HudController`; session chrome stays on the state.
 - Render-focused controllers such as `ResourceRenderController` live in `controllers/render/`; state-owned render helpers should still follow the same registry lifecycle when they are registry-managed.

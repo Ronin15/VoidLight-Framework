@@ -217,7 +217,7 @@ headless/remote sessions give meaningless swapchain numbers.
 grep -E '^=== |Platform:|Build:|SIMD Time:|Scalar Time:|Speedup:|Status:' test_results/simd_benchmark_current.txt
 grep 'Detected SIMD:' test_results/simd_benchmark_current.txt
 ```
-Operations: AI distance calculation, collision bounds expansion, collision layer mask
+Operations: AI movement integration, collision AABB overlap, collision layer mask
 filtering, particle physics update. Platform strings: `AVX2 (x86-64)`, `SSE2 (x86-64)`,
 `NEON (ARM64)`, `Scalar (no SIMD)`.
 
@@ -314,8 +314,8 @@ The severity table in SKILL.md applies to every % comparison. Additional rules:
   collision semantics changed — report it as a scope change, not a perf delta.
 - **Pathfinding:** Any `Completed` short of the batch size is blocking.
 - **SIMD:** Debug builds lack optimisation, so SIMD slower than scalar in Debug is
-  expected. In Release, speedup <1.0x for AI distance or particle physics is blocking.
-  `Scalar (no SIMD)` platform is blocking in any build.
+  expected. In Release, speedup <1.0x for AI movement, collision AABB overlap, or
+  particle physics is blocking. `Scalar (no SIMD)` platform is blocking in any build.
 - **Integrated:** The bench's own `Result: FAIL` (realistic simulation) or a failed
   sustained-degradation check is blocking; P95/P99 over target, coordination-overhead
   FAIL, or max sustainable Active NPCs dropping >15% is at least a warning.

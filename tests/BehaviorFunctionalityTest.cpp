@@ -19,6 +19,7 @@
 #include "ai/AICommandBus.hpp"
 #include "ai/BehaviorExecutors.hpp"
 #include "ai/EnvironmentModifiers.hpp"
+#include "ai/KinFollow.hpp"
 #include "core/ThreadSystem.hpp"
 #include "controllers/world/HarvestController.hpp"
 #include "entities/Player.hpp"
@@ -30,6 +31,8 @@
 #include "events/TimeEvent.hpp"
 #include "events/WeatherEvent.hpp"
 #include "world/HarvestCommit.hpp"
+#include "world/HarvestRespawn.hpp"
+#include "world/NpcSpawn.hpp"
 #include "world/WorldData.hpp"
 #include <algorithm>
 #include <array>
@@ -707,6 +710,7 @@ BOOST_AUTO_TEST_CASE(ForageScarcityReturnsToRole) {
     BOOST_CHECK_GT(needOf(villager).failCount, 0u);
     BOOST_CHECK_GT(needOf(villager).retryCooldown, 0.0f);
     BOOST_CHECK(!isDepleted(other));
+    BOOST_CHECK_EQUAL(needOf(villager).scarcityGoalActive, 0u);
 }
 
 BOOST_AUTO_TEST_CASE(ForageHighLoyaltyWaitsForScarcityExit) {
@@ -1741,6 +1745,16 @@ std::shared_ptr<TestNPC> spawnHostileNear(EntityHandle forager, const Vector2D& 
     return hostile;
 }
 
+// setGameHour advances total game seconds. A multi-hour jump exceeds
+// STANCE_RECOVERY_QUIET_GAME_SECONDS, so the next AI update steps an armed
+// Hostile cell toward Neutral. Re-arm after each hour change so detection-scale
+// cases still see a Hostile pair. Same-value setStance does not restamp.
+void rearmHostileStance() {
+    auto& ai = AIManager::Instance();
+    ai.setStance(1, 2, FactionStance::Neutral);
+    ai.setStance(1, 2, FactionStance::Hostile);
+}
+
 void checkEngagedWithoutHarvest(ForageTestFixture& fixture, const EngageSetup& setup,
     EntityHandle hostile, int oreBefore) {
     auto& edm = EntityDataManager::Instance();
@@ -1964,15 +1978,20 @@ BOOST_AUTO_TEST_CASE(ForageReengageRespectsDetectionScale) {
     static_assert(GAP < Behaviors::HOSTILE_ENGAGE_RANGE);
 
     GameTimeManager::Instance().setGameHour(22.0f);
+    rearmHostileStance();
+    BOOST_REQUIRE(AIManager::Instance().getStance(1, 2) == FactionStance::Hostile);
     // Behind the forager (it moves +x toward its node), so the gap only grows.
     const auto hostile = spawnHostileNear(setup.forager, Vector2D(-GAP, 0.0f));
     for (int i = 0; i < 3; ++i) {
         step();
         BOOST_REQUIRE(behaviorOf(setup.forager) == BehaviorType::Forage);
+        BOOST_REQUIRE(AIManager::Instance().getStance(1, 2) == FactionStance::Hostile);
     }
     BOOST_CHECK(edm.getMemoryData(foragerIdx).lastTarget != hostile->getHandle());
 
     GameTimeManager::Instance().setGameHour(12.0f);
+    rearmHostileStance();
+    BOOST_REQUIRE(AIManager::Instance().getStance(1, 2) == FactionStance::Hostile);
     hostile->setPosition(edm.getTransformByIndex(foragerIdx).position + Vector2D(-GAP, 0.0f));
     for (int i = 0; i < 3 && behaviorOf(setup.forager) == BehaviorType::Forage; ++i) {
         step();
@@ -3223,6 +3242,59 @@ BOOST_AUTO_TEST_CASE(TestChaseDoesNotEngageNeutralDeerPlayerInRange) {
         BOOST_CHECK(edm.getBehaviorConfigRef(deerIdx).type == BehaviorType::Chase);
     }
     BOOST_CHECK(edm.getMemoryData(deerIdx).lastTarget != playerEntity->getHandle());
+}
+
+BOOST_AUTO_TEST_CASE(TestKillingDeerWitnessesNearbyDeerOnly) {
+    auto& edm = EntityDataManager::Instance();
+    auto& aiMgr = AIManager::Instance();
+    auto& eventMgr = EventManager::Instance();
+
+    const EntityHandle playerHandle = playerEntity->getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    aiMgr.setPlayerHandle(playerHandle);
+
+    // Far from the fixture guards. Nearby deer is inside the witness radius;
+    // far deer is beyond it.
+    const Vector2D origin(1600.0f, 1600.0f);
+    const EntityHandle victimDeer = edm.createAnimal(origin, "Deer", "Adult");
+    const EntityHandle nearbyDeer =
+        edm.createAnimal(origin + Vector2D(40.0f, 0.0f), "Deer", "Adult");
+    const EntityHandle farDeer = edm.createAnimal(
+        origin + Vector2D(AIManager::PLAYER_INCIDENT_WITNESS_RADIUS + 50.0f, 0.0f),
+        "Deer", "Adult");
+    const EntityHandle nearbyWolf =
+        edm.createAnimal(origin + Vector2D(0.0f, 40.0f), "Wolf", "Adult");
+    const EntityHandle warrior = edm.createNPCWithRaceClass(
+        origin + Vector2D(80.0f, 0.0f), "Human", "Warrior");
+    BOOST_REQUIRE(victimDeer.isValid());
+    BOOST_REQUIRE(nearbyDeer.isValid());
+    BOOST_REQUIRE(farDeer.isValid());
+    BOOST_REQUIRE(nearbyWolf.isValid());
+    BOOST_REQUIRE(warrior.isValid());
+
+    const size_t victimIdx = edm.getIndex(victimDeer);
+    const size_t nearbyDeerIdx = edm.getIndex(nearbyDeer);
+    const size_t farDeerIdx = edm.getIndex(farDeer);
+    const size_t nearbyWolfIdx = edm.getIndex(nearbyWolf);
+    BOOST_REQUIRE(victimIdx != SIZE_MAX);
+    BOOST_REQUIRE(nearbyDeerIdx != SIZE_MAX);
+    BOOST_REQUIRE(farDeerIdx != SIZE_MAX);
+    BOOST_REQUIRE(nearbyWolfIdx != SIZE_MAX);
+
+    auto& victimChar = edm.getCharacterDataByIndex(victimIdx);
+    victimChar.health = 5.0f;
+    victimChar.armorDefense = 0.0f;
+    auto damage = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, victimDeer, 50.0f);
+    eventMgr.dispatchEvent(damage, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(damage->wasLethal());
+
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(nearbyDeerIdx),
+        AIManager::PLAYER_STANDING_KILL_DELTA / 2);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(farDeerIdx), 0);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerCreatureScore(nearbyWolfIdx),
+        AIManager::PLAYER_STANDING_HOSTILE_AT);
+    BOOST_CHECK_EQUAL(aiMgr.getPlayerStanding(playerHandle, 1), 0);
 }
 
 BOOST_AUTO_TEST_CASE(TestMonsterDefaultFactionEngagesHumanoid) {
@@ -6232,6 +6304,1609 @@ BOOST_AUTO_TEST_CASE(TestHibernatedNeighborReceivesFearAndStaysHibernated) {
 
     destroyNpc(edm, source);
     destroyNpc(edm, receiver);
+}
+
+BOOST_AUTO_TEST_CASE(TestCoarseEncounterDoesNotCallExecuteOrPath) {
+    auto& edm = EntityDataManager::Instance();
+    auto& bgsm = BackgroundSimulationManager::Instance();
+
+    EntityHandle monster = VoidLight::spawnMonster(Vector2D(1500.0f, 200.0f), "Goblin", "Scout");
+    EntityHandle villager = VoidLight::spawnNpc(Vector2D(1600.0f, 200.0f), "Human", "Villager");
+    BOOST_REQUIRE(monster.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    const size_t monsterIdx = edm.getIndex(monster);
+    const size_t villagerIdx = edm.getIndex(villager);
+    edm.getCharacterDataByIndex(monsterIdx).moveSpeed = 0.0f;
+    edm.getCharacterDataByIndex(villagerIdx).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(monsterIdx)) {
+        edm.getBehaviorData(monsterIdx).moveSpeed = 0.0f;
+    }
+    if (edm.hasBehaviorData(villagerIdx)) {
+        edm.getBehaviorData(villagerIdx).moveSpeed = 0.0f;
+    }
+    auto& monsterMem = edm.getMemoryData(monsterIdx);
+    monsterMem.personality.aggression = 0.9f;
+    monsterMem.personality.bravery = 0.9f;
+    monsterMem.emotions.fear = 0.0f;
+    auto& villagerMem = edm.getMemoryData(villagerIdx);
+    villagerMem.personality.aggression = 0.9f;
+    villagerMem.personality.bravery = 0.9f;
+    villagerMem.emotions.fear = 0.0f;
+
+    bgsm.setActiveRadius(500.0f);
+    bgsm.setBackgroundRadius(1000.0f);
+    bgsm.invalidateTiers();
+    bgsm.update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm.getHotData(monster).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    std::vector<EventManager::DeferredEvent> damageEvents;
+    Behaviors::collectDeferredDamageEvents(damageEvents);
+    damageEvents.clear();
+
+    const float villagerHealth = edm.getCharacterDataByIndex(villagerIdx).health;
+    bgsm.update(Vector2D(0.0f, 0.0f), 1.0f);
+
+    BOOST_CHECK_LT(edm.getCharacterDataByIndex(villagerIdx).health, villagerHealth);
+    BOOST_CHECK(!edm.getPathData(monsterIdx).hasPath);
+    BOOST_CHECK(!edm.getPathData(villagerIdx).hasPath);
+    BOOST_CHECK_EQUAL(edm.getPathData(monsterIdx).pathRequestPending.load(), 0);
+    BOOST_CHECK_EQUAL(edm.getPathData(villagerIdx).pathRequestPending.load(), 0);
+    Behaviors::collectDeferredDamageEvents(damageEvents);
+    BOOST_CHECK(damageEvents.empty());
+
+    edm.destroyEntity(monster);
+    edm.destroyEntity(villager);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_FIXTURE_TEST_SUITE(CreatureHungerTests, BehaviorTestFixture)
+
+BOOST_AUTO_TEST_CASE(TestPredatorAnimalGetsNeedDeerDoesNot) {
+    auto& edm = EntityDataManager::Instance();
+
+    const EntityHandle wolf = edm.createAnimal(Vector2D(200.0f, 200.0f), "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(Vector2D(240.0f, 200.0f), "Deer", "Adult");
+    const EntityHandle goblin = edm.createMonster(Vector2D(280.0f, 200.0f), "Goblin", "Scout");
+    const EntityHandle villager =
+        edm.createNPCWithRaceClass(Vector2D(320.0f, 200.0f), "Human", "Villager");
+    const EntityHandle alpha = edm.createAnimal(Vector2D(360.0f, 200.0f), "Wolf", "Alpha");
+    const EntityHandle pup = edm.createAnimal(Vector2D(400.0f, 200.0f), "Wolf", "Pup");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    BOOST_REQUIRE(goblin.isValid());
+    BOOST_REQUIRE(villager.isValid());
+    BOOST_REQUIRE(alpha.isValid());
+    BOOST_REQUIRE(pup.isValid());
+
+    BOOST_CHECK(edm.hasNpcNeed(edm.getIndex(wolf)));
+    BOOST_CHECK(!edm.hasNpcNeed(edm.getIndex(deer)));
+    BOOST_CHECK(!edm.hasNpcNeed(edm.getIndex(goblin)));
+    BOOST_CHECK(!Behaviors::creatureHunts(edm.getIndex(goblin)));
+    BOOST_CHECK(edm.hasNpcNeed(edm.getIndex(villager)));
+    BOOST_CHECK(edm.hasNpcNeed(edm.getIndex(alpha)));
+    BOOST_CHECK(edm.hasNpcNeed(edm.getIndex(pup)));
+    BOOST_CHECK_EQUAL(static_cast<int>(edm.getBehaviorConfigRef(edm.getIndex(alpha)).type),
+        static_cast<int>(BehaviorType::Guard));
+    BOOST_CHECK_EQUAL(static_cast<int>(edm.getBehaviorConfigRef(edm.getIndex(pup)).type),
+        static_cast<int>(BehaviorType::Follow));
+
+    edm.destroyEntity(wolf);
+    edm.destroyEntity(deer);
+    edm.destroyEntity(goblin);
+    edm.destroyEntity(villager);
+    edm.destroyEntity(alpha);
+    edm.destroyEntity(pup);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHuntsMonsterGetsNeed) {
+    auto& edm = EntityDataManager::Instance();
+    const MonsterTypeInfo* goblinType = edm.getMonsterTypeInfo("Goblin");
+    BOOST_REQUIRE(goblinType != nullptr);
+    BOOST_REQUIRE(!goblinType->hunts);
+
+    const_cast<MonsterTypeInfo*>(goblinType)->hunts = true;
+    const EntityHandle goblin = edm.createMonster(Vector2D(280.0f, 200.0f), "Goblin", "Scout");
+    const bool goblinValid = goblin.isValid();
+    const size_t goblinIdx = goblinValid ? edm.getIndex(goblin) : SIZE_MAX;
+    const bool huntsNow = goblinValid && Behaviors::creatureHunts(goblinIdx);
+    const bool hasNeed = goblinValid && edm.hasNpcNeed(goblinIdx);
+    const_cast<MonsterTypeInfo*>(goblinType)->hunts = false;
+    BOOST_REQUIRE(goblinValid);
+    BOOST_CHECK(huntsNow);
+    BOOST_CHECK(hasNeed);
+
+    edm.destroyEntity(goblin);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHungryWolfSelectsAttackAgainstDeerInRange) {
+    auto& edm = EntityDataManager::Instance();
+    playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+    AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+
+    const Vector2D wolfPos(200.0f, 200.0f);
+    const Vector2D deerPos(300.0f, 200.0f);
+    const EntityHandle wolf = VoidLight::spawnAnimal(wolfPos, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerPos, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE(edm.hasNpcNeed(wolfIdx));
+    BOOST_REQUIRE(!edm.hasNpcNeed(deerIdx));
+    edm.setNpcNeedPressure(wolfIdx, 1.0f);
+    auto& huntMemory = edm.getMemoryData(wolfIdx);
+    huntMemory.personality.loyalty = 0.5f;
+    huntMemory.personality.bravery = 0.5f;
+    huntMemory.emotions.fear = 0.0f;
+    edm.getCharacterDataByIndex(wolfIdx).moveSpeed = 0.0f;
+    edm.getCharacterDataByIndex(deerIdx).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(wolfIdx)) {
+        edm.getBehaviorData(wolfIdx).moveSpeed = 0.0f;
+    }
+    if (edm.hasBehaviorData(deerIdx)) {
+        edm.getBehaviorData(deerIdx).moveSpeed = 0.0f;
+    }
+
+    bool sawAttack = false;
+    for (int frame = 0; frame < 24; ++frame) {
+        updateAI(0.1f, wolfPos);
+        if (edm.getBehaviorConfigRef(wolfIdx).type == BehaviorType::Attack) {
+            sawAttack = true;
+            break;
+        }
+    }
+    if (sawAttack) {
+        updateAI(0.1f, wolfPos);
+    }
+
+    BOOST_CHECK(sawAttack);
+    BOOST_CHECK(edm.getBehaviorConfigRef(wolfIdx).type != BehaviorType::Forage);
+    const auto wolfRef = edm.getBehaviorConfigRef(wolfIdx);
+    const bool attackHasTarget = wolfRef.type == BehaviorType::Attack &&
+        edm.getAttackState(wolfRef.index).hasTarget;
+    BOOST_CHECK(edm.getMemoryData(wolfIdx).lastTarget == deer || attackHasTarget);
+
+    edm.destroyEntity(wolf);
+    edm.destroyEntity(deer);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestSatedWolfDoesNotHuntDeer) {
+    auto& edm = EntityDataManager::Instance();
+    playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+    AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+
+    const Vector2D wolfPos(200.0f, 200.0f);
+    const Vector2D deerPos(300.0f, 200.0f);
+    const EntityHandle wolf = VoidLight::spawnAnimal(wolfPos, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerPos, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE(edm.hasNpcNeed(wolfIdx));
+    edm.setNpcNeedPressure(wolfIdx, 0.0f);
+    auto& satedMemory = edm.getMemoryData(wolfIdx);
+    satedMemory.personality.loyalty = 0.5f;
+    satedMemory.personality.bravery = 0.5f;
+    satedMemory.emotions.fear = 0.0f;
+    edm.getCharacterDataByIndex(wolfIdx).moveSpeed = 0.0f;
+    edm.getCharacterDataByIndex(deerIdx).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(wolfIdx)) {
+        edm.getBehaviorData(wolfIdx).moveSpeed = 0.0f;
+    }
+    if (edm.hasBehaviorData(deerIdx)) {
+        edm.getBehaviorData(deerIdx).moveSpeed = 0.0f;
+    }
+
+    const float deerHealth = edm.getCharacterDataByIndex(deerIdx).health;
+    for (int frame = 0; frame < 24; ++frame) {
+        updateAI(0.1f, wolfPos);
+        EventManager::Instance().update();
+    }
+
+    BOOST_CHECK(edm.getBehaviorConfigRef(wolfIdx).type != BehaviorType::Attack);
+    BOOST_CHECK_EQUAL(edm.getCharacterDataByIndex(deerIdx).health, deerHealth);
+
+    edm.destroyEntity(wolf);
+    edm.destroyEntity(deer);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestActiveHuntHitDropsWolfPressure) {
+    auto& edm = EntityDataManager::Instance();
+    playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+    AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+
+    const Vector2D wolfPos(200.0f, 200.0f);
+    const Vector2D deerPos(230.0f, 200.0f);
+    const EntityHandle wolf = VoidLight::spawnAnimal(wolfPos, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerPos, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE(edm.hasNpcNeed(wolfIdx));
+    edm.setNpcNeedPressure(wolfIdx, 1.0f);
+    auto& huntMemory = edm.getMemoryData(wolfIdx);
+    huntMemory.personality.loyalty = 0.5f;
+    huntMemory.personality.bravery = 0.5f;
+    huntMemory.emotions.fear = 0.0f;
+    edm.getCharacterDataByIndex(deerIdx).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(deerIdx)) {
+        edm.getBehaviorData(deerIdx).moveSpeed = 0.0f;
+    }
+
+    const float deerHealth = edm.getCharacterDataByIndex(deerIdx).health;
+    bool hit = false;
+    for (int frame = 0; frame < 80; ++frame) {
+        updateAI(0.1f, wolfPos);
+        EventManager::Instance().update();
+        if (edm.getCharacterDataByIndex(deerIdx).health < deerHealth) {
+            hit = true;
+            break;
+        }
+    }
+
+    BOOST_REQUIRE(hit);
+    BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(wolfIdx), 0.0f);
+
+    edm.destroyEntity(wolf);
+    edm.destroyEntity(deer);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHungryWolfConsumesFreshDeerDeath) {
+    auto& edm = EntityDataManager::Instance();
+    playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+    AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+
+    const Vector2D wolfPos(200.0f, 200.0f);
+    const Vector2D deerPos(230.0f, 200.0f);
+    const EntityHandle wolf = VoidLight::spawnAnimal(wolfPos, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerPos, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    BOOST_REQUIRE(edm.hasNpcNeed(wolfIdx));
+    edm.setNpcNeedPressure(wolfIdx, 1.0f);
+    BOOST_REQUIRE_GE(edm.getNpcNeedPressure(wolfIdx), Behaviors::FORAGE_ENTER_THRESHOLD);
+    edm.getCharacterDataByIndex(wolfIdx).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(wolfIdx)) {
+        edm.getBehaviorData(wolfIdx).moveSpeed = 0.0f;
+    }
+    const size_t droppedBefore = edm.getEntityCount(EntityKind::DroppedItem);
+
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerEntity->getHandle(), deer, 10000.0f);
+    EventManager::Instance().dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(hit->wasLethal());
+    edm.processDestructionQueue();
+    BOOST_REQUIRE(!edm.deathRecords().empty());
+
+    updateAI(0.1f, wolfPos);
+    BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(wolfIdx), 0.0f);
+    BOOST_CHECK_EQUAL(edm.getEntityCount(EntityKind::DroppedItem), droppedBefore);
+
+    edm.destroyEntity(wolf);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestWolfOwnHuntKillDoesNotDropNeedTwice) {
+    auto& edm = EntityDataManager::Instance();
+    playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+    AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+
+    const Vector2D wolfPos(200.0f, 200.0f);
+    const Vector2D deerPos(230.0f, 200.0f);
+    const EntityHandle wolf = VoidLight::spawnAnimal(wolfPos, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerPos, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    BOOST_REQUIRE(edm.hasNpcNeed(wolfIdx));
+    edm.setNpcNeedPressure(wolfIdx, 1.0f);
+    const size_t droppedBefore = edm.getEntityCount(EntityKind::DroppedItem);
+
+    auto huntHit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, wolf, deer, 10.0f);
+    EventManager::Instance().dispatchEvent(huntHit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(!huntHit->wasLethal());
+    BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(wolfIdx), 0.0f);
+
+    auto killHit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, wolf, deer, 10000.0f);
+    EventManager::Instance().dispatchEvent(killHit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(killHit->wasLethal());
+    BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(wolfIdx), 0.0f);
+    edm.processDestructionQueue();
+
+    updateAI(0.0f, wolfPos);
+    BOOST_CHECK_EQUAL(edm.getNpcNeedPressure(wolfIdx), 0.0f);
+    BOOST_CHECK_EQUAL(edm.getEntityCount(EntityKind::DroppedItem), droppedBefore);
+
+    edm.destroyEntity(wolf);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHungryWolfKeepsNeedAfterDeathExpires) {
+    auto& edm = EntityDataManager::Instance();
+    playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+    AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+
+    const Vector2D wolfPos(200.0f, 200.0f);
+    const Vector2D deerPos(230.0f, 200.0f);
+    const EntityHandle wolf = VoidLight::spawnAnimal(wolfPos, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerPos, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    BOOST_REQUIRE(edm.hasNpcNeed(wolfIdx));
+    edm.setNpcNeedPressure(wolfIdx, 1.0f);
+    edm.getCharacterDataByIndex(wolfIdx).moveSpeed = 0.0f;
+    if (edm.hasBehaviorData(wolfIdx)) {
+        edm.getBehaviorData(wolfIdx).moveSpeed = 0.0f;
+    }
+
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerEntity->getHandle(), deer, 10000.0f);
+    EventManager::Instance().dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(hit->wasLethal());
+    edm.processDestructionQueue();
+    BOOST_REQUIRE(!edm.deathRecords().empty());
+
+    GameTimeManager::Instance().update(DEATH_RECORD_LIFETIME_SECONDS);
+    updateAI(0.1f, wolfPos);
+    BOOST_CHECK(edm.deathRecords().empty());
+    BOOST_CHECK_GE(edm.getNpcNeedPressure(wolfIdx), Behaviors::FORAGE_ENTER_THRESHOLD);
+
+    edm.destroyEntity(wolf);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_FIXTURE_TEST_SUITE(CreatureHungerForageTests, ForageTestFixture)
+
+BOOST_AUTO_TEST_CASE(TestHungryDeerDoesNotForage) {
+    auto& edm = EntityDataManager::Instance();
+    clearGeneratedHarvestables();
+    createNode(Vector2D(700.0f, 600.0f));
+    createNode(Vector2D(500.0f, 800.0f));
+
+    const EntityHandle deer = edm.createAnimal(Vector2D(600.0f, 600.0f), "Deer", "Adult");
+    BOOST_REQUIRE(deer.isValid());
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE(!edm.hasNpcNeed(deerIdx));
+
+    for (int i = 0; i < 130; ++i) {
+        updateAI(1.0f, Vector2D(600.0f, 600.0f));
+    }
+
+    BOOST_CHECK(!edm.hasNpcNeed(deerIdx));
+    BOOST_CHECK(edm.getBehaviorConfigRef(deerIdx).type != BehaviorType::Forage);
+
+    edm.destroyEntity(deer);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestVillagerForageNeedUnchanged) {
+    auto& edm = EntityDataManager::Instance();
+    clearGeneratedHarvestables();
+    createNode(Vector2D(700.0f, 600.0f));
+    createNode(Vector2D(500.0f, 800.0f));
+
+    const EntityHandle villager = createCivilian(Vector2D(600.0f, 600.0f), "Villager");
+    const EntityHandle deer = edm.createAnimal(Vector2D(640.0f, 640.0f), "Deer", "Adult");
+    BOOST_REQUIRE(deer.isValid());
+    BOOST_REQUIRE(edm.hasNpcNeed(indexOf(villager)));
+    BOOST_REQUIRE(!edm.hasNpcNeed(edm.getIndex(deer)));
+
+    seedNeedBelowThreshold(villager);
+    step();
+
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Forage);
+    BOOST_CHECK(!edm.hasNpcNeed(edm.getIndex(deer)));
+    BOOST_CHECK(edm.getBehaviorConfigRef(edm.getIndex(deer)).type != BehaviorType::Forage);
+
+    edm.destroyEntity(deer);
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// Slice 22: scarcity relocation. Civilians whose need.home lies in a scarce
+// area walk toward a stocked settlement or snapshot cluster. Goal is runtime.
+struct ScarcityRelocationFixture : ForageTestFixture {
+    ScarcityRelocationFixture() {
+        VoidLight::WorldGenerationConfig cfg{};
+        cfg.width = 80;
+        cfg.height = 80;
+        cfg.seed = 12345;
+        cfg.elevationFrequency = 0.05f;
+        cfg.humidityFrequency = 0.05f;
+        cfg.waterLevel = 0.3f;
+        cfg.mountainLevel = 0.7f;
+        cfg.populate = false;
+        BOOST_REQUIRE(WorldManager::Instance().loadNewWorld(cfg));
+        EventManager::Instance().update();
+        CollisionManager::Instance().setWorldBounds(0, 0, cfg.width * 32.0f, cfg.height * 32.0f);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline &&
+            !PathfinderManager::Instance().isGridReady()) {
+            PathfinderManager::Instance().update();
+            EventManager::Instance().update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        BOOST_REQUIRE(PathfinderManager::Instance().isGridReady());
+        float worldWidth = 0.0f;
+        float worldHeight = 0.0f;
+        BOOST_REQUIRE(PathfinderManager::Instance().getCachedWorldBounds(worldWidth, worldHeight));
+        BOOST_REQUIRE_GE(worldWidth, 2200.0f);
+        BOOST_REQUIRE_GE(worldHeight, 2200.0f);
+        VoidLight::HarvestRespawn::clear();
+        // EmotionPolicyTests leaves custom BSM radii on the singleton; restore
+        // the defaults so coarse placement stays Background rather than 0 Hz.
+        BackgroundSimulationManager::Instance().setActiveRadius(1650.0f);
+        BackgroundSimulationManager::Instance().setBackgroundRadius(2200.0f);
+        BackgroundSimulationManager::Instance().update(Vector2D(500.0f, 500.0f), 0.016f);
+    }
+
+    static Vector2D positionOf(EntityHandle handle) {
+        return EntityDataManager::Instance().getTransformByIndex(indexOf(handle)).position;
+    }
+
+    static void depletePlayer(EntityHandle node) {
+        BOOST_REQUIRE(VoidLight::HarvestCommit::commit(node, EntityHandle{}, 0).has_value());
+    }
+
+    static Vector2D idleAnchorOf(EntityHandle handle) {
+        auto& edm = EntityDataManager::Instance();
+        const auto ref = edm.getBehaviorConfigRef(indexOf(handle));
+        BOOST_REQUIRE(ref.type == BehaviorType::Idle);
+        return edm.getIdleState(ref.index).originalPosition;
+    }
+
+    static Vector2D settlementPixel(const VoidLight::SettlementRecord& settlement) {
+        return Vector2D(
+            (static_cast<float>(settlement.centerTileX) + 0.5f) * VoidLight::TILE_SIZE,
+            (static_cast<float>(settlement.centerTileY) + 0.5f) * VoidLight::TILE_SIZE);
+    }
+
+    static bool pointInLiveScarceArea(const Vector2D& point) {
+        std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> scarce;
+        VoidLight::HarvestRespawn::copyScarceAreas(scarce);
+        constexpr float RADIUS = VoidLight::HarvestCommit::SCARCITY_RADIUS;
+        for (const auto& area : scarce) {
+            if (Vector2D::distance(point, area.center) <= RADIUS) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Drop every remaining unscarce settlement so a later re-pick has no destination.
+    void scarUnscarceSettlements() {
+        std::vector<VoidLight::SettlementRecord> settlements;
+        WorldManager::Instance().copySettlements(settlements);
+        for (const auto& settlement : settlements) {
+            const Vector2D center = settlementPixel(settlement);
+            if (pointInLiveScarceArea(center)) {
+                continue;
+            }
+            const EntityHandle node = createNode(center);
+            createNode(center + Vector2D(40.0f, 0.0f));
+            depletePlayer(node);
+        }
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(ScarcityRelocationTests, ScarcityRelocationFixture)
+
+BOOST_AUTO_TEST_CASE(CoarseVillagerLeavesScarceHomeTowardStockedCluster) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    const Vector2D stockedA(600.0f + 3.0f * 512.0f, 600.0f);
+    const Vector2D stockedB(640.0f + 3.0f * 512.0f, 600.0f);
+    createNode(stockedA);
+    createNode(stockedB);
+    const Vector2D stockedCentroid = (stockedA + stockedB) * 0.5f;
+
+    const EntityHandle villager = createCivilian(home, "Villager");
+    const Vector2D start = positionOf(villager);
+    depletePlayer(homeA);
+    step();
+    BOOST_REQUIRE_EQUAL(scarcityEvents.size(), 1u);
+
+    const Vector2D coarseRef(home.getX(), home.getY() + 1800.0f);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(villager).scarcityGoalActive, 1u);
+
+    const float startToStocked = Vector2D::distance(start, stockedCentroid);
+    for (int i = 0; i < 40; ++i) {
+        step(coarseRef);
+    }
+    const Vector2D now = positionOf(villager);
+    BOOST_CHECK_LT(Vector2D::distance(now, stockedCentroid), startToStocked);
+    const BehaviorType role = behaviorOf(villager);
+    BOOST_CHECK(role == BehaviorType::Idle || role == BehaviorType::Wander);
+}
+
+BOOST_AUTO_TEST_CASE(CivilianOutsideScarceAreaDoesNotLeave) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    createNode(Vector2D(600.0f + 3.0f * 512.0f, 600.0f));
+    createNode(Vector2D(640.0f + 3.0f * 512.0f, 600.0f));
+
+    const EntityHandle outsider = createCivilian(Vector2D(600.0f, 1200.0f), "Villager");
+    const Vector2D start = positionOf(outsider);
+    depletePlayer(homeA);
+    for (int i = 0; i < 20; ++i) {
+        step();
+    }
+    BOOST_CHECK_EQUAL(needOf(outsider).scarcityGoalActive, 0u);
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(outsider), start), 200.0f);
+}
+
+BOOST_AUTO_TEST_CASE(RespawnClearsGoalAndHomeRoleReturns) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = EntityDataManager::Instance().createHarvestable(
+        home, oreHandle, 1, 1, 1.0f);
+    const EntityHandle homeB = EntityDataManager::Instance().createHarvestable(
+        home + Vector2D(40.0f, 0.0f), oreHandle, 1, 1, 1.0f);
+    BOOST_REQUIRE(homeA.isValid());
+    BOOST_REQUIRE(homeB.isValid());
+    createNode(Vector2D(600.0f + 3.0f * 512.0f, 600.0f));
+    createNode(Vector2D(640.0f + 3.0f * 512.0f, 600.0f));
+
+    const EntityHandle villager = createCivilian(home, "Villager");
+    const BehaviorType homeRole = behaviorOf(villager);
+    depletePlayer(homeA);
+    const Vector2D coarseRef(home.getX(), home.getY() + 1800.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(villager).scarcityGoalActive, 1u);
+
+    WorldResourceManager::Instance().update(1.0f);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(villager).scarcityGoalActive, 0u);
+    BOOST_CHECK(behaviorOf(villager) == homeRole);
+}
+
+BOOST_AUTO_TEST_CASE(ArrivalClearsGoal) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    const Vector2D stockedA(600.0f + 3.0f * 512.0f, 600.0f);
+    const Vector2D stockedB(640.0f + 3.0f * 512.0f, 600.0f);
+    createNode(stockedA);
+    createNode(stockedB);
+
+    ActorIdentitySpec identity{};
+    const EntityHandle villager = EntityDataManager::Instance().createNPCWithRaceClass(
+        home, "Human", "Villager", Sex::Unknown, 0xFF, identity);
+    BOOST_REQUIRE(villager.isValid());
+    BOOST_REQUIRE(EntityDataManager::Instance().hasNpcNeed(indexOf(villager)));
+    depletePlayer(homeA);
+    // Keep home and the relocation destination outside the Active radius so the
+    // tracked coarse traveler stays on the coarse clock through arrival.
+    const Vector2D coarseRef(2400.0f, 400.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(villager).scarcityGoalActive, 1u);
+    const Vector2D goal = needOf(villager).scarcityGoal;
+
+    bool arrived = false;
+    for (int i = 0; i < 400; ++i) {
+        step(coarseRef);
+        if (Vector2D::distance(positionOf(villager), goal) <= 48.0f) {
+            arrived = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(arrived);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(villager).scarcityGoalActive, 0u);
+    BOOST_CHECK(AIManager::Instance().getPublishedScarceAreas().size() >= 1u);
+
+    const Vector2D afterArrival = positionOf(villager);
+    const float homeDist = Vector2D::distance(afterArrival, needOf(villager).home);
+    for (int i = 0; i < 20; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_GE(Vector2D::distance(positionOf(villager), needOf(villager).home), homeDist - 8.0f);
+}
+
+BOOST_AUTO_TEST_CASE(HungryForageStillBeatsScarcity) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    const Vector2D leftoverPos = home + Vector2D(40.0f, 0.0f);
+    createNode(leftoverPos);
+    // Neighbor sits outside the scarce-cell radius so home stays scarce, and
+    // inside 512 px of the leftover so that leftover remains an NPC forage candidate.
+    createNode(leftoverPos + Vector2D(500.0f, 0.0f));
+    const Vector2D stockedA(600.0f + 3.0f * 512.0f, 600.0f);
+    const Vector2D stockedB(640.0f + 3.0f * 512.0f, 600.0f);
+    createNode(stockedA);
+    createNode(stockedB);
+    const Vector2D stockedCentroid = (stockedA + stockedB) * 0.5f;
+
+    const EntityHandle villager = createCivilian(home, "Villager");
+    const Vector2D start = positionOf(villager);
+    seedNeedBelowThreshold(villager);
+    step();
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Forage);
+
+    depletePlayer(homeA);
+    step();
+    BOOST_REQUIRE_EQUAL(scarcityEvents.size(), 1u);
+    BOOST_REQUIRE_GE(AIManager::Instance().getPublishedScarceAreas().size(), 1u);
+    BOOST_REQUIRE(Behaviors::civilianHomeIsScarce(
+        needOf(villager), AIManager::Instance().getPublishedScarceAreas()));
+    BOOST_REQUIRE_GE(needOf(villager).pressure, Behaviors::FORAGE_ENTER_THRESHOLD);
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Forage);
+
+    const float startToStocked = Vector2D::distance(start, stockedCentroid);
+    for (int i = 0; i < 8; ++i) {
+        BOOST_CHECK(behaviorOf(villager) == BehaviorType::Forage);
+        BOOST_CHECK_LT(Vector2D::distance(positionOf(villager), leftoverPos), 96.0f);
+        step();
+    }
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Forage);
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(villager), leftoverPos), 96.0f);
+    BOOST_CHECK_GE(Vector2D::distance(positionOf(villager), stockedCentroid),
+        startToStocked - 48.0f);
+}
+
+BOOST_AUTO_TEST_CASE(MerchantArrivalDoesNotWalkScarceHome) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    const Vector2D stockedA(600.0f + 3.0f * 512.0f, 600.0f);
+    const Vector2D stockedB(640.0f + 3.0f * 512.0f, 600.0f);
+    createNode(stockedA);
+    createNode(stockedB);
+
+    const EntityHandle merchant = createCivilian(home, "Blacksmith");
+    BOOST_REQUIRE(
+        EntityDataManager::Instance().getCharacterDataByIndex(indexOf(merchant)).isMerchant());
+    BOOST_REQUIRE_GT(needOf(merchant).leashRadius, 0.0f);
+    depletePlayer(homeA);
+    const Vector2D coarseRef(2400.0f, 400.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 1u);
+    const Vector2D goal = needOf(merchant).scarcityGoal;
+
+    bool arrived = false;
+    for (int i = 0; i < 400; ++i) {
+        step(coarseRef);
+        if (Vector2D::distance(positionOf(merchant), goal) <= 48.0f) {
+            arrived = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(arrived);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+    BOOST_CHECK(AIManager::Instance().getPublishedScarceAreas().size() >= 1u);
+
+    Behaviors::restoreHomeRole(indexOf(merchant));
+    step(coarseRef);
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK_GT(Vector2D::distance(idleAnchorOf(merchant), needOf(merchant).home), 48.0f);
+
+    const Vector2D afterRestore = positionOf(merchant);
+    const float homeDist = Vector2D::distance(afterRestore, needOf(merchant).home);
+    for (int i = 0; i < 20; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_GE(Vector2D::distance(positionOf(merchant), needOf(merchant).home), homeDist - 8.0f);
+}
+
+BOOST_AUTO_TEST_CASE(MerchantFailedRepickAfterArrivalDoesNotWalkScarceHome) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = EntityDataManager::Instance().createHarvestable(
+        home, oreHandle, 1, 1, 1.0f);
+    const EntityHandle homeB = EntityDataManager::Instance().createHarvestable(
+        home + Vector2D(40.0f, 0.0f), oreHandle, 1, 1, 1.0f);
+    BOOST_REQUIRE(homeA.isValid());
+    BOOST_REQUIRE(homeB.isValid());
+    const Vector2D stockedA(600.0f + 3.0f * 512.0f, 600.0f);
+    const Vector2D stockedB(640.0f + 3.0f * 512.0f, 600.0f);
+    const EntityHandle destA = createNode(stockedA);
+    const EntityHandle destB = createNode(stockedB);
+
+    const EntityHandle merchant = createCivilian(home, "Blacksmith");
+    BOOST_REQUIRE(
+        EntityDataManager::Instance().getCharacterDataByIndex(indexOf(merchant)).isMerchant());
+    depletePlayer(homeA);
+    depletePlayer(homeB);
+    const Vector2D coarseRef(2400.0f, 400.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 1u);
+    const Vector2D goal = needOf(merchant).scarcityGoal;
+
+    bool arrived = false;
+    for (int i = 0; i < 400; ++i) {
+        step(coarseRef);
+        if (Vector2D::distance(positionOf(merchant), goal) <= 48.0f) {
+            arrived = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(arrived);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+
+    depletePlayer(destA);
+    depletePlayer(destB);
+    scarUnscarceSettlements();
+    step(coarseRef);
+    BOOST_REQUIRE(Behaviors::civilianHomeIsScarce(
+        needOf(merchant), AIManager::Instance().getPublishedScarceAreas()));
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+    BOOST_CHECK(AIManager::Instance().getPublishedScarcityClusters().empty());
+
+    Behaviors::restoreHomeRole(indexOf(merchant));
+    step(coarseRef);
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+    BOOST_CHECK(!Behaviors::merchantIdleAnchorsToHome(needOf(merchant)));
+    BOOST_CHECK_GT(Vector2D::distance(idleAnchorOf(merchant), needOf(merchant).home), 48.0f);
+
+    const Vector2D afterRestore = positionOf(merchant);
+    const float homeDist = Vector2D::distance(afterRestore, needOf(merchant).home);
+    for (int i = 0; i < 20; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_GE(Vector2D::distance(positionOf(merchant), needOf(merchant).home), homeDist - 8.0f);
+
+    WorldResourceManager::Instance().update(1.0f);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 0u);
+    step(coarseRef);
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK_LE(Vector2D::distance(idleAnchorOf(merchant), needOf(merchant).home), 1.0f);
+
+    const float startToHome = Vector2D::distance(positionOf(merchant), needOf(merchant).home);
+    for (int i = 0; i < 40; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(merchant), needOf(merchant).home), startToHome);
+}
+
+BOOST_AUTO_TEST_CASE(MerchantRecoveryAfterArrivalReturnsToPost) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = EntityDataManager::Instance().createHarvestable(
+        home, oreHandle, 1, 1, 1.0f);
+    const EntityHandle homeB = EntityDataManager::Instance().createHarvestable(
+        home + Vector2D(40.0f, 0.0f), oreHandle, 1, 1, 1.0f);
+    BOOST_REQUIRE(homeA.isValid());
+    BOOST_REQUIRE(homeB.isValid());
+    createNode(Vector2D(600.0f + 3.0f * 512.0f, 600.0f));
+    createNode(Vector2D(640.0f + 3.0f * 512.0f, 600.0f));
+
+    const EntityHandle merchant = createCivilian(home, "Blacksmith");
+    BOOST_REQUIRE(
+        EntityDataManager::Instance().getCharacterDataByIndex(indexOf(merchant)).isMerchant());
+    depletePlayer(homeA);
+    depletePlayer(homeB);
+    const Vector2D coarseRef(2400.0f, 400.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 1u);
+    const Vector2D goal = needOf(merchant).scarcityGoal;
+
+    bool arrived = false;
+    for (int i = 0; i < 400; ++i) {
+        step(coarseRef);
+        if (Vector2D::distance(positionOf(merchant), goal) <= 48.0f) {
+            arrived = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(arrived);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+
+    WorldResourceManager::Instance().update(1.0f);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 0u);
+    step(coarseRef);
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK_LE(Vector2D::distance(idleAnchorOf(merchant), needOf(merchant).home), 1.0f);
+
+    const float startToHome = Vector2D::distance(positionOf(merchant), needOf(merchant).home);
+    for (int i = 0; i < 40; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(merchant), needOf(merchant).home), startToHome);
+}
+
+BOOST_AUTO_TEST_CASE(CombatBeatsScarcityTravel) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    GameTimeManager::Instance().setGameHour(12.0f);
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    createNode(Vector2D(600.0f + 3.0f * 512.0f, 600.0f));
+    createNode(Vector2D(640.0f + 3.0f * 512.0f, 600.0f));
+
+    const EntityHandle villager = createCivilian(home, "Villager");
+    EntityDataManager::Instance().setFaction(villager, 1);
+    AIManager::Instance().setStance(1, 2, FactionStance::Hostile);
+    depletePlayer(homeA);
+    step(home);
+    BOOST_REQUIRE_EQUAL(needOf(villager).scarcityGoalActive, 1u);
+
+    auto hostile = TestNPC::create(home.getX(), home.getY() + 100.0f);
+    EntityDataManager::Instance().setFaction(hostile->getHandle(), 2);
+    bool combatWon = false;
+    for (int i = 0; i < 16; ++i) {
+        step(home);
+        const BehaviorType role = behaviorOf(villager);
+        if (role == BehaviorType::Attack || role == BehaviorType::Chase ||
+            role == BehaviorType::Flee) {
+            combatWon = true;
+            break;
+        }
+    }
+    BOOST_CHECK(combatWon);
+    BOOST_CHECK(behaviorOf(villager) != BehaviorType::Forage);
+}
+
+BOOST_AUTO_TEST_CASE(PredatorAndAnonymousDeerDoNotRelocate) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    createNode(Vector2D(600.0f + 3.0f * 512.0f, 600.0f));
+    createNode(Vector2D(640.0f + 3.0f * 512.0f, 600.0f));
+
+    auto& edm = EntityDataManager::Instance();
+    const EntityHandle wolf = edm.createAnimal(home, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(home + Vector2D(20.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    BOOST_REQUIRE(edm.hasNpcNeed(indexOf(wolf)));
+    BOOST_REQUIRE(!edm.hasNpcNeed(indexOf(deer)));
+
+    depletePlayer(homeA);
+    const Vector2D coarseRef(home.getX(), home.getY() + 1800.0f);
+    for (int i = 0; i < 10; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_EQUAL(needOf(wolf).scarcityGoalActive, 0u);
+    BOOST_CHECK(!edm.hasNpcNeed(indexOf(deer)));
+}
+
+BOOST_AUTO_TEST_CASE(ActiveVillagerLeavesHome) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    const Vector2D stockedA(600.0f + 3.0f * 512.0f, 600.0f);
+    const Vector2D stockedB(640.0f + 3.0f * 512.0f, 600.0f);
+    createNode(stockedA);
+    createNode(stockedB);
+    const Vector2D stockedCentroid = (stockedA + stockedB) * 0.5f;
+
+    const EntityHandle villager = createCivilian(home, "Villager");
+    const Vector2D start = positionOf(villager);
+    depletePlayer(homeA);
+    const float startToStocked = Vector2D::distance(start, stockedCentroid);
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+    }
+    const Vector2D now = positionOf(villager);
+    BOOST_CHECK_GT(Vector2D::distance(now, start), 48.0f);
+    BOOST_CHECK_LT(Vector2D::distance(now, stockedCentroid), startToStocked);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// Slice 23: role schedules. Time period biases the home role from class data.
+struct RoleScheduleFixture : ForageTestFixture {
+    RoleScheduleFixture() {
+        VoidLight::WorldGenerationConfig cfg{};
+        cfg.width = 80;
+        cfg.height = 80;
+        cfg.seed = 12345;
+        cfg.elevationFrequency = 0.05f;
+        cfg.humidityFrequency = 0.05f;
+        cfg.waterLevel = 0.3f;
+        cfg.mountainLevel = 0.7f;
+        cfg.populate = false;
+        BOOST_REQUIRE(WorldManager::Instance().loadNewWorld(cfg));
+        EventManager::Instance().update();
+        CollisionManager::Instance().setWorldBounds(0, 0, cfg.width * 32.0f, cfg.height * 32.0f);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline &&
+            !PathfinderManager::Instance().isGridReady()) {
+            PathfinderManager::Instance().update();
+            EventManager::Instance().update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        BOOST_REQUIRE(PathfinderManager::Instance().isGridReady());
+        BackgroundSimulationManager::Instance().setActiveRadius(1650.0f);
+        BackgroundSimulationManager::Instance().setBackgroundRadius(2200.0f);
+        BackgroundSimulationManager::Instance().update(Vector2D(500.0f, 500.0f), 0.016f);
+        GameTimeManager::Instance().setGameHour(12.0f);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+
+    static Vector2D positionOf(EntityHandle handle) {
+        return EntityDataManager::Instance().getTransformByIndex(indexOf(handle)).position;
+    }
+
+    static void setPosition(EntityHandle handle, const Vector2D& position) {
+        EntityDataManager::Instance().getTransformByIndex(indexOf(handle)).position = position;
+    }
+
+    static void setHourAndPublish(float hour) {
+        GameTimeManager::Instance().setGameHour(hour);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+
+    static BehaviorType homeRoleOf(EntityHandle handle) {
+        return static_cast<BehaviorType>(
+            EntityDataManager::Instance().getCharacterDataByIndex(indexOf(handle)).homeRole);
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(RoleScheduleTests, RoleScheduleFixture)
+
+BOOST_AUTO_TEST_CASE(RoleScheduleMerchantIdleByDayAndHomeAtNight) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "GeneralMerchant");
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_REQUIRE(homeRoleOf(merchant) == BehaviorType::Idle);
+
+    setHourAndPublish(12.0f);
+    step(home);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK(homeRoleOf(merchant) == BehaviorType::Idle);
+
+    setHourAndPublish(22.0f);
+    step(home);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK_CLOSE(AIManager::Instance().getEnvironmentSnapshot().detectionScale, 0.55f, 0.01);
+    BOOST_CHECK(AIManager::Instance().getEnvironmentSnapshot().period == TimePeriod::Night);
+
+    const Vector2D displaced(600.0f, 760.0f);
+    setPosition(merchant, displaced);
+    const float startDistance = Vector2D::distance(displaced, needOf(merchant).home);
+    bool closed = false;
+    for (int i = 0; i < 200; ++i) {
+        step(home);
+        if (Vector2D::distance(positionOf(merchant), needOf(merchant).home) < startDistance) {
+            closed = true;
+            break;
+        }
+    }
+    BOOST_CHECK(closed);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleFarmerNightGoesHome) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle farmer = createCivilian(home, "Farmer");
+    setHourAndPublish(12.0f);
+    step(home);
+    BOOST_REQUIRE(behaviorOf(farmer) == BehaviorType::Wander);
+    BOOST_REQUIRE(homeRoleOf(farmer) == BehaviorType::Wander);
+
+    const Vector2D displaced(600.0f, 760.0f);
+    setPosition(farmer, displaced);
+    setHourAndPublish(22.0f);
+
+    bool switched = false;
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+        if (behaviorOf(farmer) == BehaviorType::Idle) {
+            switched = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(switched);
+    BOOST_CHECK(homeRoleOf(farmer) == BehaviorType::Wander);
+
+    const float startDistance = Vector2D::distance(positionOf(farmer), needOf(farmer).home);
+    bool closed = false;
+    for (int i = 0; i < 200; ++i) {
+        step(home);
+        if (Vector2D::distance(positionOf(farmer), needOf(farmer).home) < startDistance) {
+            closed = true;
+            break;
+        }
+    }
+    BOOST_CHECK(closed);
+    BOOST_CHECK(homeRoleOf(farmer) == BehaviorType::Wander);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleUnscheduledRolesDoNotChange) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle villager = createCivilian(home, "Villager");
+    const EntityHandle guard =
+        EntityDataManager::Instance().createNPCWithRaceClass(home + Vector2D(80.0f, 0.0f),
+            "Human", "Guard");
+    BOOST_REQUIRE(guard.isValid());
+
+    setHourAndPublish(12.0f);
+    for (int i = 0; i < 8; ++i) {
+        step(home);
+    }
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
+    BOOST_CHECK(behaviorOf(guard) == BehaviorType::Guard);
+
+    setHourAndPublish(22.0f);
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+    }
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
+    BOOST_CHECK(behaviorOf(guard) == BehaviorType::Guard);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleHostileContactPreemptsNightRole) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "GeneralMerchant");
+    setHourAndPublish(22.0f);
+    step(home);
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+
+    EntityDataManager::Instance().setFaction(merchant, 1);
+    AIManager::Instance().setStance(1, 2, FactionStance::Hostile);
+
+    auto hostile = TestNPC::create(home.getX(), home.getY() + 80.0f);
+    EntityDataManager::Instance().setFaction(hostile->getHandle(), 2);
+
+    bool preempted = false;
+    for (int i = 0; i < 16; ++i) {
+        step(home);
+        const BehaviorType role = behaviorOf(merchant);
+        if (role == BehaviorType::Attack || role == BehaviorType::Chase ||
+            role == BehaviorType::Flee) {
+            preempted = true;
+            break;
+        }
+    }
+    BOOST_CHECK(preempted);
+    BOOST_CHECK(behaviorOf(merchant) != BehaviorType::Idle);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleHungerBeatsNightSchedule) {
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    createNode(home + Vector2D(150.0f, 0.0f));
+    createNode(home + Vector2D(-300.0f, 0.0f));
+
+    const EntityHandle farmer = createCivilian(home, "Farmer");
+    setHourAndPublish(22.0f);
+    bool nightIdle = false;
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+        if (behaviorOf(farmer) == BehaviorType::Idle) {
+            nightIdle = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(nightIdle);
+
+    EntityDataManager::Instance().setNpcNeedPressure(indexOf(farmer), 0.7f);
+    bool foraging = false;
+    for (int i = 0; i < 16; ++i) {
+        step(home);
+        if (behaviorOf(farmer) == BehaviorType::Forage) {
+            foraging = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(foraging);
+
+    for (int i = 0; i < 8; ++i) {
+        step(home);
+        BOOST_CHECK(behaviorOf(farmer) == BehaviorType::Forage);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleCoarseAndActiveAgree) {
+    const Vector2D activeHome(600.0f, 600.0f);
+    const Vector2D coarseHome(1800.0f, 1800.0f);
+    const EntityHandle activeFarmer = createCivilian(activeHome, "Farmer");
+    ActorIdentitySpec identity{};
+    const EntityHandle coarseFarmer = EntityDataManager::Instance().createNPCWithRaceClass(
+        coarseHome, "Human", "Farmer", Sex::Unknown, 0xFF, identity);
+    BOOST_REQUIRE(coarseFarmer.isValid());
+    BOOST_REQUIRE(EntityDataManager::Instance().hasNpcNeed(indexOf(coarseFarmer)));
+
+    setHourAndPublish(12.0f);
+    const Vector2D activeRef(500.0f, 500.0f);
+    step(activeRef);
+    BOOST_REQUIRE(behaviorOf(activeFarmer) == BehaviorType::Wander);
+    BOOST_REQUIRE(behaviorOf(coarseFarmer) == BehaviorType::Wander);
+
+    setPosition(activeFarmer, activeHome + Vector2D(0.0f, 160.0f));
+    setPosition(coarseFarmer, coarseHome + Vector2D(0.0f, 160.0f));
+    setHourAndPublish(22.0f);
+
+    bool activeIdle = false;
+    bool coarseIdle = false;
+    for (int i = 0; i < 120; ++i) {
+        step(activeRef);
+        activeIdle = activeIdle || behaviorOf(activeFarmer) == BehaviorType::Idle;
+        coarseIdle = coarseIdle || behaviorOf(coarseFarmer) == BehaviorType::Idle;
+        if (activeIdle && coarseIdle) {
+            break;
+        }
+    }
+    BOOST_REQUIRE(activeIdle);
+    BOOST_REQUIRE(coarseIdle);
+    BOOST_CHECK(behaviorOf(activeFarmer) == BehaviorType::Idle);
+    BOOST_CHECK(behaviorOf(coarseFarmer) == BehaviorType::Idle);
+
+    const float activeStart =
+        Vector2D::distance(positionOf(activeFarmer), needOf(activeFarmer).home);
+    const float coarseStart =
+        Vector2D::distance(positionOf(coarseFarmer), needOf(coarseFarmer).home);
+    bool activeClosed = false;
+    bool coarseClosed = false;
+    for (int i = 0; i < 200; ++i) {
+        step(activeRef);
+        if (Vector2D::distance(positionOf(activeFarmer), needOf(activeFarmer).home) <
+            activeStart) {
+            activeClosed = true;
+        }
+        if (Vector2D::distance(positionOf(coarseFarmer), needOf(coarseFarmer).home) <
+            coarseStart) {
+            coarseClosed = true;
+        }
+        if (activeClosed && coarseClosed) {
+            break;
+        }
+    }
+    BOOST_CHECK(activeClosed);
+    BOOST_CHECK(coarseClosed);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleMissingTableKeepsAssignedRole) {
+    auto& edm = EntityDataManager::Instance();
+    const ClassInfo* guardClass = edm.getClassInfo("Guard");
+    const ClassInfo* villagerClass = edm.getClassInfo("Villager");
+    const ClassInfo* merchantClass = edm.getClassInfo("GeneralMerchant");
+    BOOST_REQUIRE(guardClass != nullptr);
+    BOOST_REQUIRE(villagerClass != nullptr);
+    BOOST_REQUIRE(merchantClass != nullptr);
+    BOOST_CHECK(!guardClass->hasSchedule);
+    BOOST_CHECK(!villagerClass->hasSchedule);
+    BOOST_CHECK(merchantClass->hasSchedule);
+
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle villager = createCivilian(home, "Villager");
+    const EntityHandle guard =
+        edm.createNPCWithRaceClass(home + Vector2D(80.0f, 0.0f), "Human", "Guard");
+    BOOST_REQUIRE(guard.isValid());
+    setHourAndPublish(22.0f);
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+    }
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
+    BOOST_CHECK(behaviorOf(guard) == BehaviorType::Guard);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+struct RoleScheduleScarcityFixture : ScarcityRelocationFixture {
+    RoleScheduleScarcityFixture() {
+        GameTimeManager::Instance().setGameHour(22.0f);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(RoleScheduleScarcityTests, RoleScheduleScarcityFixture)
+
+BOOST_AUTO_TEST_CASE(RoleScheduleScarcityBeatsNightSchedule) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = EntityDataManager::Instance().createHarvestable(
+        home, oreHandle, 1, 1, 1.0f);
+    const EntityHandle homeB = EntityDataManager::Instance().createHarvestable(
+        home + Vector2D(40.0f, 0.0f), oreHandle, 1, 1, 1.0f);
+    BOOST_REQUIRE(homeA.isValid());
+    BOOST_REQUIRE(homeB.isValid());
+    createNode(Vector2D(600.0f + 3.0f * 512.0f, 600.0f));
+    createNode(Vector2D(640.0f + 3.0f * 512.0f, 600.0f));
+
+    // Day Wander first so scarcity can own before the night Idle bias. A night
+    // Farmer still on Wander is the live path that hits the scarcityTravelOwns
+    // skip; Blacksmith is Idle in every period and never leaves atHome.
+    GameTimeManager::Instance().setGameHour(12.0f);
+    AIManager::Instance().publishCoarseFrameCaches();
+
+    const EntityHandle farmer = createCivilian(home, "Farmer");
+    BOOST_REQUIRE(
+        EntityDataManager::Instance().getCharacterDataByIndex(indexOf(farmer)).isMerchant());
+    BOOST_REQUIRE(behaviorOf(farmer) == BehaviorType::Wander);
+    depletePlayer(homeA);
+    depletePlayer(homeB);
+    const Vector2D coarseRef(2400.0f, 400.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(farmer).scarcityGoalActive, 1u);
+    BOOST_REQUIRE(behaviorOf(farmer) == BehaviorType::Wander);
+
+    GameTimeManager::Instance().setGameHour(22.0f);
+    AIManager::Instance().publishCoarseFrameCaches();
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(farmer).scarcityGoalActive, 1u);
+    const Vector2D goal = needOf(farmer).scarcityGoal;
+    BOOST_CHECK(behaviorOf(farmer) == BehaviorType::Wander);
+
+    const float startToGoal = Vector2D::distance(positionOf(farmer), goal);
+    bool closedOnGoal = false;
+    for (int i = 0; i < 40; ++i) {
+        step(coarseRef);
+        BOOST_CHECK(behaviorOf(farmer) == BehaviorType::Wander);
+        if (Vector2D::distance(positionOf(farmer), goal) < startToGoal) {
+            closedOnGoal = true;
+        }
+    }
+    BOOST_CHECK(closedOnGoal);
+    BOOST_REQUIRE_EQUAL(needOf(farmer).scarcityGoalActive, 1u);
+
+    bool arrived = false;
+    for (int i = 0; i < 400; ++i) {
+        step(coarseRef);
+        BOOST_CHECK(behaviorOf(farmer) == BehaviorType::Wander);
+        if (Vector2D::distance(positionOf(farmer), goal) <= 48.0f) {
+            arrived = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(arrived);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(farmer).scarcityGoalActive, 0u);
+    BOOST_REQUIRE_EQUAL(needOf(farmer).scarcityGoalHeld, 1u);
+
+    WorldResourceManager::Instance().update(1.0f);
+    step(coarseRef);
+    BOOST_CHECK_EQUAL(needOf(farmer).scarcityGoalActive, 0u);
+    BOOST_CHECK_EQUAL(needOf(farmer).scarcityGoalHeld, 0u);
+    bool restoredIdle = false;
+    for (int i = 0; i < 80; ++i) {
+        step(coarseRef);
+        if (behaviorOf(farmer) == BehaviorType::Idle) {
+            restoredIdle = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(restoredIdle);
+    BOOST_CHECK_LE(Vector2D::distance(idleAnchorOf(farmer), needOf(farmer).home), 1.0f);
+
+    const float startToHome = Vector2D::distance(positionOf(farmer), needOf(farmer).home);
+    for (int i = 0; i < 40; ++i) {
+        step(coarseRef);
+    }
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(farmer), needOf(farmer).home), startToHome);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// Slice 24: kin follow. A Pup binds the nearest same-species Adult or Alpha.
+struct KinFollowFixture : RoleScheduleFixture {
+    KinFollowFixture() {
+        playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+        AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+    }
+
+    static EntityHandle lastTargetOf(EntityHandle handle) {
+        return EntityDataManager::Instance().getMemoryData(indexOf(handle)).lastTarget;
+    }
+
+    static void pinStill(EntityHandle handle) {
+        auto& edm = EntityDataManager::Instance();
+        const size_t index = indexOf(handle);
+        edm.getCharacterDataByIndex(index).moveSpeed = 0.0f;
+        if (edm.hasBehaviorData(index)) {
+            edm.getBehaviorData(index).moveSpeed = 0.0f;
+        }
+    }
+
+    static void destroyActor(EntityHandle handle) {
+        auto& edm = EntityDataManager::Instance();
+        edm.destroyEntity(handle);
+        edm.processDestructionQueue();
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(KinFollowTests, KinFollowFixture)
+
+BOOST_AUTO_TEST_CASE(KinFollowPupBindsNearestSameSpeciesAdult) {
+    auto& edm = EntityDataManager::Instance();
+    const EntityHandle adultA = edm.createAnimal(Vector2D(600.0f, 600.0f), "Deer", "Adult");
+    const EntityHandle adultB = edm.createAnimal(Vector2D(700.0f, 600.0f), "Deer", "Adult");
+    const EntityHandle wolfAdult = edm.createAnimal(Vector2D(640.0f, 620.0f), "Wolf", "Adult");
+    const EntityHandle pup = edm.createAnimal(Vector2D(620.0f, 600.0f), "Deer", "Pup");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    BOOST_REQUIRE(wolfAdult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    pinStill(adultA);
+    pinStill(adultB);
+    pinStill(wolfAdult);
+    pinStill(pup);
+
+    const Vector2D home(600.0f, 600.0f);
+    step(home);
+
+    BOOST_CHECK(behaviorOf(pup) == BehaviorType::Follow);
+    BOOST_CHECK(lastTargetOf(pup) == adultA);
+    BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+    BOOST_CHECK(lastTargetOf(pup) != wolfAdult);
+    BOOST_CHECK(lastTargetOf(pup) != adultB);
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowLeaderDeathRetargetsOrWanders) {
+    auto& edm = EntityDataManager::Instance();
+    const EntityHandle adultA = edm.createAnimal(Vector2D(600.0f, 600.0f), "Deer", "Adult");
+    const EntityHandle adultB = edm.createAnimal(Vector2D(700.0f, 600.0f), "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(Vector2D(620.0f, 600.0f), "Deer", "Pup");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    pinStill(adultA);
+    pinStill(adultB);
+    pinStill(pup);
+
+    const Vector2D home(600.0f, 600.0f);
+    step(home);
+    BOOST_REQUIRE(behaviorOf(pup) == BehaviorType::Follow);
+    BOOST_REQUIRE(lastTargetOf(pup) == adultA);
+
+    destroyActor(adultA);
+    bool retargeted = false;
+    for (int i = 0; i < 24; ++i) {
+        step(home);
+        if (lastTargetOf(pup) == adultB && behaviorOf(pup) == BehaviorType::Follow) {
+            retargeted = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(retargeted);
+    BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+
+    destroyActor(adultB);
+    bool wandered = false;
+    for (int i = 0; i < 24; ++i) {
+        step(home);
+        if (behaviorOf(pup) == BehaviorType::Wander) {
+            wandered = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(wandered);
+    BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+    BOOST_CHECK(!lastTargetOf(pup).isValid());
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowNoLeaderInRadiusWanders) {
+    auto& edm = EntityDataManager::Instance();
+    const EntityHandle adult = edm.createAnimal(Vector2D(100.0f, 100.0f), "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(Vector2D(700.0f, 100.0f), "Deer", "Pup");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    pinStill(adult);
+    pinStill(pup);
+    BOOST_CHECK_GT(Vector2D::distance(positionOf(pup), positionOf(adult)),
+        Behaviors::KIN_FOLLOW_BIND_RADIUS);
+
+    const Vector2D home(400.0f, 100.0f);
+    bool wandered = false;
+    for (int i = 0; i < 16; ++i) {
+        step(home);
+        if (behaviorOf(pup) == BehaviorType::Wander) {
+            wandered = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(wandered);
+    BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowHumanoidNeverBinds) {
+    auto& edm = EntityDataManager::Instance();
+    const EntityHandle villager =
+        edm.createNPCWithRaceClass(Vector2D(600.0f, 600.0f), "Human", "Villager");
+    const EntityHandle neighbor =
+        edm.createNPCWithRaceClass(Vector2D(640.0f, 600.0f), "Human", "Villager");
+    BOOST_REQUIRE(villager.isValid());
+    BOOST_REQUIRE(neighbor.isValid());
+    pinStill(villager);
+    pinStill(neighbor);
+
+    const BehaviorType assigned = behaviorOf(villager);
+    const Vector2D home(600.0f, 600.0f);
+    for (int i = 0; i < 16; ++i) {
+        step(home);
+    }
+    BOOST_CHECK(behaviorOf(villager) == assigned);
+    BOOST_CHECK(behaviorOf(villager) != BehaviorType::Follow);
+    BOOST_CHECK(!lastTargetOf(villager).isValid());
+
+    AIManager::Instance().assignBehavior(villager, "Follow");
+    step(home);
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Follow);
+    BOOST_CHECK(lastTargetOf(villager) != neighbor);
+    BOOST_CHECK(!lastTargetOf(villager).isValid());
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowCoarseStepStaysWithAdult) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D adultPos(600.0f, 600.0f);
+    const Vector2D pupPos(780.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(adultPos, "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(pupPos, "Deer", "Pup");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    pinStill(adult);
+
+    const Vector2D coarseRef(600.0f, 2400.0f);
+    const float startDistance = Vector2D::distance(positionOf(pup), positionOf(adult));
+    BOOST_CHECK_CLOSE(startDistance, 180.0f, 0.1f);
+
+    step(coarseRef);
+    BOOST_CHECK(edm.getHotDataByIndex(indexOf(pup)).tier == SimulationTier::Background);
+    BOOST_CHECK(edm.getHotDataByIndex(indexOf(adult)).tier == SimulationTier::Background);
+
+    bool bound = false;
+    for (int i = 0; i < 16; ++i) {
+        step(coarseRef);
+        if (behaviorOf(pup) == BehaviorType::Follow && lastTargetOf(pup) == adult) {
+            bound = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(bound);
+
+    const float afterInterval = Vector2D::distance(positionOf(pup), positionOf(adult));
+    BOOST_CHECK_LE(afterInterval, startDistance);
+
+    bool closed = afterInterval <= 150.0f;
+    for (int i = 0; i < 80 && !closed; ++i) {
+        step(coarseRef);
+        closed = Vector2D::distance(positionOf(pup), positionOf(adult)) <= 150.0f;
+    }
+    BOOST_CHECK(closed);
+    BOOST_CHECK(behaviorOf(pup) == BehaviorType::Follow);
+    BOOST_CHECK(lastTargetOf(pup) == adult);
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowPredatorHungerStillPreempts) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(home, "Wolf", "Adult");
+    const EntityHandle pup = edm.createAnimal(home + Vector2D(40.0f, 0.0f), "Wolf", "Pup");
+    const EntityHandle deer = edm.createAnimal(home + Vector2D(80.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    pinStill(adult);
+    pinStill(pup);
+    pinStill(deer);
+    BOOST_REQUIRE(edm.hasNpcNeed(indexOf(pup)));
+
+    step(home);
+    BOOST_REQUIRE(behaviorOf(pup) == BehaviorType::Follow);
+    BOOST_REQUIRE(lastTargetOf(pup) == adult);
+
+    edm.setNpcNeedPressure(indexOf(pup), 0.7f);
+    bool hunted = false;
+    for (int i = 0; i < 24; ++i) {
+        step(home);
+        if (behaviorOf(pup) == BehaviorType::Attack) {
+            hunted = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(hunted);
+
+    destroyActor(deer);
+    edm.setNpcNeedPressure(indexOf(pup), 0.0f);
+    bool restored = false;
+    for (int i = 0; i < 100; ++i) {
+        step(home);
+        if (behaviorOf(pup) == BehaviorType::Follow && lastTargetOf(pup) == adult) {
+            restored = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(restored);
+    BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowReusedSlotBindsSameFrameAdult) {
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const EntityHandle occupantA = edm.createAnimal(Vector2D(200.0f, 200.0f), "Deer", "Adult");
+    const EntityHandle occupantB = edm.createAnimal(Vector2D(240.0f, 200.0f), "Deer", "Adult");
+    BOOST_REQUIRE(occupantA.isValid());
+    BOOST_REQUIRE(occupantB.isValid());
+    const size_t slotA = indexOf(occupantA);
+    const size_t slotB = indexOf(occupantB);
+
+    ai.publishCoarseFrameCaches();
+    Vector2D published{};
+    BOOST_REQUIRE(ai.getPublishedNpcPosition(slotA, published));
+    BOOST_REQUIRE(ai.getPublishedNpcPosition(slotB, published));
+
+    destroyActor(occupantA);
+    destroyActor(occupantB);
+
+    const EntityHandle adult = edm.createAnimal(Vector2D(600.0f, 600.0f), "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(Vector2D(620.0f, 600.0f), "Deer", "Pup");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    BOOST_CHECK(indexOf(adult) == slotA || indexOf(adult) == slotB);
+    BOOST_CHECK(indexOf(pup) == slotA || indexOf(pup) == slotB);
+
+    // Spawn bind runs at create, before the next publish.
+    BOOST_CHECK(lastTargetOf(pup) == adult);
+    BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+    BOOST_CHECK(behaviorOf(pup) == BehaviorType::Follow);
+}
+
+BOOST_AUTO_TEST_CASE(KinFollowAnonymousHibernatedPupStaysPut) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D adultPos(2400.0f, 2400.0f);
+    const Vector2D pupPos(2440.0f, 2400.0f);
+    const EntityHandle adult = edm.createAnimal(adultPos, "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(pupPos, "Deer", "Pup");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    BOOST_REQUIRE(!edm.isTrackedActor(indexOf(adult)));
+    BOOST_REQUIRE(!edm.isTrackedActor(indexOf(pup)));
+
+    const Vector2D farRef(100.0f, 100.0f);
+    step(farRef);
+    BOOST_REQUIRE(edm.getHotDataByIndex(indexOf(pup)).tier == SimulationTier::Hibernated);
+    BOOST_REQUIRE(edm.getHotDataByIndex(indexOf(adult)).tier == SimulationTier::Hibernated);
+
+    const Vector2D start = positionOf(pup);
+    for (int i = 0; i < 16; ++i) {
+        step(farRef);
+    }
+    BOOST_CHECK(edm.getHotDataByIndex(indexOf(pup)).tier == SimulationTier::Hibernated);
+    BOOST_CHECK_CLOSE(positionOf(pup).getX(), start.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(positionOf(pup).getY(), start.getY(), 0.01f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

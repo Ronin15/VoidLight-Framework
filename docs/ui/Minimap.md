@@ -21,7 +21,7 @@ Colors:
 - Player marker `(255, 255, 255, 255)`, 4×4. It steps 2 px per tile from the cell's top-left. Local tile 7 starts at 14 px, so the marker extends to 18 px, 2 px past the 16×16 cell.
 - Dots 6×6, centered in the settlement chunk's cell (5 px inset). Neutral `(220, 200, 70, 255)`, Allied `(70, 170, 90, 255)`, Hostile `(200, 60, 60, 255)`.
 
-`applyMinimap()` returns unless the minimap exists and the HUD is visible. The player tile is `floor(pixel / TILE_SIZE)`. On a tile change, and only when `WorldManager` is initialized, it calls `markPlayerDiscovery`. With no world, every cell stays unexplored and the marker still moves.
+`applyMinimap()` returns unless the minimap exists and the HUD is visible. The player tile is `floor(pixel / TILE_SIZE)`. `GamePlayState` marks that tile through `WorldManager::markPlayerDiscovery` after the player updates, independently of HUD visibility. The HUD copies discovery bits for the view and refreshes when the player tile or chunk changed. With no world, every cell stays unexplored and the marker still moves.
 
 The window origin is `playerChunk - 4`. It is clamped into the grid only when that axis is larger than 9 chunks. Chunks outside the grid are hidden.
 

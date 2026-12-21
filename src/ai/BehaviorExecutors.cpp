@@ -5,6 +5,8 @@
 
 #include "ai/BehaviorExecutors.hpp"
 #include "ai/AICommandBus.hpp"
+#include "ai/KinFollow.hpp"
+#include "ai/RoleSchedule.hpp"
 #include "core/ThreadSystem.hpp"
 #include "core/WorkerBudget.hpp"
 #include "managers/AIManager.hpp"
@@ -282,11 +284,16 @@ void tickSelectorCooldown(NPCMemoryData& memory, float dt) {
 }
 
 void restoreHomeRole(size_t edmIndex) {
+    if (kinFollowEligible(edmIndex)) {
+        (void)bindKinFollow(edmIndex);
+        return;
+    }
     auto& edm = EntityDataManager::Instance();
     auto& ai = AIManager::Instance();
     const auto& charData = edm.getCharacterDataByIndex(edmIndex);
     if (charData.homeRole != static_cast<uint8_t>(BehaviorType::None)) {
-        const auto homeConfig = ai.getHomeConfig(edmIndex);
+        const auto homeConfig =
+            scheduledHomeConfig(edmIndex, ai.getEnvironmentSnapshot().period);
         if (homeConfig.type != BehaviorType::None &&
             homeConfig.type != BehaviorType::COUNT) {
             switchBehavior(edmIndex, homeConfig);
@@ -341,8 +348,30 @@ float scoreForOverrideType(BehaviorType type, float fleeScore, float attackScore
 
 } // namespace
 
+bool coarseFleeBeatsAttack(const NPCMemoryData& memory,
+    const CharacterData& character, float cautionScale) {
+    const float maxHealth = std::max(character.maxHealth, 1e-3f);
+    const float healthFrac = clamp01(character.health / maxHealth);
+    const float caution = std::max(0.0f, cautionScale);
+    const float fleeRaw = std::max(memory.emotions.fear, 1.0f - healthFrac);
+    const float fleeScore =
+        clamp01(fleeRaw * (1.0f - memory.personality.bravery) * caution);
+    const float attackScore = clamp01(
+        memory.personality.aggression * (0.5f + 0.5f * memory.emotions.aggression));
+    return fleeScore > attackScore;
+}
+
 bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
+    refreshScarcityGoal(ctx);
+    const bool kinEligible = kinFollowEligible(ctx.edmIndex);
     if (ctx.memoryData.selectorCooldown > 0.0f) {
+        if (kinEligible &&
+            EntityDataManager::Instance().getBehaviorConfigRef(ctx.edmIndex).type ==
+                BehaviorType::Follow) {
+            if (bindKinFollow(ctx.edmIndex)) {
+                ctx.memoryData.selectorCooldown = SELECTOR_COOLDOWN_SECONDS;
+            }
+        }
         return false;
     }
 
@@ -378,25 +407,16 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
     }
 
     const BehaviorType currentType = edm.getBehaviorConfigRef(ctx.edmIndex).type;
-    float forageRaw = 0.0f;
-    if (const NpcNeedData* need =
-            ctx.needs.get(static_cast<uint32_t>(ctx.edmIndex))) {
-        if (need->pressure >= FORAGE_ENTER_THRESHOLD && need->retryCooldown <= 0.0f) {
-            if (hasForageCandidate(ctx)) {
-                forageRaw = need->pressure;
-            } else if (currentType == BehaviorType::Forage) {
-                // Mid-episode with no candidate: keep forage motive high so the
-                // selector does not restore home before Forage's scarcity backoff.
-                forageRaw = need->pressure;
-            }
-        }
-    }
+    const NeedMotiveScores motives = scoreNeedMotives(ctx);
+    const float forageRaw = motives.forageRaw;
+    const float huntRaw = motives.huntRaw;
 
     constexpr float homeRaw = 0.5f;
     const float fleeScore =
         clamp01(fleeRaw * (1.0f - personality.bravery) * caution);
-    const float attackScore = clamp01(
+    const float combatAttackScore = clamp01(
         attackRaw * personality.aggression * (0.5f + 0.5f * emotions.aggression));
+    const float attackScore = std::max(combatAttackScore, huntRaw);
     const float forageScore = forageRaw;
     const float homeScore = clamp01(homeRaw + 0.5f * personality.loyalty);
 
@@ -405,16 +425,34 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
         argmaxOverride(fleeScore, attackScore, forageScore);
 
     const BehaviorType homeRole =
-        static_cast<BehaviorType>(ctx.characterData.homeRole);
+        scheduledHomeRole(ctx.edmIndex, ctx.envSnapshot.period);
     const bool atHome = (currentType == homeRole);
 
     auto armCooldown = [&]() {
         ctx.memoryData.selectorCooldown = SELECTOR_COOLDOWN_SECONDS;
     };
 
+    const bool huntOwns =
+        huntRaw >= 1.0f && attackRaw < 1.0f && fleeScore < huntRaw;
+    const bool liveCombatHold =
+        attackRaw >= 1.0f || huntRaw >= 1.0f ||
+        isUnderRecentAttack(ctx, RETALIATION_KEEP_SECONDS);
+    const bool combatFleeHungerOwns = huntOwns || liveCombatHold ||
+        overrideScore >= homeScore + SELECTOR_HYSTERESIS;
+
+    bool kinFollowHandledHome = false;
+    if (kinEligible && !combatFleeHungerOwns) {
+        if (bindKinFollow(ctx.edmIndex)) {
+            armCooldown();
+            return true;
+        }
+        kinFollowHandledHome = true;
+    }
+
     if (atHome) {
-        if (overrideScore >= homeScore + SELECTOR_HYSTERESIS) {
-            switchBehavior(ctx.edmIndex, overrideType);
+        if (huntOwns || overrideScore >= homeScore + SELECTOR_HYSTERESIS) {
+            switchBehavior(ctx.edmIndex,
+                huntOwns ? BehaviorType::Attack : overrideType);
             armCooldown();
             return true;
         }
@@ -423,9 +461,6 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
 
     // Hold temporary combat while a live Hostile engage remains and/or while
     // inside the retaliation window (Allied standing still keeps Attack/Chase).
-    const bool liveCombatHold =
-        attackRaw >= 1.0f || isUnderRecentAttack(ctx, RETALIATION_KEEP_SECONDS);
-
     if (isScoredOverrideType(currentType)) {
         // Keep Attack while engage/retaliation is live so tryEngage / selector
         // Attack is not undone by personality-scaled scores against the home
@@ -439,6 +474,9 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
             (currentType == BehaviorType::Forage) && forageScore > 0.0f;
         if (!holdCombat && !holdForageEpisode &&
             homeScore >= overrideScore + SELECTOR_HYSTERESIS) {
+            if (kinFollowHandledHome) {
+                return false;
+            }
             restoreHomeRole(ctx.edmIndex);
             armCooldown();
             return true;
@@ -465,6 +503,12 @@ bool selectBehaviorIfNeeded(BehaviorContext& ctx) {
     if (!liveCombatHold && homeRole != BehaviorType::None &&
         homeRole != BehaviorType::COUNT &&
         homeScore >= overrideScore + SELECTOR_HYSTERESIS && currentType != homeRole) {
+        if (scarcityTravelOwns(ctx)) {
+            return false;
+        }
+        if (kinFollowHandledHome) {
+            return false;
+        }
         restoreHomeRole(ctx.edmIndex);
         armCooldown();
         return true;
@@ -613,6 +657,44 @@ float scaleEmotionDelta(const PersonalityTraits& personality, float classResilie
     const float resilience = personality.getEffectiveResilience(classResilience);
     const float scale = 1.5f - resilience;
     return rawDelta * scale;
+}
+
+void rawSocialEmotionDeltas(uint8_t interactionType, float value, float& aggression,
+    float& fear, float& curiosity, float& suspicion) {
+    aggression = 0.0f;
+    fear = 0.0f;
+    curiosity = 0.0f;
+    suspicion = 0.0f;
+
+    switch (static_cast<AIManager::SocialInteractionType>(interactionType)) {
+        case AIManager::SocialInteractionType::Trade:
+            suspicion = -0.05f * (value > 0 ? 1.0f : -0.5f);
+            break;
+        case AIManager::SocialInteractionType::Gift:
+            suspicion = -0.15f;
+            aggression = -0.1f;
+            fear = -0.05f;
+            break;
+        case AIManager::SocialInteractionType::Greeting:
+            suspicion = -0.02f;
+            break;
+        case AIManager::SocialInteractionType::Help:
+            suspicion = -0.2f;
+            aggression = -0.15f;
+            fear = -0.1f;
+            break;
+        case AIManager::SocialInteractionType::Theft:
+            suspicion = 0.4f;
+            aggression = 0.3f;
+            fear = 0.1f;
+            break;
+        case AIManager::SocialInteractionType::Insult:
+            aggression = 0.2f;
+            suspicion = 0.15f;
+            break;
+        default:
+            break;
+    }
 }
 
 void applyFearContagion(size_t edmIndex, float effectiveDt) {

@@ -6,6 +6,8 @@
 #include "managers/AIManager.hpp"
 #include "ai/AICommandBus.hpp"
 #include "ai/BehaviorExecutors.hpp"
+#include "ai/KinFollow.hpp"
+#include "ai/RoleSchedule.hpp"
 #include "ai/internal/Crowd.hpp"
 #include "core/Logger.hpp"
 #include "core/ThreadSystem.hpp"
@@ -24,11 +26,13 @@
 #include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include "world/HarvestCommit.hpp"
+#include "world/HarvestRespawn.hpp"
 #include "utils/SIMDMath.hpp"
 #include <array>
 #include <algorithm>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <memory>
 #include <unordered_map>
 
@@ -170,6 +174,10 @@ bool AIManager::init() {
             AI_ERROR("CollisionManager must be initialized before AIManager");
             return false;
         }
+        if (!EntityDataManager::Instance().isInitialized()) {
+            AI_ERROR("EntityDataManager must be initialized before AIManager");
+            return false;
+        }
 
         // Cache manager references for hot path usage (avoid singleton lookups)
         mp_pathfinderManager = &PathfinderManager::Instance();
@@ -188,7 +196,13 @@ bool AIManager::init() {
         m_coarseVisitSourceStamp.reserve(INITIAL_CAPACITY);
         m_spatialIndexBuffer.reserve(INITIAL_CAPACITY);
         m_spatialScanRank.reserve(INITIAL_CAPACITY);
+        m_publishedNpcPositions.reserve(INITIAL_CAPACITY);
+        m_publishedNpcValid.reserve(INITIAL_CAPACITY);
         m_consumptionChanges.reserve(8);
+        m_scarceAreas.reserve(64);
+        m_settlementCenters.reserve(32);
+        m_scarcityClusters.reserve(64);
+        m_settlementScratch.reserve(32);
 
         resetFactionStances();
 
@@ -217,6 +231,8 @@ bool AIManager::init() {
                         return;
                     }
 
+                    (void)Behaviors::dropNeedOnPreyHit(attackerIdx, victimIdx);
+
                     // Player incidents adjust standing only; the stance
                     // table stays NPC-faction <-> NPC-faction.
                     const EntityKind attackerKind = edm.getHotDataByIndex(attackerIdx).kind;
@@ -241,6 +257,11 @@ bool AIManager::init() {
                         victimFaction >= MAX_FACTIONS) {
                         return;
                     }
+
+                    // Restart both directed quiet clocks before the already-Hostile
+                    // return so a fresh hit, including Slice 18, keeps the pair Hostile.
+                    restartStanceRecovery(victimFaction, attackerFaction);
+                    restartStanceRecovery(attackerFaction, victimFaction);
 
                     const bool victimTowardAttackerChanged =
                         getStance(victimFaction, attackerFaction) != FactionStance::Hostile;
@@ -289,6 +310,8 @@ bool AIManager::init() {
 
         // Register default behaviors (Idle, Wander, Chase, Guard, Attack, Flee, Follow)
         registerDefaultBehaviors();
+        Behaviors::rebuildRoleScheduleTables();
+        Behaviors::rebuildKinFollowRoleTables();
 
         AI_INFO("AIManager initialized successfully");
         return true;
@@ -359,6 +382,8 @@ void AIManager::clean() {
         m_npcSpatialGrid.clear();
         m_spatialIndexBuffer.clear();
         m_spatialScanRank.clear();
+        m_publishedNpcPositions.clear();
+        m_publishedNpcValid.clear();
         clearCoarseVisitSources();
     }
 
@@ -413,6 +438,8 @@ void AIManager::prepareForStateTransition() {
         m_npcSpatialGrid.clear();
         m_spatialIndexBuffer.clear();
         m_spatialScanRank.clear();
+        m_publishedNpcPositions.clear();
+        m_publishedNpcValid.clear();
         clearCoarseVisitSources();
 
         AI_INFO_IF(entityCount > 0,
@@ -448,6 +475,11 @@ void AIManager::update(float deltaTime) {
         m_globallyPaused.load(std::memory_order_acquire)) {
         return;
     }
+
+    tickFactionStanceRecovery();
+
+    EntityDataManager::Instance().tickDeathRecords(
+        GameTimeManager::Instance().getTotalGameTimeSeconds());
 
     // Early exit if no AI-managed entities (e.g., just player with no NPCs)
     // This avoids all setup overhead when there's no behavior work to do
@@ -514,6 +546,9 @@ void AIManager::update(float deltaTime) {
         const float cachedGameTime = m_coarseGameTime;
         const EnvironmentSnapshot cachedEnvSnapshot = m_environmentSnapshot;
         const HarvestableSnapshotView cachedHarvestables = harvestableSnapshotView();
+        const auto cachedScarceAreas = getPublishedScarceAreas();
+        const auto cachedSettlementCenters = getPublishedSettlementCenters();
+        const auto cachedScarcityClusters = getPublishedScarcityClusters();
 
         // WorkerBudget manager — used per-type bucket below.
         auto& budgetMgr = VoidLight::WorkerBudgetManager::Instance();
@@ -559,7 +594,8 @@ void AIManager::update(float deltaTime) {
                 worldWidth, worldHeight, cachedPlayerHandle,
                 cachedPlayerPosition, cachedPlayerVelocity,
                 cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
-                cachedHarvestables, frameCounter,
+                cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
+                cachedScarcityClusters, frameCounter,
                 m_singleBatchEvents,
                 m_singleBatchKnockbackClears,
                 m_singleBatchMessages);
@@ -611,12 +647,14 @@ void AIManager::update(float deltaTime) {
                     [this, i, bStart, bEnd, deltaTime, worldWidth, worldHeight,
                         cachedPlayerHandle, cachedPlayerPosition, cachedPlayerVelocity,
                         cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
-                        cachedHarvestables, frameCounter]() {
+                        cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
+                        cachedScarcityClusters, frameCounter]() {
                         processBatch(m_activeIndicesBuffer, bStart, bEnd, deltaTime,
                             worldWidth, worldHeight, cachedPlayerHandle,
                             cachedPlayerPosition, cachedPlayerVelocity,
                             cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
-                            cachedHarvestables, frameCounter,
+                            cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
+                            cachedScarcityClusters, frameCounter,
                             m_batchEventBuffers[i],
                             m_batchKnockbackClears[i],
                             m_batchMessageBuffers[i]);
@@ -690,6 +728,14 @@ void AIManager::update(float deltaTime) {
         commitQueuedHarvests();
         commitQueuedBehaviorTransitions();
         commitQueuedBehaviorMessages();
+
+        if (!edm.deathRecords().empty()) {
+            for (size_t hunterIdx : edm.getActiveIndices()) {
+                if (edm.hasNpcNeed(hunterIdx) && Behaviors::huntReady(hunterIdx)) {
+                    (void)Behaviors::tryConsumeFreshPreyDeath(hunterIdx);
+                }
+            }
+        }
 
         m_frameCounter.fetch_add(1, std::memory_order_relaxed);
 
@@ -901,6 +947,8 @@ void AIManager::assignBehavior(EntityHandle handle,
     syncNpcCollisionTowardPlayer(edmIndex);
 
     m_totalAssignmentCount.fetch_add(1, std::memory_order_relaxed);
+    lock.unlock();
+    Behaviors::bindKinFollow(edmIndex, true);
 }
 
 void AIManager::assignBehavior(EntityHandle handle,
@@ -992,6 +1040,8 @@ void AIManager::assignBehavior(EntityHandle handle,
     syncNpcCollisionTowardPlayer(edmIndex);
 
     m_totalAssignmentCount.fetch_add(1, std::memory_order_relaxed);
+    lock.unlock();
+    Behaviors::bindKinFollow(edmIndex, true);
 }
 
 VoidLight::BehaviorConfigData AIManager::getHomeConfig(size_t edmIndex) const {
@@ -1195,34 +1245,8 @@ void AIManager::applySocialInteraction(EntityHandle npcHandle,
     float fear = 0.0f;
     float curiosity = 0.0f;
     float suspicion = 0.0f;
-
-    switch (interactionType) {
-        case SocialInteractionType::Trade:
-            suspicion = -0.05f * (value > 0 ? 1.0f : -0.5f);
-            break;
-        case SocialInteractionType::Gift:
-            suspicion = -0.15f;
-            aggression = -0.1f;
-            fear = -0.05f;
-            break;
-        case SocialInteractionType::Greeting:
-            suspicion = -0.02f;
-            break;
-        case SocialInteractionType::Help:
-            suspicion = -0.2f;
-            aggression = -0.15f;
-            fear = -0.1f;
-            break;
-        case SocialInteractionType::Theft:
-            suspicion = 0.4f;
-            aggression = 0.3f;
-            fear = 0.1f;
-            break;
-        case SocialInteractionType::Insult:
-            aggression = 0.2f;
-            suspicion = 0.15f;
-            break;
-    }
+    Behaviors::rawSocialEmotionDeltas(static_cast<uint8_t>(interactionType), value,
+        aggression, fear, curiosity, suspicion);
 
     const auto& memoryData = edm.getMemoryData(idx);
     const CharacterData& characterData = edm.getCharacterDataByIndex(idx);
@@ -1324,7 +1348,13 @@ void AIManager::setStance(uint8_t fromFaction, uint8_t towardFaction, FactionSta
     if (fromFaction == towardFaction) {
         return;
     }
+    const FactionStance oldStance = m_factionStances[fromFaction][towardFaction];
     commitDirectedStance(fromFaction, towardFaction, stance, 0);
+    if (oldStance != stance) {
+        FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+        recovery.lastDisturbGameTime = GameTimeManager::Instance().getTotalGameTimeSeconds();
+        recovery.peaceActs = 0;
+    }
 }
 
 bool AIManager::isHostileTo(uint8_t fromFaction, uint8_t towardFaction) const {
@@ -1350,6 +1380,93 @@ void AIManager::worsenStance(uint8_t fromFaction, uint8_t towardFaction) {
         next = FactionStance::Hostile;
     }
     commitDirectedStance(fromFaction, towardFaction, next, 0);
+    FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+    recovery.lastDisturbGameTime = GameTimeManager::Instance().getTotalGameTimeSeconds();
+    recovery.peaceActs = 0;
+    recovery.armed = true;
+}
+
+void AIManager::improveStance(uint8_t fromFaction, uint8_t towardFaction) {
+    if (fromFaction >= MAX_FACTIONS || towardFaction >= MAX_FACTIONS) {
+        return;
+    }
+    if (fromFaction == towardFaction) {
+        return;
+    }
+    const FactionStance cell = m_factionStances[fromFaction][towardFaction];
+    FactionStance next = cell;
+    if (cell == FactionStance::Hostile) {
+        next = FactionStance::Neutral;
+    } else if (cell == FactionStance::Neutral) {
+        next = FactionStance::Allied;
+    }
+    commitDirectedStance(fromFaction, towardFaction, next, 0);
+}
+
+void AIManager::noteFactionPeaceAct(uint8_t factionA, uint8_t factionB) {
+    if (factionA >= MAX_FACTIONS || factionB >= MAX_FACTIONS) {
+        return;
+    }
+    if (factionA == factionB) {
+        return;
+    }
+
+    const float now = GameTimeManager::Instance().getTotalGameTimeSeconds();
+    const auto stepDirected = [&](uint8_t fromFaction, uint8_t towardFaction) {
+        if (m_factionStances[fromFaction][towardFaction] == FactionStance::Allied) {
+            return;
+        }
+        FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+        ++recovery.peaceActs;
+        if (recovery.peaceActs < STANCE_RECOVERY_PEACE_ACTS_PER_STEP) {
+            return;
+        }
+        improveStance(fromFaction, towardFaction);
+        recovery.peaceActs = 0;
+        recovery.lastDisturbGameTime = now;
+        if (m_factionStances[fromFaction][towardFaction] != FactionStance::Allied) {
+            recovery.armed = true;
+        }
+    };
+    stepDirected(factionA, factionB);
+    stepDirected(factionB, factionA);
+}
+
+void AIManager::tickFactionStanceRecovery() {
+    const float now = GameTimeManager::Instance().getTotalGameTimeSeconds();
+    for (uint8_t fromFaction = 0; fromFaction < MAX_FACTIONS; ++fromFaction) {
+        for (uint8_t towardFaction = 0; towardFaction < MAX_FACTIONS; ++towardFaction) {
+            if (fromFaction == towardFaction) {
+                continue;
+            }
+            FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+            if (m_factionStances[fromFaction][towardFaction] == FactionStance::Allied) {
+                recovery.armed = false;
+                continue;
+            }
+            if (!recovery.armed) {
+                continue;
+            }
+            if (now - recovery.lastDisturbGameTime < STANCE_RECOVERY_QUIET_GAME_SECONDS) {
+                continue;
+            }
+            improveStance(fromFaction, towardFaction);
+            recovery.lastDisturbGameTime = now;
+        }
+    }
+}
+
+void AIManager::restartStanceRecovery(uint8_t fromFaction, uint8_t towardFaction) {
+    FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+    recovery.lastDisturbGameTime = GameTimeManager::Instance().getTotalGameTimeSeconds();
+    recovery.peaceActs = 0;
+    recovery.armed = true;
+}
+
+void AIManager::clearStanceRecovery() {
+    for (auto& row : m_stanceRecovery) {
+        row.fill(FactionStanceRecoveryCell{});
+    }
 }
 
 void AIManager::resetFactionStances() {
@@ -1375,6 +1492,7 @@ void AIManager::resetFactionStances() {
     for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
         refreshFactionHasHostile(faction);
     }
+    clearStanceRecovery();
 }
 
 void AIManager::commitDirectedStance(uint8_t fromFaction, uint8_t towardFaction,
@@ -1386,6 +1504,13 @@ void AIManager::commitDirectedStance(uint8_t fromFaction, uint8_t towardFaction,
     }
     cell = newStance;
     refreshFactionHasHostile(fromFaction);
+    FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+    if (newStance == FactionStance::Allied) {
+        recovery.armed = false;
+        recovery.peaceActs = 0;
+    } else {
+        recovery.armed = true;
+    }
     emitStanceChanged(fromFaction, towardFaction, oldStance, newStance, settlementId, false);
 }
 
@@ -1566,19 +1691,124 @@ void AIManager::applyPlayerCreatureIncident(EntityHandle player, size_t npcIdx,
         return;
     }
     relation.score = next;
+    const int16_t applied = static_cast<int16_t>(
+        static_cast<int16_t>(next) - static_cast<int16_t>(current));
 
     const FactionStance newRelation = relationFromStanding(next);
-    if (oldRelation == newRelation) {
+    if (oldRelation != newRelation) {
+        if (player == m_playerHandle) {
+            syncNpcCollisionTowardPlayer(npcIdx);
+        }
+        const uint8_t fromFaction = edm.getCharacterDataByIndex(npcIdx).faction;
+        const Vector2D& npcPos = edm.getHotDataByIndex(npcIdx).transform.position;
+        const auto territory = queryTerritoryAtPixel(npcPos.getX(), npcPos.getY());
+        emitStanceChanged(fromFaction, CharacterData::NO_FACTION, oldRelation, newRelation,
+            territory ? territory->settlementId : 0, true);
+    }
+
+    applyWitnessedCreatureIncident(player, npcIdx, applied);
+}
+
+void AIManager::applyWitnessedCreatureIncident(EntityHandle player, size_t victimIdx,
+    int16_t appliedDelta) {
+    if (appliedDelta == 0) {
         return;
     }
-    if (player == m_playerHandle) {
-        syncNpcCollisionTowardPlayer(npcIdx);
+    const int8_t witnessDelta = static_cast<int8_t>(
+        (static_cast<int>(appliedDelta) * PLAYER_INCIDENT_WITNESS_NUMERATOR) /
+        PLAYER_INCIDENT_WITNESS_DENOMINATOR);
+    if (witnessDelta == 0) {
+        return;
     }
-    const uint8_t fromFaction = edm.getCharacterDataByIndex(npcIdx).faction;
-    const Vector2D& npcPos = edm.getHotDataByIndex(npcIdx).transform.position;
-    const auto territory = queryTerritoryAtPixel(npcPos.getX(), npcPos.getY());
-    emitStanceChanged(fromFaction, CharacterData::NO_FACTION, oldRelation, newRelation,
-        territory ? territory->settlementId : 0, true);
+
+    auto& edm = EntityDataManager::Instance();
+    if (victimIdx >= edm.getHotDataArray().size()) {
+        return;
+    }
+    const auto& victimChar = edm.getCharacterDataByIndex(victimIdx);
+    const CreatureCategory victimCategory = victimChar.category;
+    const uint8_t victimTypeId = victimChar.typeId;
+    const Vector2D victimPos = edm.getHotDataByIndex(victimIdx).transform.position;
+
+    auto applyToWitness = [&](size_t edmIdx) {
+        if (edmIdx == victimIdx) {
+            return;
+        }
+        if (edmIdx >= m_edmToStorageIndex.size()) {
+            return;
+        }
+        const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+        if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+            return;
+        }
+        const auto& hot = edm.getHotDataByIndex(edmIdx);
+        if (!hot.isAlive()) {
+            return;
+        }
+        const auto& character = edm.getCharacterDataByIndex(edmIdx);
+        if (character.category != victimCategory || character.typeId != victimTypeId) {
+            return;
+        }
+
+        seedPlayerCreatureRelationIfAbsent(edmIdx);
+        if (!edm.hasPlayerCreatureRelation(edmIdx)) {
+            return;
+        }
+        PlayerCreatureRelation& relation = edm.applyPlayerCreatureRelation(edmIdx);
+        const int8_t current = relation.score;
+        const FactionStance oldRelation = relationFromStanding(current);
+        const int16_t clamped = std::clamp(
+            static_cast<int16_t>(static_cast<int16_t>(current) + witnessDelta),
+            static_cast<int16_t>(PLAYER_STANDING_MIN),
+            static_cast<int16_t>(PLAYER_STANDING_MAX));
+        const int8_t next = static_cast<int8_t>(clamped);
+        if (next == current) {
+            return;
+        }
+        relation.score = next;
+
+        const FactionStance newRelation = relationFromStanding(next);
+        if (oldRelation == newRelation) {
+            return;
+        }
+        if (player == m_playerHandle) {
+            syncNpcCollisionTowardPlayer(edmIdx);
+        }
+        const uint8_t fromFaction = character.faction;
+        const Vector2D& witnessPos = hot.transform.position;
+        const auto territory = queryTerritoryAtPixel(witnessPos.getX(), witnessPos.getY());
+        emitStanceChanged(fromFaction, CharacterData::NO_FACTION, oldRelation, newRelation,
+            territory ? territory->settlementId : 0, true);
+    };
+
+    if (m_npcSpatialGrid.empty()) {
+        const float radiusSq =
+            PLAYER_INCIDENT_WITNESS_RADIUS * PLAYER_INCIDENT_WITNESS_RADIUS;
+        const size_t slotCount = edm.getHotDataArray().size();
+        for (size_t edmIdx : m_storage.edmIndices) {
+            if (edmIdx >= slotCount || edmIdx >= m_edmToStorageIndex.size()) {
+                continue;
+            }
+            const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+            if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                continue;
+            }
+            const auto& hotData = edm.getHotDataByIndex(edmIdx);
+            if (!hotData.isAlive()) {
+                continue;
+            }
+            const float distSq =
+                Vector2D::distanceSquared(victimPos, hotData.transform.position);
+            if (distSq > radiusSq) {
+                continue;
+            }
+            applyToWitness(edmIdx);
+        }
+        return;
+    }
+
+    m_npcSpatialGrid.queryRadius(victimPos, PLAYER_INCIDENT_WITNESS_RADIUS,
+        [&](const AISpatialGrid::Entry& entry) { applyToWitness(entry.edmIndex); });
 }
 
 int8_t AIManager::getPlayerCreatureScore(size_t edmIndex) const {
@@ -1635,6 +1865,32 @@ void AIManager::restorePlayerFactionStanding(EntityHandle player,
         for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
             syncFactionCollisionTowardPlayer(faction);
         }
+    }
+}
+
+void AIManager::restorePlayerCreatureScore(size_t edmIndex, int8_t score) {
+    auto& edm = EntityDataManager::Instance();
+    if (edmIndex >= edm.getHotDataArray().size()) {
+        return;
+    }
+    const auto& hot = edm.getHotDataByIndex(edmIndex);
+    if (hot.kind != EntityKind::NPC) {
+        return;
+    }
+    const auto& character = edm.getCharacterDataByIndex(edmIndex);
+    if (character.category != CreatureCategory::Monster &&
+        character.category != CreatureCategory::Animal) {
+        return;
+    }
+
+    const int8_t clamped = static_cast<int8_t>(std::clamp(
+        static_cast<int16_t>(score),
+        static_cast<int16_t>(PLAYER_STANDING_MIN),
+        static_cast<int16_t>(PLAYER_STANDING_MAX)));
+    edm.applyPlayerCreatureRelation(edmIndex).score = clamped;
+
+    if (m_playerHandle.isValid() && edm.getIndex(m_playerHandle) != SIZE_MAX) {
+        syncNpcCollisionTowardPlayer(edmIndex);
     }
 }
 
@@ -1817,7 +2073,9 @@ void AIManager::publishCoarseFrameCaches() {
     m_environmentSnapshot = combineEnvironmentScales(
         hourToTimePeriod(GameTimeManager::Instance().getGameHour()),
         static_cast<WeatherType>(m_lastWeatherType));
+    const size_t rebuildsBefore = m_harvestableSnapshotRebuilds;
     refreshHarvestableSnapshot();
+    refreshScarcityPublish(m_harvestableSnapshotRebuilds != rebuildsBefore);
     rebuildNpcSpatialGrid();
 }
 
@@ -1851,7 +2109,9 @@ void AIManager::rebuildNpcSpatialGrid() {
         m_spatialIndexBuffer.push_back(edmIdx);
     }
 
-    m_npcSpatialGrid.rebuild(m_spatialIndexBuffer, [&edm](size_t edmIdx) {
+    m_publishedNpcPositions.assign(slotCount, Vector2D{});
+    m_publishedNpcValid.assign(slotCount, 0);
+    m_npcSpatialGrid.rebuild(m_spatialIndexBuffer, [&edm, this](size_t edmIdx) {
         AISpatialGrid::Entry entry;
         const auto& hot = edm.getHotDataByIndex(edmIdx);
         entry.edmIndex = edmIdx;
@@ -1860,6 +2120,10 @@ void AIManager::rebuildNpcSpatialGrid() {
         entry.tier = static_cast<uint8_t>(hot.tier);
         entry.tracked = edm.isTrackedActor(edmIdx);
         entry.hasMemory = edm.hasMemoryData(edmIdx);
+        if (edmIdx < m_publishedNpcPositions.size()) {
+            m_publishedNpcPositions[edmIdx] = entry.position;
+            m_publishedNpcValid[edmIdx] = 1;
+        }
         return entry;
     });
 }
@@ -1979,6 +2243,21 @@ bool AIManager::isCreatureHostileTowardPlayer(size_t edmIndex) const {
         m_creatureHostileTowardPlayer[edmIndex] != 0;
 }
 
+bool AIManager::hostileTowardPlayer(size_t edmIndex) const {
+    if (!m_coarsePlayerValid) {
+        return false;
+    }
+    const CharacterData& characterData =
+        EntityDataManager::Instance().getCharacterDataByIndex(edmIndex);
+    const bool wildlife = characterData.category == CreatureCategory::Monster ||
+        characterData.category == CreatureCategory::Animal;
+    if (wildlife) {
+        return isCreatureHostileTowardPlayer(edmIndex);
+    }
+    return characterData.faction < MAX_FACTIONS &&
+        isFactionHostileTowardPlayer(characterData.faction);
+}
+
 HarvestableSnapshotView AIManager::getHarvestableSnapshotView() const {
     return harvestableSnapshotView();
 }
@@ -2020,6 +2299,53 @@ void AIManager::scanHostileInRadius(uint8_t fromFaction, const Vector2D& center,
     }
     emitFactionScanHits(fromFaction, FactionStance::Hostile, center, radius,
         outEdmIndices, excludePlayer);
+}
+
+size_t AIManager::findNearestHostileIndex(uint8_t fromFaction, const Vector2D& center,
+    bool excludePlayer) const {
+    if (fromFaction >= MAX_FACTIONS || !m_factionHasHostile[fromFaction]) {
+        return SIZE_MAX;
+    }
+
+    size_t nearest = SIZE_MAX;
+    float nearestDistSq = std::numeric_limits<float>::max();
+    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+        if (m_factionStances[fromFaction][faction] != FactionStance::Hostile) {
+            continue;
+        }
+        for (size_t edmIdx : m_factionEdmIndices[faction]) {
+            if (edmIdx >= m_edmToStorageIndex.size()) {
+                continue;
+            }
+            const size_t storageIdx = m_edmToStorageIndex[edmIdx];
+            if (storageIdx == SIZE_MAX || storageIdx >= m_storage.size()) {
+                continue;
+            }
+            if (edmIdx >= m_publishedNpcValid.size() || m_publishedNpcValid[edmIdx] == 0) {
+                continue;
+            }
+            if (excludePlayer && m_cachedPlayerEdmIdx != SIZE_MAX &&
+                edmIdx == m_cachedPlayerEdmIdx) {
+                continue;
+            }
+            const float distSq =
+                Vector2D::distanceSquared(center, m_publishedNpcPositions[edmIdx]);
+            if (distSq < nearestDistSq ||
+                (distSq == nearestDistSq && edmIdx < nearest)) {
+                nearestDistSq = distSq;
+                nearest = edmIdx;
+            }
+        }
+    }
+    return nearest;
+}
+
+bool AIManager::getPublishedNpcPosition(size_t edmIndex, Vector2D& outPosition) const {
+    if (edmIndex >= m_publishedNpcValid.size() || m_publishedNpcValid[edmIndex] == 0) {
+        return false;
+    }
+    outPosition = m_publishedNpcPositions[edmIndex];
+    return true;
 }
 
 void AIManager::addToIndices(size_t edmIndex, BehaviorType behaviorType) {
@@ -2292,9 +2618,7 @@ void AIManager::commitQueuedHarvests() {
         }
 
         if (auto* need = needSidecar.get(static_cast<uint32_t>(harvesterIdx))) {
-            need->pressure = 0.0f;
-            need->failCount = 0;
-            need->retryCooldown = 0.0f;
+            Behaviors::satisfyNeed(*need);
             Behaviors::restoreHomeRole(harvesterIdx);
         }
     }
@@ -2406,32 +2730,74 @@ void AIManager::clearHarvestableSnapshot() {
     m_harvestableGridCols = 0;
     m_harvestableGridRows = 0;
     m_harvestableSnapshotVersion = UINT64_MAX;
+    m_scarceAreas.clear();
+    m_settlementCenters.clear();
+    m_scarcityClusters.clear();
+    m_settlementScratch.clear();
+}
+
+void AIManager::refreshScarcityPublish(bool snapshotRebuilt) {
+    VoidLight::HarvestRespawn::copyScarceAreas(m_scarceAreas);
+
+    m_settlementCenters.clear();
+    if (WorldManager::Instance().isInitialized()) {
+        WorldManager::Instance().copySettlements(m_settlementScratch);
+        m_settlementCenters.reserve(m_settlementScratch.size());
+        for (const VoidLight::SettlementRecord& settlement : m_settlementScratch) {
+            ScarcitySettlementCenter published;
+            published.id = settlement.id;
+            published.center = Vector2D(
+                (static_cast<float>(settlement.centerTileX) + 0.5f) * VoidLight::TILE_SIZE,
+                (static_cast<float>(settlement.centerTileY) + 0.5f) * VoidLight::TILE_SIZE);
+            m_settlementCenters.push_back(published);
+        }
+    } else {
+        m_settlementScratch.clear();
+    }
+
+    if (snapshotRebuilt || m_scarcityClusters.empty()) {
+        rebuildScarcityClusters();
+    }
+}
+
+void AIManager::rebuildScarcityClusters() {
+    m_scarcityClusters.clear();
+    if (m_harvestableSnapshot.empty() || m_harvestableCellStarts.size() < 2) {
+        return;
+    }
+
+    const HarvestableSnapshotView view = harvestableSnapshotView();
+    const size_t cellCount = static_cast<size_t>(view.cols) * view.rows;
+    m_scarcityClusters.reserve(cellCount);
+    constexpr float RADIUS_SQ =
+        VoidLight::HarvestCommit::SCARCITY_RADIUS * VoidLight::HarvestCommit::SCARCITY_RADIUS;
+    for (size_t cell = 0; cell < cellCount; ++cell) {
+        const uint32_t begin = m_harvestableCellStarts[cell];
+        const uint32_t end = m_harvestableCellStarts[cell + 1];
+        const uint32_t count = end - begin;
+        if (count < VoidLight::HarvestCommit::SCARCITY_THRESHOLD) {
+            continue;
+        }
+        Vector2D sum{};
+        for (uint32_t i = begin; i < end; ++i) {
+            sum += m_harvestableSnapshot[i].position;
+        }
+        const Vector2D centroid = sum / static_cast<float>(count);
+        bool scarce = false;
+        for (const auto& area : m_scarceAreas) {
+            if (Vector2D::distanceSquared(centroid, area.center) <= RADIUS_SQ) {
+                scarce = true;
+                break;
+            }
+        }
+        if (!scarce) {
+            m_scarcityClusters.push_back(ScarcityCluster{centroid});
+        }
+    }
 }
 
 void AIManager::syncNeedForRole(size_t edmIndex, BehaviorType behaviorType, bool defaultConfig) {
-    auto& edm = EntityDataManager::Instance();
-    // Forage owns its entry (initForage creates it and the executor requires it).
-    if (behaviorType == BehaviorType::Forage) {
-        return;
-    }
-    // Survival need is civilian-only: humanoid NPCs whose home role is Idle or
-    // Wander with the default config. Forage returns through switchBehavior(),
-    // which rebuilds the default config, so preset/custom configs (SmallWander,
-    // authored overrides) never forage and keep their assigned config.
-    const bool eligible = defaultConfig &&
-        (behaviorType == BehaviorType::Idle || behaviorType == BehaviorType::Wander) &&
-        edm.getHotDataByIndex(edmIndex).kind == EntityKind::NPC &&
-        edm.getCharacterDataByIndex(edmIndex).category == CreatureCategory::NPC;
-    if (!eligible) {
-        edm.removeNpcNeed(edmIndex);
-        return;
-    }
-    // The leash anchor is the position at assignment time; switchBehavior never
-    // reaches this path, so the anchor survives Forage/Flee round trips.
-    if (!edm.hasNpcNeed(edmIndex)) {
-        Behaviors::seedNeed(edm.ensureNpcNeed(edmIndex), edm.getHandle(edmIndex).getId(),
-            edm.getTransformByIndex(edmIndex).position, edm.getCharacterDataByIndex(edmIndex));
-    }
+    Behaviors::syncNeedForRole(edmIndex, behaviorType, defaultConfig);
 }
 
 void AIManager::commitQueuedBehaviorMessages() {
@@ -2630,6 +2996,8 @@ void AIManager::resetBehaviors() {
     m_npcSpatialGrid.clear();
     m_spatialIndexBuffer.clear();
     m_spatialScanRank.clear();
+    m_publishedNpcPositions.clear();
+    m_publishedNpcValid.clear();
     clearCoarseVisitSources();
     resetFactionStances();
 
@@ -2666,6 +3034,9 @@ void AIManager::processBatch(
     float gameTime,
     EnvironmentSnapshot envSnapshot,
     const HarvestableSnapshotView& harvestables,
+    std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceAreas,
+    std::span<const ScarcitySettlementCenter> settlementCenters,
+    std::span<const ScarcityCluster> scarcityClusters,
     uint64_t frameCounter,
     std::vector<EventManager::DeferredEvent>& outEvents,
     std::vector<uint32_t>& outKnockbackClears,
@@ -2859,9 +3230,7 @@ void AIManager::processBatch(
         const bool factionInRange = characterData.faction < MAX_FACTIONS;
         const auto& stanceRow = factionInRange ? m_factionStances[characterData.faction] : kNeutralFactionStanceRow;
         const bool hasHostileInRow = factionInRange && m_factionHasHostile[characterData.faction];
-        const bool wildlife = characterData.category == CreatureCategory::Monster ||
-            characterData.category == CreatureCategory::Animal;
-        const bool hostileTowardPlayer = playerValid && (wildlife ? (edmIdx < m_creatureHostileTowardPlayer.size() && m_creatureHostileTowardPlayer[edmIdx] != 0) : (factionInRange && m_playerHostileByFaction[characterData.faction]));
+        const bool hostileTowardPlayer = this->hostileTowardPlayer(edmIdx);
 
         BehaviorContext ctx(
             transform, edmHotData, m_storage.handles[storageIdx].getId(), edmIdx,
@@ -2869,7 +3238,8 @@ void AIManager::processBatch(
             behaviorData, pathData, memoryData, characterData,
             0.0f, 0.0f, worldWidth, worldHeight, true, gameTime,
             stanceRow, hostileTowardPlayer, hasHostileInRow,
-            knockbackSidecar, needSidecar, envSnapshot, harvestables);
+            knockbackSidecar, needSidecar, envSnapshot, harvestables,
+            scarceAreas, settlementCenters, scarcityClusters);
 
         Behaviors::tickSelectorCooldown(memoryData, deltaTime);
         if ((edmIdx % Behaviors::SELECTOR_STAGGER_MOD) ==

@@ -20,6 +20,7 @@ namespace VoidLight {
  * createNPCWithRaceClass always auto-registers classes.json suggestedBehavior.
  * After a successful create, spawnNpc writes a tracked ActorIdentity (empty
  * name, significance 1, assigned id) before any optional behavior override.
+ * Restore does not use this helper: it assigns a new id.
  * Empty behaviorOverride leaves that assignment (no second assign).
  * Non-empty behaviorOverride calls assignBehavior after create, which writes
  * both homeRole and the current behaviorType.
@@ -36,7 +37,7 @@ namespace VoidLight {
  *
  * createMonster auto-registers JSON suggestedBehavior. This helper does not
  * override behavior and does not seed the player score; AIManager seeds when
- * the sidecar is absent.
+ * the sidecar is absent. Restore does not use this helper: it assigns a new id.
  */
 [[nodiscard]] EntityHandle spawnMonster(const Vector2D& position,
     const std::string& monsterType,
@@ -49,7 +50,8 @@ namespace VoidLight {
  *        name. Other animals stay anonymous.
  *
  * createAnimal auto-registers JSON suggestedBehavior. This helper does not
- * override behavior and does not seed the player score.
+ * override behavior and does not seed the player score. Restore does not use
+ * this helper: it assigns a new id.
  */
 [[nodiscard]] EntityHandle spawnAnimal(const Vector2D& position,
     const std::string& species,

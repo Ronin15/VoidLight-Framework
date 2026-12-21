@@ -200,7 +200,7 @@ EntityHandle createStaticBody(const Vector2D& position, float halfWidth, float h
 EntityHandle createTrigger(const Vector2D& position, float halfWidth, float halfHeight, TriggerTag tag, TriggerType type);
 ```
 
-`createMonster` stores `monster_types.json` `defaultFaction` (`kMonsterFactionId`, 14) unless `factionOverride != 0xFF` (`src/managers/EntityDataManager.cpp:921`). `createAnimal` stores `animal_roles.json` `defaultFaction` (`kAnimalFactionId`, 15) the same way (`:1031`). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:744`, `:825`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:4997`, `:5211`). If `monster_types.json` fails to load, the hardcoded Goblin, Skeleton, Slime, and Dragon rows use `kMonsterFactionId` (`:5016-5029`). If `animal_roles.json` fails to load, Pup, Adult, and Alpha use `kAnimalFactionId` (`:5227-5236`). The factories do not force the id. Kind stays `EntityKind::NPC` (`createNPC`, `:652`); `CreatureCategory` is `Monster` or `Animal`. `MonsterTypeInfo::hostileToPlayer` defaults true; a missing JSON key loads as true (`:4998`). Fallback monster rows pass `true` (`:5016-5029`). `SpeciesInfo::predator` defaults false; a missing JSON key loads as false (`:5150`). The factories auto-register JSON `suggestedBehavior` and store identity only when the caller passes one (`:961-966`, `:1071-1076`). They do not seed the player score or decide significance.
+`createMonster` stores `monster_types.json` `defaultFaction` (`kMonsterFactionId`, 14) unless `factionOverride != 0xFF` (`src/managers/EntityDataManager.cpp:924`). `createAnimal` stores `animal_roles.json` `defaultFaction` (`kAnimalFactionId`, 15) the same way (`:1034`). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:745`, `:829`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:5029`, `:5244`). If `monster_types.json` fails to load, the hardcoded Goblin, Skeleton, Slime, and Dragon rows use `kMonsterFactionId` (`:5049-5061`). If `animal_roles.json` fails to load, Pup, Adult, and Alpha use `kAnimalFactionId` (`:5260-5270`). The factories do not force the id. Kind stays `EntityKind::NPC` (`createNPC`, `:673`); `CreatureCategory` is `Monster` or `Animal`. `MonsterTypeInfo::hostileToPlayer` defaults true; a missing JSON key loads as true (`:5030`). Fallback monster rows pass `true` (`:5049-5061`). `SpeciesInfo::predator` defaults false; a missing JSON key loads as false (`:5183`). `MonsterTypeInfo::hunts` defaults false; a missing JSON key loads as false (`:5031`). Fallback monster rows omit `hunts` and keep that default. The factories auto-register JSON `suggestedBehavior` and store identity only when the caller passes one (`:967-969`, `:1077-1079`). They do not seed the player score, inspect `predator` or `hunts`, or decide significance.
 
 ```cpp
 // Entity destruction
@@ -351,28 +351,134 @@ sidecar entry means the creature is an individual. Absent means anonymous.
 `id` is independent of the slot index and of `EntityHandle.id`. `id` 0 on
 store assigns `m_nextActorId` (starts at 1). A nonzero id is stored for
 restore paths. Significance `1` is tracked (`isTrackedActor`). Significance
-other than 1 and a live duplicate id are rejected. Identity is not saved this
-slice. `createNPCWithRaceClass`, `createMonster`, and `createAnimal` store a
-record only when the caller passes `std::optional<ActorIdentitySpec>`.
-`spawnNpc` writes tracked identity after create. `spawnMonster` writes
-tracked identity for every monster. `spawnAnimal` writes tracked identity
-only for predators. The sidecar drops on
-`freeSlot`, `prepareForStateTransition()`, and `clean()`. Slot reuse does not
-inherit the previous actor id. `getHibernatedIndices()` mirrors
-`getBackgroundIndices()`.
+other than 1 and a live duplicate id are rejected. A nonzero restore id is
+stored and advances `m_nextActorId` to at least `assignedId + 1`
+(`src/managers/EntityDataManager.cpp:3719-3731`). Slice 20 saves tracked
+identity in the version-5 actor tail; capture reads this sidecar, and
+restore passes the saved spec into the factories
+([World Population](../world/WorldPopulation.md),
+[SaveGameManager](SaveGameManager.md)). `createNPCWithRaceClass`,
+`createMonster`, and `createAnimal` store a record only when the caller
+passes `std::optional<ActorIdentitySpec>`. `spawnNpc` writes tracked
+identity after create. `spawnMonster` writes tracked identity for every
+monster. `spawnAnimal` writes tracked identity only for predators. The
+sidecar drops on `freeSlot`, `prepareForStateTransition()`, and `clean()`.
+Slot reuse does not inherit the previous actor id. `getHibernatedIndices()`
+mirrors `getBackgroundIndices()`.
 
-`NpcNeedData` (24 bytes: `pressure`, `retryCooldown`, `home`, `leashRadius`,
-`failCount`, `returnBehavior`) is survival-need storage for civilian NPCs.
-Storage only: growth rate, forage threshold, backoff, and the merchant leash
-value are `Behaviors::` policy (`seedNeed` writes `home`/`leashRadius` once when
-the entry is created). Entries are
-created on the main thread by `AIManager` (civilian Idle/Wander default-config
-role assignment) and `initForage`, and removed on the main thread only when
-`AIManager` reassigns the entity to a role that has no need (preset, explicit
-config, or non-civilian role). Workers never create or remove entries.
-A worker may mutate only its own entity's entry via `SparseSidecar::get()`
-(passed as `BehaviorContext::needs`). The sidecar's reset hooks clear it on
-slot reuse, destroy, `prepareForStateTransition()`, and `clean()`.
+Id-to-name lookups are storage only. Each returns the registry name, or an
+empty `string_view` when the id is out of range or the slot is empty
+(`src/managers/EntityDataManager.cpp:1259-1298`):
+
+```cpp
+std::string_view getRaceName(uint32_t id) const;
+std::string_view getClassName(uint32_t id) const;
+std::string_view getMonsterTypeName(uint32_t id) const;
+std::string_view getMonsterVariantName(uint32_t id) const;
+std::string_view getSpeciesName(uint32_t id) const;
+std::string_view getAnimalRoleName(uint32_t id) const;
+```
+
+Restore uses those names to call the factories. EDM does not apply restore.
+
+### Death facts
+
+EDM stores two death facts and decides neither hunger nor restore policy.
+`DeathRecord` is the short-lived hunt/read fact. `DeadTrackedActor` is the
+session skip snapshot for a tracked id. Neither is an entity, a harvestable,
+or a field on `EntityHotData`.
+
+```cpp
+inline constexpr float DEATH_RECORD_LIFETIME_SECONDS = 30.0f;
+
+struct DeathRecord {
+    uint32_t id{0};          // ActorIdentity::id, or 0 if anonymous
+    uint8_t category{0};
+    uint8_t typeId{0};
+    uint8_t consumed{0};
+    float posX{0.0f};
+    float posY{0.0f};
+    float time{0.0f};        // GameTimeManager::getTotalGameTimeSeconds()
+};
+
+struct DeadTrackedActor {
+    uint32_t id{0};
+    uint8_t nameLength{0};
+    std::array<char, 32> name{};
+    uint8_t category{0};
+    uint8_t typeId{0};
+    uint8_t subtypeId{0};
+    uint8_t faction{0};
+    float posX{0.0f};
+    float posY{0.0f};
+};
+```
+
+```cpp
+void recordNpcDeath(size_t edmIndex, float gameTime);
+void tickDeathRecords(float gameTime);
+void clearDeathRecords();
+void consumeDeathRecord(size_t recordIndex);
+[[nodiscard]] std::span<const DeathRecord> deathRecords() const noexcept;
+[[nodiscard]] bool isTrackedActorDead(uint32_t id) const noexcept;
+[[nodiscard]] std::span<const DeadTrackedActor> deadTrackedActors() const noexcept;
+void clearDeadTrackedActors();
+```
+
+`recordNpcDeath` is main thread. It reads identity, category, type, subtype,
+faction, name, and position from the live NPC slot, writes one `DeathRecord`,
+and, when that slot is a tracked actor with a nonzero id that is not already
+in the dead-id list, appends a `DeadTrackedActor` snapshot. An anonymous
+victim writes `id == 0` and does not gain a dead-id entry. A non-NPC index
+is a no-op. `EventManager::commitPreparedCombatEvent` is the writer, on
+lethal NPC combat after `FLAG_ALIVE` is cleared and before queued destroy
+([EventManager](../events/EventManager.md)). Player death writes no record.
+Unload destroy and `clearPopulatedNpcs` write no death.
+
+Hunt records expire when `gameTime - record.time >= 30`. `tickDeathRecords`
+is main thread and idempotent. `AIManager::update` and
+`BackgroundSimulationManager::update` call it at entry
+([AIManager](../ai/AIManager.md),
+[BackgroundSimulationManager](BackgroundSimulationManager.md)). Consume
+sets `consumed = 1` and erases that record. Public
+`WorldManager::unloadWorld` calls `clearDeathRecords()` after
+`processDestructionQueue` ([WorldManager](WorldManager.md)).
+`prepareForStateTransition()` and `clean()` clear hunt records with entity
+storage.
+
+`DeadTrackedActor` survives hunt-record expiry and `unloadWorld`, so restore
+can still skip a living save after the hunt record is gone. Lookup by id is
+a linear scan; `id == 0` is not dead. Dead-id facts clear with actor-id
+reset in `clearAllEntityStorage` (`m_nextActorId = 1`) and in `clean()`.
+`WorldManager::loadNewWorld` with `populate = true` calls
+`clearDeadTrackedActors()` after the world is current. Restore tests use
+`populate = false` and keep the set. EDM does not drop hunger, skip restore,
+or spawn loot.
+
+### Creature composition registries
+
+`init()` loads the race, class, monster type, monster variant, species, and animal-role registries. Each `initialize*` clears that registry and its name/id maps before it loads JSON or writes fallbacks. `clean()` clears the same registries and maps. `prepareForStateTransition()` clears entity storage and keeps the registries, so populate and restore still resolve type names after a state change. Re-init without that clear would append names and wrap `uint8_t` ids.
+
+`NpcNeedData` (36 bytes: `pressure`, `retryCooldown`, `home`, `leashRadius`,
+`failCount`, `returnBehavior`, `scarcityGoal`, `scarcityGoalActive`,
+`scarcityGoalHeld`) is survival-need storage for eligible creatures.
+Storage only: eligibility, seed, growth, threshold, forage vs hunt motive,
+prey test, pressure reset, and scarcity relocation live in the need module
+(`Behaviors::` in `include/ai/CreatureNeed.hpp`). `seedNeed` writes
+`home`/`leashRadius` once when the entry is created and zeros the scarcity
+goal fields. `scarcityGoal`, `scarcityGoalActive`, and `scarcityGoalHeld`
+are runtime only: not saved, written by the need module. `restoreNeedPressure`
+still writes `pressure` only. Entries are created on the main thread by
+`Behaviors::syncNeedForRole` (civilian Idle/Wander default-config roles,
+predator animals, and `hunts` monsters) and `initForage`. A missing JSON `hunts` key loads as false. An opted-in `hunts` monster gains an entry on assign. Civilian entries are removed on the
+main thread when a civilian is reassigned to a role that has no need (preset,
+explicit config, or non-civilian role). Hunter entries survive later role
+assigns. `createMonster` and `createAnimal` still only create and call
+`registerEntity`; they do not inspect `predator` or `hunts`. Workers never
+create or remove entries. A worker may mutate only its own entity's entry via
+`SparseSidecar::get()` (passed as `BehaviorContext::needs`). The sidecar's
+reset hooks clear it on slot reuse, destroy, `prepareForStateTransition()`,
+and `clean()`.
 
 ### Player Faction Standing Sidecar
 
@@ -383,7 +489,7 @@ void replacePlayerFactionStanding(size_t edmIndex,
     const std::array<int8_t, PlayerFactionStanding::FACTION_COUNT>& scores);
 ```
 
-Storage only; the source of truth for humanoid NPC-faction relations toward the player. `replacePlayerFactionStanding` bounds-checks the index, `apply()`s the sidecar, and copies 16 scores. It does not clamp and does not apply relation policy (`src/managers/EntityDataManager.cpp:3608-3616`). Incident deltas, clamp, worldId match, and the derived Hostile/Neutral/Allied relation live on `AIManager` (main thread), including `restorePlayerFactionStanding`. Types header does not include AIManager. Cleared on slot destroy, reuse, `prepareForStateTransition()`, and `clean()`.
+Storage only; the source of truth for humanoid NPC-faction relations toward the player. `replacePlayerFactionStanding` bounds-checks the index, `apply()`s the sidecar, and copies 16 scores. It does not clamp and does not apply relation policy (`src/managers/EntityDataManager.cpp:3629-3637`). Incident deltas, clamp, worldId match, and the derived Hostile/Neutral/Allied relation live on `AIManager` (main thread), including `restorePlayerFactionStanding`. Types header does not include AIManager. Cleared on slot destroy, reuse, `prepareForStateTransition()`, and `clean()`.
 
 The player has no faction: `registerPlayer` sets `CharacterData::faction = CharacterData::NO_FACTION` (0xFF), and `setFaction` rejects `EntityKind::Player` with a warning. (The factory `factionOverride = 0xFF` "no override" parameter is unrelated.)
 
@@ -396,11 +502,15 @@ PlayerCreatureRelation& applyPlayerCreatureRelation(size_t edmIndex);
 SparseSidecar<PlayerCreatureRelation>& playerCreatureRelationSidecar() noexcept;
 ```
 
-Storage only. `PlayerCreatureRelation` is one `int8_t score` (`include/managers/EntityDataTypes.hpp:171-174`). Present means this Monster or Animal has a live player score. Humanoids have no entry. Named and anonymous wildlife use the same sidecar, keyed by the creature EDM index. Seed, clamp, thresholds, and incident deltas are `AIManager` policy. The sidecar grows with `m_hotData`, `removeAllFor` on slot free, and resets on `prepareForStateTransition()` / `clean()` (`src/managers/EntityDataManager.cpp:322-327`, `:530-531`). Slot reuse starts with no entry until the next seed.
+Storage only. `PlayerCreatureRelation` is one `int8_t score` (`include/managers/EntityDataTypes.hpp:172-174`). Present means this Monster or Animal has a live player score. Humanoids have no entry. Named and anonymous wildlife use the same sidecar, keyed by the creature EDM index. Seed, clamp, thresholds, and incident deltas are `AIManager` policy. The sidecar grows with `m_hotData`, `removeAllFor` on slot free, and resets on `prepareForStateTransition()` / `clean()` (`src/managers/EntityDataManager.cpp:322-327`, `:534`). Slot reuse starts with no entry until the next seed.
 
 ### Behavior Role Fields (Slice 7)
 
-`CharacterData::behaviorType` and `CharacterData::homeRole` are written by `AIManager` only: both on every `assignBehavior` path, and `behaviorType` again on each transition commit. Production dispatch still reads the current type from `BehaviorConfig.type`. `homeRole` is the assign-time role to restore to (not the live type). `Behaviors::restoreHomeRole` / `Behaviors::selectBehaviorIfNeeded` read `homeRole` with the assign-time home config snapshot on `AIManager::EntityStorage::homeConfigs` (`AIManager::getHomeConfig`); the snapshot is written on both `assignBehavior` overloads and is not cleared by transition commit.
+`CharacterData::behaviorType` and `CharacterData::homeRole` are written by `AIManager` only: both on every `assignBehavior` path, and `behaviorType` again on each transition commit. Production dispatch still reads the current type from `BehaviorConfig.type`. `homeRole` is the assign-time role (not the live type). The assign-time home config snapshot lives on `AIManager::EntityStorage::homeConfigs` (`AIManager::getHomeConfig`); the snapshot is written on both `assignBehavior` overloads and is not cleared by transition commit. `Behaviors::selectBehaviorIfNeeded` and `Behaviors::restoreHomeRole` ask `RoleSchedule` for the period bias. That owner returns assign-time `homeRole` when no table applies.
+
+### Class schedule storage (Slice 23)
+
+`ClassInfo` stores authored `hasSchedule` and `scheduleByPeriod[4]`. Missing table leaves `hasSchedule` false. The class JSON loader writes those slots. EDM does not pick a bias. Schedule policy lives in `Behaviors::` (`docs/ai/BehaviorModes.md`).
 
 ### NPC Collision Grouping
 

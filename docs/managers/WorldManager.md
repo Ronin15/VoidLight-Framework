@@ -70,10 +70,19 @@ Some resources are still distributed by biome or elevation when no dedicated til
 
 ## World Population
 
-`loadNewWorld` calls `populateWorldEntities()` immediately after
-`WorldHarvestInit::initialize`, still under `m_worldMutex`. Population is a
+`loadNewWorld` with `populate = true` calls
+`EntityDataManager::clearDeadTrackedActors()` and then
+`populateWorldEntities()` immediately after
+`WorldHarvestInit::initialize`, still under `m_worldMutex`. `populate = false`
+keeps the session dead-id set. Population is a
 load-time helper (`WorldPopulation` + spawn helpers), not a manager singleton and
-not a `GamePlayState` tile loop.
+not a `GamePlayState` tile loop. `populateWorldEntities` is public. The no-arg
+form is the `loadNewWorld` path. The `std::span<const EntityHandle>` overload
+seeds live restored handles, then populate, then stores the combined registry
+(`src/managers/WorldManager.cpp:703-734`). Restore does not register handles.
+A restore-then-populate caller uses `loadNewWorld` with `populate = false`,
+then `populateWorldEntities(restoredHandles)`. Details:
+[World Population](../world/WorldPopulation.md).
 
 - `WorldGenerationConfig::populate` (default `true`) gates the call. `false`
   skips population entirely: no populate registry entry, no NPCs. Tiles,
@@ -97,7 +106,9 @@ not a `GamePlayState` tile loop.
   (idempotent). `unloadWorldLocked()` / `clearPopulatedNpcs` queue those
   NPC handles for destroy and drop the registry entry before
   `m_currentWorld.reset()`. `unloadWorld()` drains the EDM destruction
-  queue on the calling (main/test) thread after dropping world locks.
+  queue on the calling (main/test) thread after dropping world locks, then
+  calls `EntityDataManager::clearDeathRecords()`. Hunt records clear.
+  Session dead-id facts stay.
 - `LoadingState` takes the exclusive structural window (`setGlobalPause(true)`).
   Gameplay producers pause; EventManager stays the gameplay and lifecycle bus
   with deferred drain on so WorldLoaded can complete (WorldManager is not
@@ -105,8 +116,10 @@ not a `GamePlayState` tile loop.
   `GamePlayState::enter()` already `setGlobalPause(false)`.
 - Public queries (shared `m_worldMutex`): `isWorldPopulated(worldId)` and
   `getPopulatedNpcCount(worldId)` for the populate registry; `getSettlements()`,
-  `findSettlementAtTile`, and `findSettlementAtPixel` for the current world
-  (same current-world rule as `getTileCopyAt`).
+  `copySettlements`, `findSettlementAtTile`, and `findSettlementAtPixel` for
+  the current world (same current-world rule as `getTileCopyAt`).
+  `copySettlements` fills a caller buffer and clears it first.
+  `AIManager` uses that copy when publishing settlement centers.
 - Discovery bits live on `WorldData`, not in this manager. `loadNewWorld`
   allocates them in `WorldGenerator::generateNoiseMaps` immediately after the
   tile grid. `unloadWorldLocked` calls `clearDiscovery()` (zeroes the bytes,
@@ -125,9 +138,10 @@ Do not dump later-slice policy into WorldManager (environment/stance/forage/
 decision → AI/EDM; discovery → WorldData + SaveGameManager + HUD; background
 tick → BSM).
 
-Do not populate from `GamePlayState`. When saved-world `loadWorld` lands
-later, it must call the same populate after `WorldData` is restored if NPCs
-are not in the save.
+Do not populate from `GamePlayState`. `loadWorld` stays a stub
+(`src/managers/WorldManager.cpp:212-221`). When saved-world `loadWorld` lands
+later, it must restore tracked actors on the main thread and then call
+`populateWorldEntities(restoredHandles)` after `WorldData` is restored.
 
 ## Rendering Notes
 

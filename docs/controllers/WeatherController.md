@@ -6,7 +6,7 @@
 
 ## Overview
 
-WeatherController is a lightweight controller that bridges `GameTimeManager` weather checks to actual weather changes. It subscribes to `WeatherCheckEvent` (dispatched by `GameTimeManager`) and triggers actual weather changes via `EventManager::changeWeather()`, which then dispatches `WeatherEvent` for visual effects.
+WeatherController is the weather domain. It bridges `GameTimeManager` weather checks to actual weather changes. It subscribes to `WeatherCheckEvent` (dispatched by `GameTimeManager`) and triggers actual weather changes via `EventManager::changeWeather()`, which then dispatches `WeatherEvent` for visual effects.
 
 ## Event Flow
 

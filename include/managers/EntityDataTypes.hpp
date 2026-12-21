@@ -105,16 +105,19 @@ struct PlayerFactionStanding {
 static_assert(sizeof(PlayerFactionStanding) == 16);
 
 /**
- * @brief Survival need state for civilian NPCs. Stored in SparseSidecar<NpcNeedData>.
+ * @brief Survival need state for eligible creatures. Stored in SparseSidecar<NpcNeedData>.
  *
- * Storage only: growth rate, forage threshold, and retry backoff are
- * Behaviors:: policy. Entries are created on the main thread (AIManager role
- * assignment, Forage init) and may be removed on the main thread by role
- * assignment (AIManager::syncNeedForRole), outside AI batches. Forage roles
- * always keep their entry: syncNeedForRole skips Forage, and reassignment away
- * from Forage changes the behavior first. The owning entity's worker may
- * mutate its own entry via SparseSidecar::get(). home/leashRadius are seeded
- * once when the entry is created (Behaviors::seedNeed) and are read-only after.
+ * Storage only: eligibility, seed, growth, threshold, forage vs hunt motive,
+ * prey test, and pressure reset live in the need module (Behaviors:: in
+ * include/ai/CreatureNeed.hpp). Entries are created on the main thread
+ * (role assignment through the need module, Forage init) and may be removed
+ * on the main thread by role assignment, outside AI batches. Forage roles
+ * always keep their entry. Hunter entries survive later role assigns. The
+ * owning entity's worker may mutate its own entry via SparseSidecar::get().
+ * home/leashRadius are seeded once when the entry is created
+ * (Behaviors::seedNeed) and are read-only after. scarcityGoal,
+ * scarcityGoalActive, and scarcityGoalHeld are runtime only: not saved,
+ * written by the need module.
  */
 struct NpcNeedData {
     float pressure{0.0f}; // 4 bytes: need pressure in [0, 1]
@@ -125,8 +128,13 @@ struct NpcNeedData {
     BehaviorType returnBehavior{BehaviorType::Idle}; // 1 byte: behavior to resume after Forage
     uint8_t padding0{0};
     uint8_t padding1{0};
+    Vector2D scarcityGoal{}; // 8 bytes: runtime relocation goal (not saved)
+    uint8_t scarcityGoalActive{0}; // 1 byte: 1 while a scarcity goal is live
+    uint8_t scarcityGoalHeld{0}; // 1 byte: 1 after arrival while home is still scarce
+    uint8_t padding3{0};
+    uint8_t padding4{0};
 };
-static_assert(sizeof(NpcNeedData) == 24);
+static_assert(sizeof(NpcNeedData) == 36);
 
 /**
  * @brief Caller-supplied identity for a factory or spawn write.
@@ -158,6 +166,42 @@ struct ActorIdentity {
     std::array<char, NAME_CAPACITY> name{};
 };
 static_assert(sizeof(ActorIdentity) == 40, "ActorIdentity should be 40 bytes");
+
+inline constexpr float DEATH_RECORD_LIFETIME_SECONDS = 30.0f;
+
+/**
+ * @brief Short-lived hunt/read fact for a lethal NPC death.
+ *
+ * Not an entity, not a harvestable, and not stored on EntityHotData.
+ * id is ActorIdentity::id, or 0 when the victim had no identity.
+ */
+struct DeathRecord {
+    uint32_t id{0};
+    uint8_t category{0};
+    uint8_t typeId{0};
+    uint8_t consumed{0};
+    float posX{0.0f};
+    float posY{0.0f};
+    float time{0.0f};
+};
+
+/**
+ * @brief Session skip fact for a tracked id that died.
+ *
+ * Snapshot taken at death so capture can still write a save record after the
+ * slot is freed. Survives hunt-record expiry and WorldManager::unloadWorld.
+ */
+struct DeadTrackedActor {
+    uint32_t id{0};
+    uint8_t nameLength{0};
+    std::array<char, 32> name{};
+    uint8_t category{0};
+    uint8_t typeId{0};
+    uint8_t subtypeId{0};
+    uint8_t faction{0};
+    float posX{0.0f};
+    float posY{0.0f};
+};
 
 /**
  * @brief Per-creature player score. Stored in SparseSidecar<PlayerCreatureRelation>
@@ -707,6 +751,12 @@ struct ClassInfo {
 
     // Starting inventory {resourceId, quantity}
     std::vector<std::pair<std::string, int>> startingItems;
+
+    // Authored time-period home-role table. EDM stores the slots; RoleSchedule
+    // owns the bias. Missing table leaves hasSchedule false.
+    bool hasSchedule{false};
+    std::array<BehaviorType, 4> scheduleByPeriod{
+        BehaviorType::None, BehaviorType::None, BehaviorType::None, BehaviorType::None};
 };
 
 /**
@@ -746,6 +796,9 @@ struct MonsterTypeInfo {
     // Kind-data seed for the per-creature player score. Missing JSON key
     // defaults Hostile. AIManager seeds -50 when true, else 0.
     bool hostileToPlayer{true};
+
+    // Kind-data hunt flag. Missing JSON key defaults false (no hunger).
+    bool hunts{false};
 };
 
 /**

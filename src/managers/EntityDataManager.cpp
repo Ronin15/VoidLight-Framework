@@ -41,6 +41,52 @@ struct AtlasRegion {
     bool found{false};
 };
 
+[[nodiscard]] BehaviorType scheduleBehaviorFromName(const std::string& name) {
+    if (name == "Idle") {
+        return BehaviorType::Idle;
+    }
+    if (name == "Wander") {
+        return BehaviorType::Wander;
+    }
+    if (name == "Guard") {
+        return BehaviorType::Guard;
+    }
+    if (name == "Patrol") {
+        return BehaviorType::Patrol;
+    }
+    if (name == "Follow") {
+        return BehaviorType::Follow;
+    }
+    if (name == "Chase") {
+        return BehaviorType::Chase;
+    }
+    if (name == "Attack") {
+        return BehaviorType::Attack;
+    }
+    if (name == "Flee") {
+        return BehaviorType::Flee;
+    }
+    return BehaviorType::None;
+}
+
+void loadClassSchedule(const JsonValue& classJson, ClassInfo& info) {
+    if (!classJson.hasKey("schedule") || !classJson["schedule"].isObject()) {
+        return;
+    }
+    info.hasSchedule = true;
+    const JsonValue& schedule = classJson["schedule"];
+    const auto readSlot = [&](const char* key, size_t index) {
+        if (!schedule.hasKey(key) || !schedule[key].isString()) {
+            return;
+        }
+        info.scheduleByPeriod[index] = scheduleBehaviorFromName(schedule[key].asString());
+    };
+    readSlot("Morning", 0);
+    readSlot("Day", 1);
+    readSlot("Evening", 2);
+    readSlot("Night", 3);
+}
+
 AtlasRegion lookupAtlasRegion(const std::string& regionId) {
     // Thread-safe: C++11 guarantees thread-safe static local initialization;
     // map is const (read-only) after initialization so concurrent reads are safe.
@@ -396,6 +442,8 @@ void EntityDataManager::clearAllEntityStorage() {
     // Transient state sidecars — must be reset alongside m_hotData.
     for (const auto& hook : m_sidecarResetHooks) hook();
     m_nextActorId = 1;
+    m_deathRecords.clear();
+    m_deadTrackedActors.clear();
 
     // Type-specific free-lists
     m_freeCharacterSlots.clear();
@@ -455,6 +503,25 @@ void EntityDataManager::clean() {
     m_sidecarGrowHooks.clear();
     m_sidecarPerEntityHooks.clear();
     m_sidecarResetHooks.clear();
+
+    m_raceRegistry.clear();
+    m_classRegistry.clear();
+    m_raceNameToId.clear();
+    m_classNameToId.clear();
+    m_raceIdToName.clear();
+    m_classIdToName.clear();
+    m_monsterTypeRegistry.clear();
+    m_monsterVariantRegistry.clear();
+    m_monsterTypeNameToId.clear();
+    m_monsterVariantNameToId.clear();
+    m_monsterTypeIdToName.clear();
+    m_monsterVariantIdToName.clear();
+    m_speciesRegistry.clear();
+    m_animalRoleRegistry.clear();
+    m_speciesNameToId.clear();
+    m_animalRoleNameToId.clear();
+    m_speciesIdToName.clear();
+    m_animalRoleIdToName.clear();
 
     ENTITY_INFO("EntityDataManager shutdown complete");
 }
@@ -1199,6 +1266,34 @@ std::string_view EntityDataManager::getRaceName(uint32_t id) const {
 std::string_view EntityDataManager::getClassName(uint32_t id) const {
     if (id < m_classIdToName.size() && !m_classIdToName[id].empty()) {
         return m_classIdToName[id];
+    }
+    return {};
+}
+
+std::string_view EntityDataManager::getMonsterTypeName(uint32_t id) const {
+    if (id < m_monsterTypeIdToName.size() && !m_monsterTypeIdToName[id].empty()) {
+        return m_monsterTypeIdToName[id];
+    }
+    return {};
+}
+
+std::string_view EntityDataManager::getMonsterVariantName(uint32_t id) const {
+    if (id < m_monsterVariantIdToName.size() && !m_monsterVariantIdToName[id].empty()) {
+        return m_monsterVariantIdToName[id];
+    }
+    return {};
+}
+
+std::string_view EntityDataManager::getSpeciesName(uint32_t id) const {
+    if (id < m_speciesIdToName.size() && !m_speciesIdToName[id].empty()) {
+        return m_speciesIdToName[id];
+    }
+    return {};
+}
+
+std::string_view EntityDataManager::getAnimalRoleName(uint32_t id) const {
+    if (id < m_animalRoleIdToName.size() && !m_animalRoleIdToName[id].empty()) {
+        return m_animalRoleIdToName[id];
     }
     return {};
 }
@@ -3746,6 +3841,106 @@ bool EntityDataManager::isTrackedActor(size_t edmIndex) const noexcept {
     return identity != nullptr && identity->significance == ActorIdentity::SIGNIFICANCE_TRACKED;
 }
 
+void EntityDataManager::recordNpcDeath(size_t edmIndex, float gameTime) {
+    if (edmIndex >= m_hotData.size()) {
+        return;
+    }
+    const EntityHotData& hot = m_hotData[edmIndex];
+    if (hot.kind != EntityKind::NPC) {
+        return;
+    }
+
+    const CharacterData& character = getCharacterDataByIndex(edmIndex);
+    const Vector2D& position = getTransformByIndex(edmIndex).position;
+
+    DeathRecord record{};
+    record.category = static_cast<uint8_t>(character.category);
+    record.typeId = character.typeId;
+    record.consumed = 0;
+    record.posX = position.getX();
+    record.posY = position.getY();
+    record.time = gameTime;
+
+    if (const ActorIdentity* identity = getActorIdentity(edmIndex)) {
+        record.id = identity->id;
+        if (identity->significance == ActorIdentity::SIGNIFICANCE_TRACKED &&
+            identity->id != 0 && !isTrackedActorDead(identity->id)) {
+            if (m_deadTrackedActors.capacity() == 0) {
+                m_deadTrackedActors.reserve(16);
+            }
+            DeadTrackedActor snapshot{};
+            snapshot.id = identity->id;
+            snapshot.nameLength = identity->nameLength;
+            snapshot.name = identity->name;
+            snapshot.category = record.category;
+            snapshot.typeId = record.typeId;
+            snapshot.subtypeId = character.subtypeId;
+            snapshot.faction = character.faction;
+            snapshot.posX = record.posX;
+            snapshot.posY = record.posY;
+            m_deadTrackedActors.push_back(snapshot);
+        }
+    }
+
+    if (m_deathRecords.capacity() == 0) {
+        m_deathRecords.reserve(16);
+    }
+    m_deathRecords.push_back(record);
+}
+
+void EntityDataManager::tickDeathRecords(float gameTime) {
+    if (m_deathRecords.empty()) {
+        return;
+    }
+    size_t write = 0;
+    for (size_t i = 0; i < m_deathRecords.size(); ++i) {
+        if (gameTime - m_deathRecords[i].time >= DEATH_RECORD_LIFETIME_SECONDS) {
+            continue;
+        }
+        if (write != i) {
+            m_deathRecords[write] = m_deathRecords[i];
+        }
+        ++write;
+    }
+    m_deathRecords.resize(write);
+}
+
+void EntityDataManager::clearDeathRecords() {
+    m_deathRecords.clear();
+}
+
+void EntityDataManager::consumeDeathRecord(size_t recordIndex) {
+    if (recordIndex >= m_deathRecords.size()) {
+        return;
+    }
+    m_deathRecords[recordIndex].consumed = 1;
+    m_deathRecords.erase(m_deathRecords.begin() + recordIndex);
+}
+
+std::span<const DeathRecord> EntityDataManager::deathRecords() const noexcept {
+    return m_deathRecords;
+}
+
+bool EntityDataManager::isTrackedActorDead(uint32_t id) const noexcept {
+    if (id == 0) {
+        return false;
+    }
+    for (const DeadTrackedActor& dead : m_deadTrackedActors) {
+        if (dead.id == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::span<const DeadTrackedActor> EntityDataManager::deadTrackedActors() const noexcept {
+    return m_deadTrackedActors;
+}
+
+void EntityDataManager::clearDeadTrackedActors() {
+    m_deadTrackedActors.clear();
+}
+
 // ============================================================================
 // PLAYER CREATURE RELATION SIDECAR ACCESS
 // ============================================================================
@@ -4751,6 +4946,9 @@ EntityHandle EntityDataManager::getHandle(size_t index) const {
 // ============================================================================
 
 void EntityDataManager::initializeRaceRegistry() {
+    m_raceRegistry.clear();
+    m_raceNameToId.clear();
+    m_raceIdToName.clear();
     const std::string jsonPath = VoidLight::ResourcePath::resolve("res/data/races.json");
     JsonReader reader;
 
@@ -4867,6 +5065,9 @@ void EntityDataManager::initializeRaceRegistry() {
 }
 
 void EntityDataManager::initializeClassRegistry() {
+    m_classRegistry.clear();
+    m_classNameToId.clear();
+    m_classIdToName.clear();
     const std::string jsonPath = VoidLight::ResourcePath::resolve("res/data/classes.json");
     JsonReader reader;
 
@@ -4906,6 +5107,8 @@ void EntityDataManager::initializeClassRegistry() {
 
                 // Commerce
                 info.isMerchant = c.hasKey("isMerchant") ? c["isMerchant"].asBool() : false;
+
+                loadClassSchedule(c, info);
 
                 // Emotional resilience (0.0 = very emotional, 1.0 = stoic)
                 info.emotionalResilience = c.hasKey("emotionalResilience") ? static_cast<float>(c["emotionalResilience"].asNumber()) : 0.5f;
@@ -4952,6 +5155,9 @@ void EntityDataManager::initializeClassRegistry() {
     m_classIdToName.push_back("Guard");
 
     m_classRegistry["GeneralMerchant"] = {"GeneralMerchant", 0.7f, 0.8f, 0.9f, 0.3f, 0.5f, "melee", 0.0f, "Idle", 2, 0, true, 0.3f, 0.35f, 0.25f, 0.55f, 0.45f, {}};
+    m_classRegistry["GeneralMerchant"].hasSchedule = true;
+    m_classRegistry["GeneralMerchant"].scheduleByPeriod = {
+        BehaviorType::Idle, BehaviorType::Idle, BehaviorType::Idle, BehaviorType::Idle};
     m_classNameToId["GeneralMerchant"] = 2;
     m_classIdToName.push_back("GeneralMerchant");
 
@@ -4964,6 +5170,9 @@ void EntityDataManager::initializeClassRegistry() {
     m_classIdToName.push_back("Mage");
 
     m_classRegistry["Farmer"] = {"Farmer", 0.9f, 1.1f, 1.0f, 0.5f, 0.5f, "melee", 0.0f, "Wander", 3, 0, true, 0.4f, 0.45f, 0.35f, 0.55f, 0.45f, {}};
+    m_classRegistry["Farmer"].hasSchedule = true;
+    m_classRegistry["Farmer"].scheduleByPeriod = {
+        BehaviorType::Wander, BehaviorType::Wander, BehaviorType::Wander, BehaviorType::Idle};
     m_classNameToId["Farmer"] = 5;
     m_classIdToName.push_back("Farmer");
 
@@ -4971,6 +5180,9 @@ void EntityDataManager::initializeClassRegistry() {
 }
 
 void EntityDataManager::initializeMonsterTypeRegistry() {
+    m_monsterTypeRegistry.clear();
+    m_monsterTypeNameToId.clear();
+    m_monsterTypeIdToName.clear();
     const std::string jsonPath = VoidLight::ResourcePath::resolve("res/data/monster_types.json");
     JsonReader reader;
 
@@ -5028,6 +5240,7 @@ void EntityDataManager::initializeMonsterTypeRegistry() {
                 info.sizeMultiplier = t.hasKey("sizeMultiplier") ? static_cast<float>(t["sizeMultiplier"].asNumber()) : 1.0f;
                 info.defaultFaction = t.hasKey("defaultFaction") ? static_cast<uint8_t>(t["defaultFaction"].asInt()) : kMonsterFactionId;
                 info.hostileToPlayer = t.hasKey("hostileToPlayer") ? t["hostileToPlayer"].asBool() : true;
+                info.hunts = t.hasKey("hunts") ? t["hunts"].asBool() : false;
 
                 uint8_t typeId = static_cast<uint8_t>(m_monsterTypeIdToName.size());
                 m_monsterTypeRegistry[id] = info;
@@ -5065,6 +5278,9 @@ void EntityDataManager::initializeMonsterTypeRegistry() {
 }
 
 void EntityDataManager::initializeMonsterVariantRegistry() {
+    m_monsterVariantRegistry.clear();
+    m_monsterVariantNameToId.clear();
+    m_monsterVariantIdToName.clear();
     const std::string jsonPath = VoidLight::ResourcePath::resolve("res/data/monster_variants.json");
     JsonReader reader;
 
@@ -5124,6 +5340,9 @@ void EntityDataManager::initializeMonsterVariantRegistry() {
 }
 
 void EntityDataManager::initializeSpeciesRegistry() {
+    m_speciesRegistry.clear();
+    m_speciesNameToId.clear();
+    m_speciesIdToName.clear();
     const std::string jsonPath = VoidLight::ResourcePath::resolve("res/data/species.json");
     JsonReader reader;
 
@@ -5217,6 +5436,9 @@ void EntityDataManager::initializeSpeciesRegistry() {
 }
 
 void EntityDataManager::initializeAnimalRoleRegistry() {
+    m_animalRoleRegistry.clear();
+    m_animalRoleNameToId.clear();
+    m_animalRoleIdToName.clear();
     const std::string jsonPath = VoidLight::ResourcePath::resolve("res/data/animal_roles.json");
     JsonReader reader;
 

@@ -65,6 +65,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -277,6 +278,34 @@ public:
      * @return Class name, or empty string if id is out of range
      */
     [[nodiscard]] std::string_view getClassName(uint32_t id) const;
+
+    /**
+     * @brief Return the display name for a monster type id
+     * @param id Monster type id as stored in CharacterData::typeId
+     * @return Type name, or empty string if id is out of range
+     */
+    [[nodiscard]] std::string_view getMonsterTypeName(uint32_t id) const;
+
+    /**
+     * @brief Return the display name for a monster variant id
+     * @param id Variant id as stored in CharacterData::subtypeId
+     * @return Variant name, or empty string if id is out of range
+     */
+    [[nodiscard]] std::string_view getMonsterVariantName(uint32_t id) const;
+
+    /**
+     * @brief Return the display name for a species id
+     * @param id Species id as stored in CharacterData::typeId
+     * @return Species name, or empty string if id is out of range
+     */
+    [[nodiscard]] std::string_view getSpeciesName(uint32_t id) const;
+
+    /**
+     * @brief Return the display name for an animal role id
+     * @param id Role id as stored in CharacterData::subtypeId
+     * @return Role name, or empty string if id is out of range
+     */
+    [[nodiscard]] std::string_view getAnimalRoleName(uint32_t id) const;
 
     /**
      * @brief Create a dropped item entity
@@ -925,6 +954,32 @@ public:
     [[nodiscard]] uint64_t actorIdentityEpoch() const noexcept { return m_actorIdentityEpoch; }
 
     // ========================================================================
+    // DEATH FACTS
+    // Storage only. Hunt consume, restore skip, and hunger drop stay with
+    // their owners. Hunt records expire; tracked dead-id facts survive unload.
+    // ========================================================================
+
+    /**
+     * @brief Record a lethal NPC death. Main thread. Reads identity, category,
+     *        type, subtype, faction, name, and position from the live slot.
+     */
+    void recordNpcDeath(size_t edmIndex, float gameTime);
+
+    /**
+     * @brief Drop hunt records whose age is at least
+     *        DEATH_RECORD_LIFETIME_SECONDS. Main thread. Idempotent.
+     */
+    void tickDeathRecords(float gameTime);
+
+    void clearDeathRecords();
+    void consumeDeathRecord(size_t recordIndex);
+    [[nodiscard]] std::span<const DeathRecord> deathRecords() const noexcept;
+
+    [[nodiscard]] bool isTrackedActorDead(uint32_t id) const noexcept;
+    [[nodiscard]] std::span<const DeadTrackedActor> deadTrackedActors() const noexcept;
+    void clearDeadTrackedActors();
+
+    // ========================================================================
     // PLAYER CREATURE RELATION SIDECAR ACCESS (SparseSidecar<PlayerCreatureRelation>)
     // Storage only. Seed, clamp, thresholds, and incident deltas are AIManager.
     // ========================================================================
@@ -1513,6 +1568,8 @@ private:
     SparseSidecar<ActorIdentity> m_actorIdentity;
     uint32_t m_nextActorId{1};
     uint64_t m_actorIdentityEpoch{0};
+    std::vector<DeathRecord> m_deathRecords;
+    std::vector<DeadTrackedActor> m_deadTrackedActors;
     // Per-creature player score. Entries created by AIManager seed on assign.
     SparseSidecar<PlayerCreatureRelation> m_playerCreatureRelation;
 

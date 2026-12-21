@@ -6,9 +6,9 @@
 #ifndef ENVIRONMENT_MODIFIERS_HPP
 #define ENVIRONMENT_MODIFIERS_HPP
 
+#include "events/TimeEvent.hpp"
 #include <cstdint>
 
-enum class TimePeriod : uint8_t;
 enum class WeatherType;
 
 inline constexpr float kEnvironmentScaleMin = 0.25f;
@@ -18,6 +18,7 @@ struct EnvironmentSnapshot {
     float detectionScale{1.0f};
     float moveSpeedScale{1.0f};
     float cautionScale{1.0f};
+    TimePeriod period{TimePeriod::Day};
 };
 
 [[nodiscard]] EnvironmentSnapshot combineEnvironmentScales(

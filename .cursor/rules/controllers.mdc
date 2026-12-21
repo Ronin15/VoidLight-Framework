@@ -1,0 +1,17 @@
+---
+description: Named gameplay-domain controllers, domain registries, stores, AI boundary, and registry lifecycle
+globs: include/controllers/**,src/controllers/**
+alwaysApply: false
+---
+
+# Controllers
+
+`AGENTS.md` still applies. UI widget and `UIManager` rules are `.cursor/rules/ui-controllers.mdc`. Render-controller frame rules are `.cursor/rules/rendering.mdc`.
+
+A controller is a named gameplay domain. It owns that domain's logic and the named items registered to that domain. `ControllerRegistry` owns the controller instances a state selected. Add them with `m_controllers.add<T>()` in `enter()`. `ControllerRegistry::clear()` runs in `GamePlayState::exit()`. Do not cache `mp_*Ctrl`. A state picks the domain controllers that screen needs.
+
+They read canonical state and emit existing events. Controllers do not own global data. That data lives in EDM. They never write AI behavior state. Queue behavior messages instead.
+
+Subscribe through `ControllerBase` tokens. GameStates own teardown order. Controllers do not transition states. A new named item is a row on that domain's registry. NPC decision policy stays on the AI Feature path in `AGENTS.md`. One-off session chrome stays on the state.
+
+`DayNightController::update(dt)` runs every frame via `GPURenderer::setDayNightParams()`. Harvest, combat, and social writes go through the existing manager and event paths. Render controllers record GPU vertices; they do not present.

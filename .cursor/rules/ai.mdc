@@ -8,7 +8,7 @@ alwaysApply: false
 
 `AGENTS.md` still applies. EDM storage is `.cursor/rules/managers.mdc`.
 
-Decision logic lives in `Behaviors::` and executors (`BehaviorExecutors.hpp`, `src/ai/behaviors/`). EDM stores behavior, path, character, and memory data. Do not move tuning into EDM to make it reachable.
+Decision logic lives in `Behaviors::` and executors (`BehaviorExecutors.hpp`, `src/ai/behaviors/`). One NPC feature has one policy module under `include/ai/` and `src/ai/`. Executors, `AIManager`, and `BackgroundSimulationManager` call that module. They do not copy its thresholds, eligibility, or reset rules. EDM stores behavior, path, character, and memory data. Do not move tuning into EDM to make it reachable.
 
 Config is authored intent. State is runtime progress. Shared behavior data is only state that behaviors actually share. Configs live in per-variant dense pools: `getBehaviorConfigRef(idx)` then `get<Variant>Config(ref.index)`.
 

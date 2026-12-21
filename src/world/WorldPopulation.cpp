@@ -4,7 +4,9 @@
  */
 
 #include "world/WorldPopulation.hpp"
+#include "ai/CreatureNeed.hpp"
 #include "core/Logger.hpp"
+#include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "world/NpcSpawn.hpp"
 #include "world/WorldData.hpp"
@@ -12,6 +14,7 @@
 #include <algorithm>
 #include <format>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace VoidLight {
@@ -173,97 +176,123 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
     }
 
     std::vector<uint8_t> used(static_cast<size_t>(width) * static_cast<size_t>(height), 0);
+    const bool skipTrackedGeneration = !outHandles.empty();
+    auto& edm = EntityDataManager::Instance();
 
-    for (const auto& settlement : world.settlements) {
-        if (outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
-            return;
-        }
-
-        const int cx = settlement.centerTileX;
-        const int cy = settlement.centerTileY;
-        const int radius = settlement.radiusTiles;
-
-        int tileX = 0;
-        int tileY = 0;
-        const auto walkablePred = [](const Tile& tile, int, int) {
-            return isWalkable(tile);
-        };
-        if (findInRings(world, cx, cy, radius, width, height, used, walkablePred, tileX, tileY)) {
-            trySpawnNpc(outHandles, used, width, tileX, tileY, "Human", "GeneralMerchant",
-                settlement.faction);
-        }
-
-        for (int guardIndex = 0; guardIndex < 2; ++guardIndex) {
-            if (outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
-                return;
+    uint32_t animalsSpawned = 0;
+    uint32_t monstersSpawned = 0;
+    if (skipTrackedGeneration) {
+        for (const EntityHandle& handle : outHandles) {
+            const size_t idx = edm.getIndex(handle);
+            if (idx == SIZE_MAX) {
+                continue;
             }
-
-            const auto buildingPred = [&settlement](const Tile& tile, int x, int y) {
-                return tile.isTopLeftOfBuilding && settlement.containsTile(x, y);
-            };
-            const auto walkableInRadiusPred = [&settlement](const Tile& tile, int x, int y) {
-                return isWalkable(tile) && settlement.containsTile(x, y);
-            };
-
-            if (findInRings(world, cx, cy, radius, width, height, used, buildingPred, tileX, tileY) ||
-                findInRings(world, cx, cy, radius, width, height, used, walkableInRadiusPred,
-                    tileX, tileY)) {
-                trySpawnNpc(outHandles, used, width, tileX, tileY, "Human", "Guard",
-                    settlement.faction);
+            const Vector2D& position = edm.getTransformByIndex(idx).position;
+            const int tileX = static_cast<int>(position.getX() / TILE_SIZE);
+            const int tileY = static_cast<int>(position.getY() / TILE_SIZE);
+            if (inBounds(tileX, tileY, width, height)) {
+                markUsed(used, tileX, tileY, width);
             }
-        }
-
-        for (int villagerIndex = 0; villagerIndex < 4; ++villagerIndex) {
-            if (outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
-                return;
-            }
-
-            const auto villagerPred = [&settlement](const Tile& tile, int x, int y) {
-                return isWalkable(tile) && settlement.containsTile(x, y);
-            };
-            if (findInRings(world, cx, cy, radius, width, height, used, villagerPred, tileX, tileY)) {
-                trySpawnNpc(outHandles, used, width, tileX, tileY, "Human", "Villager",
-                    settlement.faction);
+            const CreatureCategory category = edm.getCharacterDataByIndex(idx).category;
+            if (category == CreatureCategory::Animal) {
+                ++animalsSpawned;
+            } else if (category == CreatureCategory::Monster) {
+                ++monstersSpawned;
             }
         }
     }
 
     uint32_t wildernessSpawned = 0;
-    for (int blockY = 0; blockY < height; blockY += WILDERNESS_BLOCK_TILES) {
-        for (int blockX = 0; blockX < width; blockX += WILDERNESS_BLOCK_TILES) {
+    if (!skipTrackedGeneration) {
+        for (const auto& settlement : world.settlements) {
+            if (outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
+                return;
+            }
+
+            const int cx = settlement.centerTileX;
+            const int cy = settlement.centerTileY;
+            const int radius = settlement.radiusTiles;
+
+            int tileX = 0;
+            int tileY = 0;
+            const auto walkablePred = [](const Tile& tile, int, int) {
+                return isWalkable(tile);
+            };
+            if (findInRings(world, cx, cy, radius, width, height, used, walkablePred, tileX, tileY)) {
+                trySpawnNpc(outHandles, used, width, tileX, tileY, "Human", "GeneralMerchant",
+                    settlement.faction);
+            }
+
+            for (int guardIndex = 0; guardIndex < 2; ++guardIndex) {
+                if (outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
+                    return;
+                }
+
+                const auto buildingPred = [&settlement](const Tile& tile, int x, int y) {
+                    return tile.isTopLeftOfBuilding && settlement.containsTile(x, y);
+                };
+                const auto walkableInRadiusPred = [&settlement](const Tile& tile, int x, int y) {
+                    return isWalkable(tile) && settlement.containsTile(x, y);
+                };
+
+                if (findInRings(world, cx, cy, radius, width, height, used, buildingPred, tileX, tileY) ||
+                    findInRings(world, cx, cy, radius, width, height, used, walkableInRadiusPred,
+                        tileX, tileY)) {
+                    trySpawnNpc(outHandles, used, width, tileX, tileY, "Human", "Guard",
+                        settlement.faction);
+                }
+            }
+
+            for (int villagerIndex = 0; villagerIndex < 4; ++villagerIndex) {
+                if (outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
+                    return;
+                }
+
+                const auto villagerPred = [&settlement](const Tile& tile, int x, int y) {
+                    return isWalkable(tile) && settlement.containsTile(x, y);
+                };
+                if (findInRings(world, cx, cy, radius, width, height, used, villagerPred, tileX, tileY)) {
+                    trySpawnNpc(outHandles, used, width, tileX, tileY, "Human", "Villager",
+                        settlement.faction);
+                }
+            }
+        }
+
+        for (int blockY = 0; blockY < height; blockY += WILDERNESS_BLOCK_TILES) {
+            for (int blockX = 0; blockX < width; blockX += WILDERNESS_BLOCK_TILES) {
+                if (wildernessSpawned >= MAX_WILDERNESS_NPCS_PER_WORLD ||
+                    outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
+                    break;
+                }
+
+                const int blockMaxY = std::min(blockY + WILDERNESS_BLOCK_TILES, height);
+                const int blockMaxX = std::min(blockX + WILDERNESS_BLOCK_TILES, width);
+                bool spawned = false;
+                for (int y = blockY; y < blockMaxY && !spawned; ++y) {
+                    for (int x = blockX; x < blockMaxX; ++x) {
+                        if (isUsed(used, x, y, width) || isInsideAnySettlement(world, x, y)) {
+                            continue;
+                        }
+                        const Tile& tile = world.grid[static_cast<size_t>(y)][static_cast<size_t>(x)];
+                        if (!isWalkable(tile) ||
+                            (tile.biome != Biome::FOREST && tile.biome != Biome::HAUNTED)) {
+                            continue;
+                        }
+                        if (trySpawnNpc(outHandles, used, width, x, y, "Human", "Warrior", 1)) {
+                            ++wildernessSpawned;
+                            spawned = true;
+                            break;
+                        }
+                    }
+                }
+            }
             if (wildernessSpawned >= MAX_WILDERNESS_NPCS_PER_WORLD ||
                 outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
                 break;
             }
-
-            const int blockMaxY = std::min(blockY + WILDERNESS_BLOCK_TILES, height);
-            const int blockMaxX = std::min(blockX + WILDERNESS_BLOCK_TILES, width);
-            bool spawned = false;
-            for (int y = blockY; y < blockMaxY && !spawned; ++y) {
-                for (int x = blockX; x < blockMaxX; ++x) {
-                    if (isUsed(used, x, y, width) || isInsideAnySettlement(world, x, y)) {
-                        continue;
-                    }
-                    const Tile& tile = world.grid[static_cast<size_t>(y)][static_cast<size_t>(x)];
-                    if (!isWalkable(tile) ||
-                        (tile.biome != Biome::FOREST && tile.biome != Biome::HAUNTED)) {
-                        continue;
-                    }
-                    if (trySpawnNpc(outHandles, used, width, x, y, "Human", "Warrior", 1)) {
-                        ++wildernessSpawned;
-                        spawned = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if (wildernessSpawned >= MAX_WILDERNESS_NPCS_PER_WORLD ||
-            outHandles.size() >= MAX_POPULATED_NPCS_PER_WORLD) {
-            break;
         }
     }
 
-    auto& edm = EntityDataManager::Instance();
     const std::vector<std::string>& speciesIds = edm.getSpeciesIds();
     const std::vector<std::string>& loadedMonsterTypeIds = edm.getMonsterTypeIds();
     std::vector<std::string> monsterTypeIds;
@@ -274,7 +303,6 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
         }
     }
 
-    uint32_t animalsSpawned = 0;
     if (!speciesIds.empty()) {
         size_t speciesCursor = 0;
         for (int blockY = 0; blockY < height; blockY += WILDERNESS_BLOCK_TILES) {
@@ -296,11 +324,25 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
                         if (!isWalkable(tile) || !isAnimalBiome(tile.biome)) {
                             continue;
                         }
-                        const std::string& species =
-                            speciesIds[speciesCursor % speciesIds.size()];
-                        if (trySpawnAnimal(outHandles, used, width, x, y, species, "Adult")) {
+                        const std::string* species = nullptr;
+                        for (size_t attempt = 0; attempt < speciesIds.size(); ++attempt) {
+                            const std::string& candidate =
+                                speciesIds[(speciesCursor + attempt) % speciesIds.size()];
+                            if (skipTrackedGeneration) {
+                                const SpeciesInfo* info = edm.getSpeciesInfo(candidate);
+                                if (info == nullptr || info->predator) {
+                                    continue;
+                                }
+                            }
+                            species = &candidate;
+                            speciesCursor += attempt + 1;
+                            break;
+                        }
+                        if (species == nullptr) {
+                            break;
+                        }
+                        if (trySpawnAnimal(outHandles, used, width, x, y, *species, "Adult")) {
                             ++animalsSpawned;
-                            ++speciesCursor;
                             spawned = true;
                             break;
                         }
@@ -314,8 +356,7 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
         }
     }
 
-    uint32_t monstersSpawned = 0;
-    if (!monsterTypeIds.empty()) {
+    if (!skipTrackedGeneration && !monsterTypeIds.empty()) {
         size_t monsterCursor = 0;
         for (int blockY = 0; blockY < height; blockY += WILDERNESS_BLOCK_TILES) {
             for (int blockX = 0; blockX < width; blockX += WILDERNESS_BLOCK_TILES) {
@@ -357,6 +398,194 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
     WORLD_MANAGER_DEBUG(std::format(
         "WorldPopulation: spawned {} entities ({} wilderness, {} animals, {} monsters) for world {}",
         outHandles.size(), wildernessSpawned, animalsSpawned, monstersSpawned, world.worldId));
+}
+
+TrackedActorSaveBlob captureTrackedActors(const std::string& worldId) {
+    TrackedActorSaveBlob blob;
+    blob.worldId = worldId;
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const auto identities = edm.actorIdentitySidecar().dense();
+    const auto owners = edm.actorIdentitySidecar().owners();
+    blob.records.reserve(identities.size());
+
+    const EntityHandle player = ai.getPlayerHandle();
+    const bool playerLive = player.isValid() && edm.getIndex(player) != SIZE_MAX;
+
+    for (size_t i = 0; i < identities.size(); ++i) {
+        const size_t edmIndex = owners[i];
+        if (!edm.isTrackedActor(edmIndex)) {
+            continue;
+        }
+        const EntityHandle handle = edm.getHandle(edmIndex);
+        if (!handle.isValid() || edm.getIndex(handle) != edmIndex) {
+            continue;
+        }
+
+        const ActorIdentity& identity = identities[i];
+        const CharacterData& character = edm.getCharacterDataByIndex(edmIndex);
+        const Vector2D& position = edm.getTransformByIndex(edmIndex).position;
+
+        TrackedActorSaveRecord record{};
+        record.id = identity.id;
+        record.nameLength = identity.nameLength;
+        record.name = identity.name;
+        record.category = static_cast<uint8_t>(character.category);
+        record.typeId = character.typeId;
+        record.subtypeId = character.subtypeId;
+        record.faction = character.faction;
+        record.posX = position.getX();
+        record.posY = position.getY();
+        if (edm.hasNpcNeed(edmIndex)) {
+            record.hasNeed = 1;
+            record.needPressure = edm.getNpcNeedPressure(edmIndex);
+        }
+        if (character.category == CreatureCategory::Monster ||
+            character.category == CreatureCategory::Animal) {
+            record.relationScore = ai.getPlayerCreatureScore(edmIndex);
+        } else if (playerLive) {
+            record.relationScore = ai.getPlayerStanding(player, character.faction);
+        }
+        record.dead = edm.getHotDataByIndex(edmIndex).isAlive() ? 0 : 1;
+        blob.records.push_back(record);
+    }
+
+    auto idAlreadyCaptured = [&blob](uint32_t id) {
+        for (const TrackedActorSaveRecord& record : blob.records) {
+            if (record.id == id) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (const DeadTrackedActor& dead : edm.deadTrackedActors()) {
+        if (dead.id == 0 || idAlreadyCaptured(dead.id)) {
+            continue;
+        }
+        TrackedActorSaveRecord record{};
+        record.id = dead.id;
+        record.nameLength = dead.nameLength;
+        record.name = dead.name;
+        record.category = dead.category;
+        record.typeId = dead.typeId;
+        record.subtypeId = dead.subtypeId;
+        record.faction = dead.faction;
+        record.posX = dead.posX;
+        record.posY = dead.posY;
+        record.dead = 1;
+        blob.records.push_back(record);
+    }
+    return blob;
+}
+
+void restoreTrackedActors(const TrackedActorSaveBlob& blob,
+    const std::string& currentWorldId,
+    std::vector<EntityHandle>& outHandles) {
+    outHandles.clear();
+    if (blob.worldId.empty() || blob.worldId != currentWorldId) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    outHandles.reserve(blob.records.size());
+
+    auto idIsLive = [&edm](uint32_t id) {
+        const auto identities = edm.actorIdentitySidecar().dense();
+        for (const ActorIdentity& identity : identities) {
+            if (identity.id == id) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto hasLiveDeathRecord = [&edm](uint32_t id) {
+        if (id == 0) {
+            return false;
+        }
+        for (const DeathRecord& death : edm.deathRecords()) {
+            if (death.id == id) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (const TrackedActorSaveRecord& record : blob.records) {
+        if (record.id == 0 || idIsLive(record.id)) {
+            continue;
+        }
+        if (record.dead == 1 || edm.isTrackedActorDead(record.id) ||
+            hasLiveDeathRecord(record.id)) {
+            continue;
+        }
+
+        std::string_view typeName;
+        std::string_view subtypeName;
+        const auto category = static_cast<CreatureCategory>(record.category);
+        switch (category) {
+            case CreatureCategory::NPC:
+                typeName = edm.getRaceName(record.typeId);
+                subtypeName = edm.getClassName(record.subtypeId);
+                break;
+            case CreatureCategory::Monster:
+                typeName = edm.getMonsterTypeName(record.typeId);
+                subtypeName = edm.getMonsterVariantName(record.subtypeId);
+                break;
+            case CreatureCategory::Animal:
+                typeName = edm.getSpeciesName(record.typeId);
+                subtypeName = edm.getAnimalRoleName(record.subtypeId);
+                break;
+            default:
+                continue;
+        }
+        if (typeName.empty() || subtypeName.empty()) {
+            continue;
+        }
+
+        ActorIdentitySpec spec{};
+        spec.id = record.id;
+        spec.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+        spec.nameLength = record.nameLength;
+        spec.name = record.name;
+
+        const Vector2D position(record.posX, record.posY);
+        EntityHandle handle{};
+        switch (category) {
+            case CreatureCategory::NPC:
+                handle = edm.createNPCWithRaceClass(position, std::string(typeName),
+                    std::string(subtypeName), Sex::Unknown, record.faction, spec);
+                break;
+            case CreatureCategory::Monster:
+                handle = edm.createMonster(position, std::string(typeName),
+                    std::string(subtypeName), Sex::Unknown, record.faction, spec);
+                break;
+            case CreatureCategory::Animal:
+                handle = edm.createAnimal(position, std::string(typeName),
+                    std::string(subtypeName), Sex::Unknown, record.faction, spec);
+                break;
+            default:
+                break;
+        }
+        if (!handle.isValid()) {
+            continue;
+        }
+
+        const size_t edmIndex = edm.getIndex(handle);
+        if (edmIndex == SIZE_MAX) {
+            continue;
+        }
+        if (category == CreatureCategory::Monster || category == CreatureCategory::Animal) {
+            ai.restorePlayerCreatureScore(edmIndex, record.relationScore);
+        }
+        if (record.hasNeed == 1) {
+            Behaviors::restoreNeedPressure(edmIndex, record.needPressure);
+        }
+        outHandles.push_back(handle);
+    }
 }
 
 }

@@ -26,6 +26,7 @@
 #include "../events/EventManagerTestAccess.hpp"
 #include <format>
 #include <string>
+#include <vector>
 
 class HudControllerFixture {
 public:
@@ -657,6 +658,8 @@ BOOST_AUTO_TEST_CASE(TestMinimapExploredCellDiffersAndSettlementDotColors) {
         static_cast<float>(home.centerTileX) * VoidLight::TILE_SIZE,
         static_cast<float>(home.centerTileY) * VoidLight::TILE_SIZE));
     HudController controller(player);
+    BOOST_REQUIRE(WorldManager::Instance().markPlayerDiscovery(
+        home.centerTileX, home.centerTileY));
     controller.initializeMinimap();
     controller.update(0.0f);
 
@@ -702,6 +705,80 @@ BOOST_AUTO_TEST_CASE(TestMinimapExploredCellDiffersAndSettlementDotColors) {
     AIManager::Instance().adjustPlayerStanding(player->getHandle(), home.faction, -100);
     controller.update(0.0f);
     BOOST_CHECK(countVisibleDots(200, 60, 60) >= 1);
+}
+
+BOOST_AUTO_TEST_CASE(TestHiddenHudReadsOwnerMarkedDiscovery) {
+    struct MinimapWorldEnv {
+        MinimapWorldEnv() {
+            BOOST_REQUIRE(WorldResourceManager::Instance().init());
+            BOOST_REQUIRE(WorldManager::Instance().init());
+        }
+
+        ~MinimapWorldEnv() {
+            WorldManager::Instance().unloadWorld();
+            WorldManager::Instance().clean();
+            WorldResourceManager::Instance().clean();
+        }
+    } env;
+
+    VoidLight::WorldGenerationConfig config;
+    config.width = 64;
+    config.height = 64;
+    config.seed = 7;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.1f;
+    config.waterLevel = 0.3f;
+    config.mountainLevel = 0.7f;
+    config.populate = false;
+    BOOST_REQUIRE(WorldManager::Instance().loadNewWorld(config));
+
+    UIManager::Instance().onWindowResize(1920, 1080);
+    auto player = createPlayer(Vector2D(0.0f, 0.0f));
+    HudController controller(player);
+    controller.setVisible(false);
+    controller.initializeMinimap();
+    controller.update(0.0f);
+
+    std::string worldId;
+    int chunksX = 0;
+    int chunksY = 0;
+    std::vector<uint8_t> bytes;
+    BOOST_REQUIRE(WorldManager::Instance().copyDiscovery(worldId, chunksX, chunksY, bytes));
+    bool bitsClear = true;
+    for (uint8_t byte : bytes) {
+        if (byte != 0) {
+            bitsClear = false;
+            break;
+        }
+    }
+    BOOST_CHECK(bitsClear);
+
+    BOOST_REQUIRE(WorldManager::Instance().markPlayerDiscovery(0, 0));
+    controller.update(0.0f);
+    BOOST_REQUIRE(WorldManager::Instance().copyDiscovery(worldId, chunksX, chunksY, bytes));
+    bool bitsMarked = false;
+    for (uint8_t byte : bytes) {
+        if (byte != 0) {
+            bitsMarked = true;
+            break;
+        }
+    }
+    BOOST_CHECK(bitsMarked);
+
+    controller.setVisible(true);
+    auto& ui = UIManager::Instance();
+    int explored = 0;
+    for (int index = 0; index < HudController::MINIMAP_CELL_COUNT; ++index) {
+        const std::string cellId(HudController::minimapCellId(index));
+        if (!ui.isComponentVisible(cellId)) {
+            continue;
+        }
+        const SDL_Color color = ui.getComponentStyle(cellId).backgroundColor;
+        if (sameColor(color, 78, 120, 72, 255)) {
+            ++explored;
+        }
+    }
+    BOOST_CHECK(explored > 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

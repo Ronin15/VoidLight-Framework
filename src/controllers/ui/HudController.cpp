@@ -60,7 +60,7 @@ constexpr int kMinimapCellSize = 16;
 constexpr int kMinimapPanelSize = 144;
 constexpr int kMinimapRightMargin = 12;
 constexpr int kMinimapTopMargin = UIConstants::STATUS_BAR_HEIGHT + 12;
-constexpr int kDiscoveryChunkTiles = 8;
+constexpr int kDiscoveryChunkTiles = VoidLight::DISCOVERY_CHUNK_TILES;
 constexpr int kMinimapMarkerSize = 4;
 constexpr int kMinimapDotSize = 6;
 constexpr int kMinimapMarkerPxPerTile = 2;
@@ -697,17 +697,13 @@ void HudController::applyMinimap() {
 
     const bool tileChanged = !m_haveMinimapSample || tileX != m_lastMinimapTileX ||
         tileY != m_lastMinimapTileY;
-    bool markFlipped = false;
-    if (tileChanged && WorldManager::Instance().isInitialized()) {
-        markFlipped = WorldManager::Instance().markPlayerDiscovery(tileX, tileY);
-    }
 
     const int playerChunkX = floorDivChunk(tileX);
     const int playerChunkY = floorDivChunk(tileY);
     const bool chunkChanged = !m_haveMinimapSample || playerChunkX != m_lastPlayerChunkX ||
         playerChunkY != m_lastPlayerChunkY;
 
-    syncMinimapDiscovery(chunkChanged, markFlipped);
+    syncMinimapDiscovery(chunkChanged, tileChanged);
 
     m_lastMinimapTileX = tileX;
     m_lastMinimapTileY = tileY;
@@ -726,7 +722,7 @@ void HudController::applyMinimap() {
     m_minimapForceApply = false;
 }
 
-void HudController::syncMinimapDiscovery(bool chunkChanged, bool markFlipped) {
+void HudController::syncMinimapDiscovery(bool chunkChanged, bool tileChanged) {
     auto& world = WorldManager::Instance();
     if (!world.isInitialized()) {
         if (!m_minimapWorldId.empty() || m_discoveryChunksX != 0 || !m_minimapSettlements.empty()) {
@@ -743,7 +739,7 @@ void HudController::syncMinimapDiscovery(bool chunkChanged, bool markFlipped) {
 
     const uint64_t version = world.getWorldVersion();
     const bool versionChanged = !m_discoveryReady || version != m_cachedWorldVersion;
-    if (!versionChanged && !chunkChanged && !markFlipped && m_discoveryReady) {
+    if (!versionChanged && !chunkChanged && !tileChanged && m_discoveryReady) {
         return;
     }
 

@@ -7,12 +7,15 @@
 #include <boost/test/unit_test.hpp>
 
 #include <chrono>
+#include <cstdint>
 #include <iomanip>
 #include <iostream>
 #include <random>
+#include <utility>
 #include <vector>
 #include <algorithm>
 
+#include "managers/ParticleManager.hpp"
 #include "utils/SIMDMath.hpp"
 #include "utils/Vector2D.hpp"
 
@@ -26,6 +29,11 @@ constexpr size_t ENTITY_COUNT = 10000; // Test scale: 10K entities
 constexpr size_t WARMUP_ITERATIONS = 100; // Warmup iterations
 constexpr size_t BENCHMARK_ITERATIONS = 1000; // Benchmark iterations
 constexpr float MIN_SPEEDUP_THRESHOLD = 1.0f; // Minimum acceptable SIMD speedup (must be faster than scalar)
+constexpr float WORLD_WIDTH = 32000.0f;
+constexpr float WORLD_HEIGHT = 32000.0f;
+constexpr float DELTA_TIME = 0.016f;
+
+using AlignedFloatVec = std::vector<float, AlignedAllocator<float, 16>>;
 
 // ============================================================================
 // PLATFORM DETECTION UTILITIES
@@ -128,277 +136,370 @@ struct BenchmarkResult {
 };
 
 // ============================================================================
-// AI MANAGER DISTANCE CALCULATION BENCHMARK
+// AI MANAGER MOVEMENT INTEGRATION BENCHMARK
 // ============================================================================
 
-/**
- * @brief Scalar implementation of distance calculation (baseline)
- *
- * Matches the scalar fallback path in AIManager::calculateDistancesSIMD
- */
-void calculateDistancesScalar(
-    const std::vector<Vector2D>& entityPositions,
-    const Vector2D& playerPos,
-    std::vector<float>& outDistances) {
-    for (size_t i = 0; i < entityPositions.size(); ++i) {
-        const Vector2D& entityPos = entityPositions[i];
-        Vector2D diff = entityPos - playerPos;
-        outDistances[i] = diff.lengthSquared();
+struct MovementBody {
+    Vector2D position;
+    Vector2D velocity;
+    float halfWidth{0.0f};
+    float halfHeight{0.0f};
+};
+
+void clampWorldBounds(float halfW, float halfH, float& minX, float& maxX,
+    float& minY, float& maxY) {
+    minX = halfW;
+    maxX = WORLD_WIDTH - halfW;
+    minY = halfH;
+    maxY = WORLD_HEIGHT - halfH;
+    if (maxX < minX) {
+        minX = WORLD_WIDTH * 0.5f;
+        maxX = minX;
+    }
+    if (maxY < minY) {
+        minY = WORLD_HEIGHT * 0.5f;
+        maxY = minY;
     }
 }
 
 /**
- * @brief SIMD implementation of distance calculation
+ * @brief Scalar implementation of AIManager movement integrate and clamp
  *
- * Matches the SIMD path in AIManager::calculateDistancesSIMD
+ * Matches AIManager::processBatch updateMovementScalar
  */
-void calculateDistancesSIMD(
-    const std::vector<Vector2D>& entityPositions,
-    const Vector2D& playerPos,
-    std::vector<float>& outDistances) {
-    // SIMDMath abstraction (cross-platform: SSE2/NEON/scalar fallback)
-    const Float4 playerPosX = broadcast(playerPos.getX());
-    const Float4 playerPosY = broadcast(playerPos.getY());
+void integrateMovementScalar(std::vector<MovementBody>& bodies, float deltaTime) {
+    for (MovementBody& body : bodies) {
+        Vector2D pos = body.position + (body.velocity * deltaTime);
 
-    // Process 4 entities at once (SIMD batch)
+        float minX = 0.0f;
+        float maxX = 0.0f;
+        float minY = 0.0f;
+        float maxY = 0.0f;
+        clampWorldBounds(body.halfWidth, body.halfHeight, minX, maxX, minY, maxY);
+
+        Vector2D clamped(std::clamp(pos.getX(), minX, maxX),
+            std::clamp(pos.getY(), minY, maxY));
+        body.position = clamped;
+
+        if (clamped.getX() != pos.getX()) {
+            body.velocity.setX(0.0f);
+        }
+        if (clamped.getY() != pos.getY()) {
+            body.velocity.setY(0.0f);
+        }
+    }
+}
+
+/**
+ * @brief SIMD implementation of AIManager movement integrate and clamp
+ *
+ * Matches AIManager::processBatch flushMovementBatch: gather 4 bodies into
+ * aligned scratch, 4-wide madd/clamp, then scatter.
+ */
+void integrateMovementSIMD(std::vector<MovementBody>& bodies, float deltaTime) {
+    alignas(16) float posX[4];
+    alignas(16) float posY[4];
+    alignas(16) float velX[4];
+    alignas(16) float velY[4];
+    alignas(16) float minX[4];
+    alignas(16) float maxX[4];
+    alignas(16) float minY[4];
+    alignas(16) float maxY[4];
+
+    const Float4 deltaTimeVec = broadcast(deltaTime);
     size_t i = 0;
-    for (; i + 3 < entityPositions.size(); i += 4) {
-        // Load positions into SIMD registers
-        Float4 entityPosX = set(
-            entityPositions[i].getX(),
-            entityPositions[i + 1].getX(),
-            entityPositions[i + 2].getX(),
-            entityPositions[i + 3].getX());
-        Float4 entityPosY = set(
-            entityPositions[i].getY(),
-            entityPositions[i + 1].getY(),
-            entityPositions[i + 2].getY(),
-            entityPositions[i + 3].getY());
+    const size_t simdEnd = (bodies.size() / 4) * 4;
 
-        // Calculate differences
-        Float4 diffX = sub(entityPosX, playerPosX);
-        Float4 diffY = sub(entityPosY, playerPosY);
+    for (; i < simdEnd; i += 4) {
+        for (size_t lane = 0; lane < 4; ++lane) {
+            const MovementBody& body = bodies[i + lane];
+            posX[lane] = body.position.getX();
+            posY[lane] = body.position.getY();
+            velX[lane] = body.velocity.getX();
+            velY[lane] = body.velocity.getY();
+            clampWorldBounds(body.halfWidth, body.halfHeight,
+                minX[lane], maxX[lane], minY[lane], maxY[lane]);
+        }
 
-        // Calculate squared distances: diffX * diffX + diffY * diffY
-        Float4 distSq = add(mul(diffX, diffX), mul(diffY, diffY));
+        Float4 posXv = load4_aligned(posX);
+        Float4 posYv = load4_aligned(posY);
+        const Float4 velXv = load4_aligned(velX);
+        const Float4 velYv = load4_aligned(velY);
 
-        // Store results
-        alignas(16) float distSquaredArray[4];
-        store4(distSquaredArray, distSq);
+        posXv = madd(velXv, deltaTimeVec, posXv);
+        posYv = madd(velYv, deltaTimeVec, posYv);
 
-        outDistances[i] = distSquaredArray[0];
-        outDistances[i + 1] = distSquaredArray[1];
-        outDistances[i + 2] = distSquaredArray[2];
-        outDistances[i + 3] = distSquaredArray[3];
+        const Float4 minXv = load4_aligned(minX);
+        const Float4 maxXv = load4_aligned(maxX);
+        const Float4 minYv = load4_aligned(minY);
+        const Float4 maxYv = load4_aligned(maxY);
+        const Float4 clampedXv = clamp(posXv, minXv, maxXv);
+        const Float4 clampedYv = clamp(posYv, minYv, maxYv);
+
+        const Float4 xDiff =
+            bitwise_or(cmplt(clampedXv, posXv), cmplt(posXv, clampedXv));
+        const Float4 yDiff =
+            bitwise_or(cmplt(clampedYv, posYv), cmplt(posYv, clampedYv));
+        const int clampXMask = movemask(xDiff);
+        const int clampYMask = movemask(yDiff);
+
+        store4_aligned(posX, clampedXv);
+        store4_aligned(posY, clampedYv);
+
+        for (size_t lane = 0; lane < 4; ++lane) {
+            MovementBody& body = bodies[i + lane];
+            body.position.setX(posX[lane]);
+            body.position.setY(posY[lane]);
+
+            if ((clampXMask >> lane) & 0x1) {
+                body.velocity.setX(0.0f);
+            }
+            if ((clampYMask >> lane) & 0x1) {
+                body.velocity.setY(0.0f);
+            }
+        }
     }
 
-    // Scalar tail loop for remaining entities
-    for (; i < entityPositions.size(); ++i) {
-        const Vector2D& entityPos = entityPositions[i];
-        Vector2D diff = entityPos - playerPos;
-        outDistances[i] = diff.lengthSquared();
+    for (; i < bodies.size(); ++i) {
+        MovementBody& body = bodies[i];
+        Vector2D pos = body.position + (body.velocity * deltaTime);
+        float laneMinX = 0.0f;
+        float laneMaxX = 0.0f;
+        float laneMinY = 0.0f;
+        float laneMaxY = 0.0f;
+        clampWorldBounds(body.halfWidth, body.halfHeight,
+            laneMinX, laneMaxX, laneMinY, laneMaxY);
+        Vector2D clamped(std::clamp(pos.getX(), laneMinX, laneMaxX),
+            std::clamp(pos.getY(), laneMinY, laneMaxY));
+        body.position = clamped;
+        if (clamped.getX() != pos.getX()) {
+            body.velocity.setX(0.0f);
+        }
+        if (clamped.getY() != pos.getY()) {
+            body.velocity.setY(0.0f);
+        }
     }
 }
 
-BenchmarkResult benchmarkAIDistanceCalculation() {
-    // Setup: Generate random entity positions
-    std::mt19937 rng(42); // Fixed seed for reproducibility
-    std::uniform_real_distribution<float> posDist(-5000.0f, 5000.0f);
+BenchmarkResult benchmarkAIMovementIntegration() {
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<float> posDist(0.0f, WORLD_WIDTH);
+    std::uniform_real_distribution<float> velDist(-250.0f, 250.0f);
+    std::uniform_real_distribution<float> halfDist(4.0f, 24.0f);
 
-    std::vector<Vector2D> entityPositions;
-    entityPositions.reserve(ENTITY_COUNT);
+    std::vector<MovementBody> initial(ENTITY_COUNT);
     for (size_t i = 0; i < ENTITY_COUNT; ++i) {
-        entityPositions.emplace_back(posDist(rng), posDist(rng));
+        initial[i].position = Vector2D(posDist(rng), posDist(rng));
+        initial[i].velocity = Vector2D(velDist(rng), velDist(rng));
+        initial[i].halfWidth = halfDist(rng);
+        initial[i].halfHeight = halfDist(rng);
     }
 
-    Vector2D playerPos(0.0f, 0.0f);
-    std::vector<float> simdDistances(ENTITY_COUNT);
-    std::vector<float> scalarDistances(ENTITY_COUNT);
-
+    std::vector<MovementBody> simdBodies = initial;
+    std::vector<MovementBody> scalarBodies = initial;
     BenchmarkTimer timer;
 
-    // Warmup: SIMD
     for (size_t i = 0; i < WARMUP_ITERATIONS; ++i) {
-        calculateDistancesSIMD(entityPositions, playerPos, simdDistances);
+        integrateMovementSIMD(simdBodies, DELTA_TIME);
     }
+    simdBodies = initial;
 
-    // Benchmark: SIMD
     timer.start();
     for (size_t i = 0; i < BENCHMARK_ITERATIONS; ++i) {
-        calculateDistancesSIMD(entityPositions, playerPos, simdDistances);
+        integrateMovementSIMD(simdBodies, DELTA_TIME);
     }
     double simdTimeMs = timer.stopMs();
 
-    // Warmup: Scalar
     for (size_t i = 0; i < WARMUP_ITERATIONS; ++i) {
-        calculateDistancesScalar(entityPositions, playerPos, scalarDistances);
+        integrateMovementScalar(scalarBodies, DELTA_TIME);
     }
+    scalarBodies = initial;
 
-    // Benchmark: Scalar
     timer.start();
     for (size_t i = 0; i < BENCHMARK_ITERATIONS; ++i) {
-        calculateDistancesScalar(entityPositions, playerPos, scalarDistances);
+        integrateMovementScalar(scalarBodies, DELTA_TIME);
     }
     double scalarTimeMs = timer.stopMs();
 
-    // Verify results match (correctness check)
     constexpr float EPSILON = 0.001f;
     for (size_t i = 0; i < ENTITY_COUNT; ++i) {
-        BOOST_REQUIRE_CLOSE(simdDistances[i], scalarDistances[i], EPSILON);
+        BOOST_REQUIRE_CLOSE(simdBodies[i].position.getX(),
+            scalarBodies[i].position.getX(), EPSILON);
+        BOOST_REQUIRE_CLOSE(simdBodies[i].position.getY(),
+            scalarBodies[i].position.getY(), EPSILON);
+        BOOST_REQUIRE_CLOSE(simdBodies[i].velocity.getX(),
+            scalarBodies[i].velocity.getX(), EPSILON);
+        BOOST_REQUIRE_CLOSE(simdBodies[i].velocity.getY(),
+            scalarBodies[i].velocity.getY(), EPSILON);
     }
 
     BenchmarkResult result;
-    result.operationName = "AIManager Distance Calculation";
+    result.operationName = "AIManager Movement Integration";
     result.simdTimeMs = simdTimeMs;
     result.scalarTimeMs = scalarTimeMs;
     result.speedup = scalarTimeMs / simdTimeMs;
     result.operationCount = ENTITY_COUNT;
-
     return result;
 }
 
 // ============================================================================
-// COLLISION MANAGER BOUNDS EXPANSION BENCHMARK
+// COLLISION MANAGER AABB OVERLAP BENCHMARK
 // ============================================================================
 
-/**
- * @brief Scalar implementation of AABB bounds expansion (baseline)
- */
-void expandBoundsScalar(
-    const std::vector<float>& minX,
-    const std::vector<float>& minY,
-    const std::vector<float>& maxX,
-    const std::vector<float>& maxY,
-    float epsilon,
-    std::vector<float>& outMinX,
-    std::vector<float>& outMinY,
-    std::vector<float>& outMaxX,
-    std::vector<float>& outMaxY) {
-    for (size_t i = 0; i < minX.size(); ++i) {
-        outMinX[i] = minX[i] - epsilon;
-        outMinY[i] = minY[i] - epsilon;
-        outMaxX[i] = maxX[i] + epsilon;
-        outMaxY[i] = maxY[i] + epsilon;
-    }
-}
+struct BenchAABB {
+    float minX{0.0f};
+    float minY{0.0f};
+    float maxX{0.0f};
+    float maxY{0.0f};
+};
 
 /**
- * @brief SIMD implementation of AABB bounds expansion
+ * @brief Scalar implementation of CollisionManager AABB overlap
  *
- * Matches the SIMD bounds expansion in CollisionManager
- * Note: This is a single bounds expansion (as done per entity in CollisionManager)
+ * Matches the scalar tail in CollisionManager::narrowphaseSingleThreaded
  */
-void expandBoundsSIMD(
-    const std::vector<float>& minX,
-    const std::vector<float>& minY,
-    const std::vector<float>& maxX,
-    const std::vector<float>& maxY,
-    float epsilon,
-    std::vector<float>& outMinX,
-    std::vector<float>& outMinY,
-    std::vector<float>& outMaxX,
-    std::vector<float>& outMaxY) {
-    // SIMDMath abstraction (cross-platform: SSE2/NEON/scalar fallback)
-    size_t count = minX.size();
-
-    // CollisionManager pattern: Process each entity's bounds using SIMD
-    // Each bounds is 4 floats: [minX, minY, maxX, maxY]
-    const Float4 epsilonVec = set(-epsilon, -epsilon, epsilon, epsilon);
-
-    for (size_t i = 0; i < count; ++i) {
-        // Load bounds: [aabbMinX, aabbMinY, aabbMaxX, aabbMaxY]
-        Float4 bounds = set(minX[i], minY[i], maxX[i], maxY[i]);
-
-        // Expand bounds
-        Float4 queryBounds = add(bounds, epsilonVec);
-
-        // Extract results
-        alignas(16) float queryBoundsArray[4];
-        store4(queryBoundsArray, queryBounds);
-
-        outMinX[i] = queryBoundsArray[0];
-        outMinY[i] = queryBoundsArray[1];
-        outMaxX[i] = queryBoundsArray[2];
-        outMaxY[i] = queryBoundsArray[3];
+void overlapAABBsScalar(
+    const std::vector<BenchAABB>& aabbs,
+    const std::vector<std::pair<size_t, size_t>>& pairs,
+    std::vector<float>& overlapX,
+    std::vector<float>& overlapY) {
+    for (size_t i = 0; i < pairs.size(); ++i) {
+        const BenchAABB& aA = aabbs[pairs[i].first];
+        const BenchAABB& aB = aabbs[pairs[i].second];
+        overlapX[i] = std::min(aA.maxX, aB.maxX) - std::max(aA.minX, aB.minX);
+        overlapY[i] = std::min(aA.maxY, aB.maxY) - std::max(aA.minY, aB.minY);
     }
 }
 
-BenchmarkResult benchmarkCollisionBoundsExpansion() {
-    // Setup: Generate random AABB bounds
+/**
+ * @brief SIMD implementation of CollisionManager AABB overlap
+ *
+ * Matches CollisionManager::narrowphaseSingleThreaded movable-vs-movable:
+ * gather 4 pairs into aligned SoA scratch, 4-wide overlap, store.
+ */
+void overlapAABBsSIMD(
+    const std::vector<BenchAABB>& aabbs,
+    const std::vector<std::pair<size_t, size_t>>& pairs,
+    std::vector<float>& overlapX,
+    std::vector<float>& overlapY) {
+    alignas(16) float minXA[4];
+    alignas(16) float minYA[4];
+    alignas(16) float maxXA[4];
+    alignas(16) float maxYA[4];
+    alignas(16) float minXB[4];
+    alignas(16) float minYB[4];
+    alignas(16) float maxXB[4];
+    alignas(16) float maxYB[4];
+    alignas(16) float ox[4];
+    alignas(16) float oy[4];
+
+    size_t i = 0;
+    const size_t simdEnd = (pairs.size() / 4) * 4;
+    for (; i < simdEnd; i += 4) {
+        for (size_t k = 0; k < 4; ++k) {
+            const auto& p = pairs[i + k];
+            const BenchAABB& aA = aabbs[p.first];
+            const BenchAABB& aB = aabbs[p.second];
+            minXA[k] = aA.minX;
+            minYA[k] = aA.minY;
+            maxXA[k] = aA.maxX;
+            maxYA[k] = aA.maxY;
+            minXB[k] = aB.minX;
+            minYB[k] = aB.minY;
+            maxXB[k] = aB.maxX;
+            maxYB[k] = aB.maxY;
+        }
+
+        Float4 vMinXA = load4_aligned(minXA);
+        Float4 vMinYA = load4_aligned(minYA);
+        Float4 vMaxXA = load4_aligned(maxXA);
+        Float4 vMaxYA = load4_aligned(maxYA);
+        Float4 vMinXB = load4_aligned(minXB);
+        Float4 vMinYB = load4_aligned(minYB);
+        Float4 vMaxXB = load4_aligned(maxXB);
+        Float4 vMaxYB = load4_aligned(maxYB);
+
+        Float4 overlapXv = sub(min(vMaxXA, vMaxXB), max(vMinXA, vMinXB));
+        Float4 overlapYv = sub(min(vMaxYA, vMaxYB), max(vMinYA, vMinYB));
+
+        store4_aligned(ox, overlapXv);
+        store4_aligned(oy, overlapYv);
+
+        for (size_t k = 0; k < 4; ++k) {
+            overlapX[i + k] = ox[k];
+            overlapY[i + k] = oy[k];
+        }
+    }
+
+    for (; i < pairs.size(); ++i) {
+        const BenchAABB& aA = aabbs[pairs[i].first];
+        const BenchAABB& aB = aabbs[pairs[i].second];
+        overlapX[i] = std::min(aA.maxX, aB.maxX) - std::max(aA.minX, aB.minX);
+        overlapY[i] = std::min(aA.maxY, aB.maxY) - std::max(aA.minY, aB.minY);
+    }
+}
+
+BenchmarkResult benchmarkCollisionAABBOverlap() {
     std::mt19937 rng(42);
     std::uniform_real_distribution<float> posDist(-1000.0f, 1000.0f);
     std::uniform_real_distribution<float> sizeDist(10.0f, 100.0f);
+    std::uniform_int_distribution<size_t> indexDist(0, ENTITY_COUNT - 1);
 
-    std::vector<float> minX, minY, maxX, maxY;
-    minX.reserve(ENTITY_COUNT);
-    minY.reserve(ENTITY_COUNT);
-    maxX.reserve(ENTITY_COUNT);
-    maxY.reserve(ENTITY_COUNT);
-
+    std::vector<BenchAABB> aabbs(ENTITY_COUNT);
     for (size_t i = 0; i < ENTITY_COUNT; ++i) {
         float centerX = posDist(rng);
         float centerY = posDist(rng);
         float halfWidth = sizeDist(rng) / 2.0f;
         float halfHeight = sizeDist(rng) / 2.0f;
-
-        minX.push_back(centerX - halfWidth);
-        minY.push_back(centerY - halfHeight);
-        maxX.push_back(centerX + halfWidth);
-        maxY.push_back(centerY + halfHeight);
+        aabbs[i].minX = centerX - halfWidth;
+        aabbs[i].minY = centerY - halfHeight;
+        aabbs[i].maxX = centerX + halfWidth;
+        aabbs[i].maxY = centerY + halfHeight;
     }
 
-    constexpr float EPSILON = 0.5f;
-    std::vector<float> simdMinX(ENTITY_COUNT), simdMinY(ENTITY_COUNT);
-    std::vector<float> simdMaxX(ENTITY_COUNT), simdMaxY(ENTITY_COUNT);
-    std::vector<float> scalarMinX(ENTITY_COUNT), scalarMinY(ENTITY_COUNT);
-    std::vector<float> scalarMaxX(ENTITY_COUNT), scalarMaxY(ENTITY_COUNT);
+    std::vector<std::pair<size_t, size_t>> pairs(ENTITY_COUNT);
+    for (size_t i = 0; i < ENTITY_COUNT; ++i) {
+        pairs[i] = {indexDist(rng), indexDist(rng)};
+    }
 
+    std::vector<float> simdOverlapX(ENTITY_COUNT);
+    std::vector<float> simdOverlapY(ENTITY_COUNT);
+    std::vector<float> scalarOverlapX(ENTITY_COUNT);
+    std::vector<float> scalarOverlapY(ENTITY_COUNT);
     BenchmarkTimer timer;
 
-    // Warmup: SIMD
     for (size_t i = 0; i < WARMUP_ITERATIONS; ++i) {
-        expandBoundsSIMD(minX, minY, maxX, maxY, EPSILON,
-            simdMinX, simdMinY, simdMaxX, simdMaxY);
+        overlapAABBsSIMD(aabbs, pairs, simdOverlapX, simdOverlapY);
     }
 
-    // Benchmark: SIMD
     timer.start();
     for (size_t i = 0; i < BENCHMARK_ITERATIONS; ++i) {
-        expandBoundsSIMD(minX, minY, maxX, maxY, EPSILON,
-            simdMinX, simdMinY, simdMaxX, simdMaxY);
+        overlapAABBsSIMD(aabbs, pairs, simdOverlapX, simdOverlapY);
     }
     double simdTimeMs = timer.stopMs();
 
-    // Warmup: Scalar
     for (size_t i = 0; i < WARMUP_ITERATIONS; ++i) {
-        expandBoundsScalar(minX, minY, maxX, maxY, EPSILON,
-            scalarMinX, scalarMinY, scalarMaxX, scalarMaxY);
+        overlapAABBsScalar(aabbs, pairs, scalarOverlapX, scalarOverlapY);
     }
 
-    // Benchmark: Scalar
     timer.start();
     for (size_t i = 0; i < BENCHMARK_ITERATIONS; ++i) {
-        expandBoundsScalar(minX, minY, maxX, maxY, EPSILON,
-            scalarMinX, scalarMinY, scalarMaxX, scalarMaxY);
+        overlapAABBsScalar(aabbs, pairs, scalarOverlapX, scalarOverlapY);
     }
     double scalarTimeMs = timer.stopMs();
 
-    // Verify results match
-    constexpr float EPSILON_CHECK = 0.001f;
+    constexpr float EPSILON = 0.001f;
     for (size_t i = 0; i < ENTITY_COUNT; ++i) {
-        BOOST_REQUIRE_CLOSE(simdMinX[i], scalarMinX[i], EPSILON_CHECK);
-        BOOST_REQUIRE_CLOSE(simdMinY[i], scalarMinY[i], EPSILON_CHECK);
-        BOOST_REQUIRE_CLOSE(simdMaxX[i], scalarMaxX[i], EPSILON_CHECK);
-        BOOST_REQUIRE_CLOSE(simdMaxY[i], scalarMaxY[i], EPSILON_CHECK);
+        BOOST_REQUIRE_CLOSE(simdOverlapX[i], scalarOverlapX[i], EPSILON);
+        BOOST_REQUIRE_CLOSE(simdOverlapY[i], scalarOverlapY[i], EPSILON);
     }
 
     BenchmarkResult result;
-    result.operationName = "CollisionManager AABB Bounds Expansion";
+    result.operationName = "CollisionManager AABB Overlap";
     result.simdTimeMs = simdTimeMs;
     result.scalarTimeMs = scalarTimeMs;
     result.speedup = scalarTimeMs / simdTimeMs;
     result.operationCount = ENTITY_COUNT;
-
     return result;
 }
 
@@ -518,165 +619,202 @@ BenchmarkResult benchmarkCollisionLayerMaskFiltering() {
 // PARTICLE PHYSICS UPDATE BENCHMARK
 // ============================================================================
 
+struct ParticleBenchSoA {
+    AlignedFloatVec posX;
+    AlignedFloatVec posY;
+    AlignedFloatVec prevPosX;
+    AlignedFloatVec prevPosY;
+    AlignedFloatVec velX;
+    AlignedFloatVec velY;
+    AlignedFloatVec accX;
+    AlignedFloatVec accY;
+    std::vector<uint8_t> flags;
+};
+
 /**
  * @brief Scalar implementation of particle physics update (baseline)
+ *
+ * Matches ParticleManager::updateParticlePhysicsSIMD scalar particle update
  */
-void updateParticlePhysicsScalar(
-    std::vector<float>& posX,
-    std::vector<float>& posY,
-    std::vector<float>& velX,
-    std::vector<float>& velY,
-    const std::vector<float>& accX,
-    const std::vector<float>& accY,
-    float deltaTime,
-    float drag) {
-    for (size_t i = 0; i < posX.size(); ++i) {
-        // vel = (vel + acc * dt) * drag
-        velX[i] = (velX[i] + accX[i] * deltaTime) * drag;
-        velY[i] = (velY[i] + accY[i] * deltaTime) * drag;
-
-        // pos += vel * dt
-        posX[i] += velX[i] * deltaTime;
-        posY[i] += velY[i] * deltaTime;
+void updateParticlePhysicsScalar(ParticleBenchSoA& particles, float deltaTime) {
+    for (size_t i = 0; i < particles.posX.size(); ++i) {
+        if ((particles.flags[i] & UnifiedParticle::FLAG_ACTIVE) == 0) {
+            continue;
+        }
+        particles.prevPosX[i] = particles.posX[i];
+        particles.prevPosY[i] = particles.posY[i];
+        particles.velX[i] = (particles.velX[i] + particles.accX[i] * deltaTime) * 0.98f;
+        particles.velY[i] = (particles.velY[i] + particles.accY[i] * deltaTime) * 0.98f;
+        particles.posX[i] = particles.posX[i] + particles.velX[i] * deltaTime;
+        particles.posY[i] = particles.posY[i] + particles.velY[i] * deltaTime;
     }
 }
 
 /**
  * @brief SIMD implementation of particle physics update
  *
- * Matches the SIMD particle physics in ParticleManager
+ * Matches ParticleManager::updateParticlePhysicsSIMD
  */
-void updateParticlePhysicsSIMD(
-    std::vector<float>& posX,
-    std::vector<float>& posY,
-    std::vector<float>& velX,
-    std::vector<float>& velY,
-    const std::vector<float>& accX,
-    const std::vector<float>& accY,
-    float deltaTime,
-    float drag) {
-    // SIMDMath abstraction (cross-platform: SSE2/NEON/scalar fallback)
-    const Float4 dtVec = broadcast(deltaTime);
-    const Float4 dragVec = broadcast(drag);
+void updateParticlePhysicsSIMD(ParticleBenchSoA& particles, float deltaTime) {
+    const Float4 deltaTimeVec = broadcast(deltaTime);
+    const Float4 atmosphericDragVec = broadcast(0.98f);
+    const size_t particleCount = particles.posX.size();
+
+    auto updateScalarParticle = [&](size_t idx) {
+        if ((particles.flags[idx] & UnifiedParticle::FLAG_ACTIVE) == 0) {
+            return;
+        }
+        particles.prevPosX[idx] = particles.posX[idx];
+        particles.prevPosY[idx] = particles.posY[idx];
+        particles.velX[idx] =
+            (particles.velX[idx] + particles.accX[idx] * deltaTime) * 0.98f;
+        particles.velY[idx] =
+            (particles.velY[idx] + particles.accY[idx] * deltaTime) * 0.98f;
+        particles.posX[idx] =
+            particles.posX[idx] + particles.velX[idx] * deltaTime;
+        particles.posY[idx] =
+            particles.posY[idx] + particles.velY[idx] * deltaTime;
+    };
 
     size_t i = 0;
-    const size_t simdEnd = (posX.size() / 4) * 4;
-
-    for (; i < simdEnd; i += 4) {
-        // Load current state
-        Float4 vx = load4(&velX[i]);
-        Float4 vy = load4(&velY[i]);
-        Float4 ax = load4(&accX[i]);
-        Float4 ay = load4(&accY[i]);
-        Float4 px = load4(&posX[i]);
-        Float4 py = load4(&posY[i]);
-
-        // Physics update: vel = (vel + acc * dt) * drag
-        vx = mul(add(vx, mul(ax, dtVec)), dragVec);
-        vy = mul(add(vy, mul(ay, dtVec)), dragVec);
-
-        // Position update: pos += vel * dt
-        px = add(px, mul(vx, dtVec));
-        py = add(py, mul(vy, dtVec));
-
-        // Store results
-        store4(&velX[i], vx);
-        store4(&velY[i], vy);
-        store4(&posX[i], px);
-        store4(&posY[i], py);
+    while (i < particleCount && (i & 0x3) != 0) {
+        updateScalarParticle(i);
+        ++i;
     }
 
-    // Scalar tail loop
-    for (; i < posX.size(); ++i) {
-        velX[i] = (velX[i] + accX[i] * deltaTime) * drag;
-        velY[i] = (velY[i] + accY[i] * deltaTime) * drag;
-        posX[i] += velX[i] * deltaTime;
-        posY[i] += velY[i] * deltaTime;
+    const size_t simdEnd = ((particleCount - i) / 4) * 4 + i;
+    const size_t simdFlagSafeEnd = particleCount >= 16 ? particleCount - 15 : 0;
+
+    for (; i < simdEnd; i += 4) {
+        int maskBits = 0;
+        if (i < simdFlagSafeEnd) {
+            const Byte16 flagsv = load_byte16(&particles.flags[i], particleCount - i);
+            const Byte16 activeMask =
+                broadcast_byte(static_cast<uint8_t>(UnifiedParticle::FLAG_ACTIVE));
+            const Byte16 activev = bitwise_and_byte(flagsv, activeMask);
+            const Byte16 gt0 = cmpgt_byte(activev, setzero_byte());
+            maskBits = movemask_byte(gt0) & 0xF;
+        } else {
+            if (particles.flags[i] & UnifiedParticle::FLAG_ACTIVE) {
+                maskBits |= 0x1;
+            }
+            if (i + 1 < particleCount &&
+                (particles.flags[i + 1] & UnifiedParticle::FLAG_ACTIVE)) {
+                maskBits |= 0x2;
+            }
+            if (i + 2 < particleCount &&
+                (particles.flags[i + 2] & UnifiedParticle::FLAG_ACTIVE)) {
+                maskBits |= 0x4;
+            }
+            if (i + 3 < particleCount &&
+                (particles.flags[i + 3] & UnifiedParticle::FLAG_ACTIVE)) {
+                maskBits |= 0x8;
+            }
+        }
+        if (maskBits == 0) {
+            continue;
+        }
+        if (maskBits != 0xF) {
+            for (size_t lane = 0; lane < 4; ++lane) {
+                const size_t idx = i + lane;
+                if (idx >= particleCount) {
+                    break;
+                }
+                updateScalarParticle(idx);
+            }
+            continue;
+        }
+
+        Float4 posXv = load4_aligned(&particles.posX[i]);
+        Float4 posYv = load4_aligned(&particles.posY[i]);
+        store4_aligned(&particles.prevPosX[i], posXv);
+        store4_aligned(&particles.prevPosY[i], posYv);
+
+        Float4 velXv = load4_aligned(&particles.velX[i]);
+        Float4 velYv = load4_aligned(&particles.velY[i]);
+        const Float4 accXv = load4_aligned(&particles.accX[i]);
+        const Float4 accYv = load4_aligned(&particles.accY[i]);
+
+        velXv = mul(madd(accXv, deltaTimeVec, velXv), atmosphericDragVec);
+        velYv = mul(madd(accYv, deltaTimeVec, velYv), atmosphericDragVec);
+        posXv = madd(velXv, deltaTimeVec, posXv);
+        posYv = madd(velYv, deltaTimeVec, posYv);
+
+        store4_aligned(&particles.velX[i], velXv);
+        store4_aligned(&particles.velY[i], velYv);
+        store4_aligned(&particles.posX[i], posXv);
+        store4_aligned(&particles.posY[i], posYv);
+    }
+
+    for (; i < particleCount; ++i) {
+        updateScalarParticle(i);
     }
 }
 
 BenchmarkResult benchmarkParticlePhysicsUpdate() {
-    // Setup: Generate random particle data
     std::mt19937 rng(42);
     std::uniform_real_distribution<float> posDist(-1000.0f, 1000.0f);
     std::uniform_real_distribution<float> velDist(-100.0f, 100.0f);
     std::uniform_real_distribution<float> accDist(-10.0f, 10.0f);
+    std::uniform_int_distribution<int> activeDist(0, 9);
 
-    std::vector<float> posX, posY, velX, velY, accX, accY;
-    posX.reserve(ENTITY_COUNT);
-    posY.reserve(ENTITY_COUNT);
-    velX.reserve(ENTITY_COUNT);
-    velY.reserve(ENTITY_COUNT);
-    accX.reserve(ENTITY_COUNT);
-    accY.reserve(ENTITY_COUNT);
+    ParticleBenchSoA initial;
+    initial.posX.resize(ENTITY_COUNT);
+    initial.posY.resize(ENTITY_COUNT);
+    initial.prevPosX.resize(ENTITY_COUNT);
+    initial.prevPosY.resize(ENTITY_COUNT);
+    initial.velX.resize(ENTITY_COUNT);
+    initial.velY.resize(ENTITY_COUNT);
+    initial.accX.resize(ENTITY_COUNT);
+    initial.accY.resize(ENTITY_COUNT);
+    initial.flags.resize(ENTITY_COUNT);
 
     for (size_t i = 0; i < ENTITY_COUNT; ++i) {
-        posX.push_back(posDist(rng));
-        posY.push_back(posDist(rng));
-        velX.push_back(velDist(rng));
-        velY.push_back(velDist(rng));
-        accX.push_back(accDist(rng));
-        accY.push_back(accDist(rng));
+        initial.posX[i] = posDist(rng);
+        initial.posY[i] = posDist(rng);
+        initial.velX[i] = velDist(rng);
+        initial.velY[i] = velDist(rng);
+        initial.accX[i] = accDist(rng);
+        initial.accY[i] = accDist(rng);
+        initial.flags[i] = (activeDist(rng) == 0)
+            ? 0
+            : UnifiedParticle::FLAG_ACTIVE;
     }
 
-    // Create copies for SIMD and scalar tests
-    auto simdPosX = posX, simdPosY = posY;
-    auto simdVelX = velX, simdVelY = velY;
-    auto scalarPosX = posX, scalarPosY = posY;
-    auto scalarVelX = velX, scalarVelY = velY;
-
-    constexpr float DELTA_TIME = 0.016f; // 60 FPS
-    constexpr float DRAG = 0.99f;
-
+    ParticleBenchSoA simdParticles = initial;
+    ParticleBenchSoA scalarParticles = initial;
     BenchmarkTimer timer;
 
-    // Warmup: SIMD
     for (size_t i = 0; i < WARMUP_ITERATIONS; ++i) {
-        updateParticlePhysicsSIMD(simdPosX, simdPosY, simdVelX, simdVelY,
-            accX, accY, DELTA_TIME, DRAG);
+        updateParticlePhysicsSIMD(simdParticles, DELTA_TIME);
     }
+    simdParticles = initial;
 
-    // Reset state for benchmark
-    simdPosX = posX;
-    simdPosY = posY;
-    simdVelX = velX;
-    simdVelY = velY;
-
-    // Benchmark: SIMD
     timer.start();
     for (size_t i = 0; i < BENCHMARK_ITERATIONS; ++i) {
-        updateParticlePhysicsSIMD(simdPosX, simdPosY, simdVelX, simdVelY,
-            accX, accY, DELTA_TIME, DRAG);
+        updateParticlePhysicsSIMD(simdParticles, DELTA_TIME);
     }
     double simdTimeMs = timer.stopMs();
 
-    // Warmup: Scalar
     for (size_t i = 0; i < WARMUP_ITERATIONS; ++i) {
-        updateParticlePhysicsScalar(scalarPosX, scalarPosY, scalarVelX, scalarVelY,
-            accX, accY, DELTA_TIME, DRAG);
+        updateParticlePhysicsScalar(scalarParticles, DELTA_TIME);
     }
+    scalarParticles = initial;
 
-    // Reset state for benchmark
-    scalarPosX = posX;
-    scalarPosY = posY;
-    scalarVelX = velX;
-    scalarVelY = velY;
-
-    // Benchmark: Scalar
     timer.start();
     for (size_t i = 0; i < BENCHMARK_ITERATIONS; ++i) {
-        updateParticlePhysicsScalar(scalarPosX, scalarPosY, scalarVelX, scalarVelY,
-            accX, accY, DELTA_TIME, DRAG);
+        updateParticlePhysicsScalar(scalarParticles, DELTA_TIME);
     }
     double scalarTimeMs = timer.stopMs();
 
-    // Verify results match (allow for floating-point precision differences)
-    constexpr float EPSILON = 0.1f; // Relaxed tolerance for accumulated physics
+    constexpr float EPSILON = 0.1f;
     for (size_t i = 0; i < ENTITY_COUNT; ++i) {
-        BOOST_REQUIRE_CLOSE(simdPosX[i], scalarPosX[i], EPSILON);
-        BOOST_REQUIRE_CLOSE(simdPosY[i], scalarPosY[i], EPSILON);
-        BOOST_REQUIRE_CLOSE(simdVelX[i], scalarVelX[i], EPSILON);
-        BOOST_REQUIRE_CLOSE(simdVelY[i], scalarVelY[i], EPSILON);
+        BOOST_REQUIRE_CLOSE(simdParticles.posX[i], scalarParticles.posX[i], EPSILON);
+        BOOST_REQUIRE_CLOSE(simdParticles.posY[i], scalarParticles.posY[i], EPSILON);
+        BOOST_REQUIRE_CLOSE(simdParticles.velX[i], scalarParticles.velX[i], EPSILON);
+        BOOST_REQUIRE_CLOSE(simdParticles.velY[i], scalarParticles.velY[i], EPSILON);
+        BOOST_REQUIRE_CLOSE(simdParticles.prevPosX[i], scalarParticles.prevPosX[i], EPSILON);
+        BOOST_REQUIRE_CLOSE(simdParticles.prevPosY[i], scalarParticles.prevPosY[i], EPSILON);
     }
 
     BenchmarkResult result;
@@ -685,7 +823,6 @@ BenchmarkResult benchmarkParticlePhysicsUpdate() {
     result.scalarTimeMs = scalarTimeMs;
     result.speedup = scalarTimeMs / simdTimeMs;
     result.operationCount = ENTITY_COUNT;
-
     return result;
 }
 
@@ -709,58 +846,31 @@ BOOST_AUTO_TEST_CASE(TestPlatformDetection) {
 
     std::cout << "\nNOTE: SIMD speedups are typically higher in Release builds (-O3)." << std::endl;
     std::cout << "Debug builds may show lower speedups due to disabled optimizations." << std::endl;
-    std::cout << "Production speedups (docs/utils/SIMDMath.md): 2-4x in Release mode." << std::endl;
+    std::cout << "This bench times the live 4-wide kernels in AIManager, CollisionManager, and ParticleManager." << std::endl;
 }
 
-BOOST_AUTO_TEST_CASE(BenchmarkAIDistanceCalculation) {
-    auto result = benchmarkAIDistanceCalculation();
+BOOST_AUTO_TEST_CASE(BenchmarkAIMovementIntegration) {
+    auto result = benchmarkAIMovementIntegration();
     result.print();
 
     if (isSIMDAvailable()) {
-        // Report against documented SIMD targets (informational)
-        std::cout << "\nDocumented target: 3-4x speedup in Release builds" << std::endl;
-        std::cout << "Measured: " << result.speedup << "x in " << getBuildConfiguration() << " build" << std::endl;
-
 #ifndef DEBUG
-        // Optimized build (Release/ReleaseSafe/Profile): Require actual speedup
         BOOST_REQUIRE_GE(result.speedup, MIN_SPEEDUP_THRESHOLD);
-        if (result.speedup >= 3.0f) {
-            std::cout << "Performance: Meets or exceeds claimed speedup" << std::endl;
-        } else if (result.speedup >= 2.0f) {
-            std::cout << "Performance: Good speedup (typical for optimized builds)" << std::endl;
-        } else {
-            std::cout << "Performance: SIMD is faster, but below optimal (check build flags)" << std::endl;
-        }
 #else
-        // Debug build: Just verify correctness (speedup may be poor due to -O0)
         std::cout << "Debug build: Correctness verified, performance not validated" << std::endl;
         std::cout << "Note: Build with -DCMAKE_BUILD_TYPE=Release for performance validation" << std::endl;
 #endif
     }
 }
 
-BOOST_AUTO_TEST_CASE(BenchmarkCollisionBoundsExpansion) {
-    auto result = benchmarkCollisionBoundsExpansion();
+BOOST_AUTO_TEST_CASE(BenchmarkCollisionAABBOverlap) {
+    auto result = benchmarkCollisionAABBOverlap();
     result.print();
 
     if (isSIMDAvailable()) {
 #ifndef DEBUG
-        // Optimized build (Release/ReleaseSafe/Profile): Compiler auto-vectorization is very effective for this pattern
-        // SIMD benefit comes from pipeline integration in real code, not isolated operations
-        if (result.speedup >= 0.95f) {
-            std::cout << "\nNote: Performance parity with scalar (compiler auto-vectorization)" << std::endl;
-            std::cout << "Real benefit in CollisionManager comes from SIMD pipeline integration" << std::endl;
-        } else {
-            BOOST_REQUIRE_GE(result.speedup, 0.9f); // Allow up to 10% slower (measurement variance)
-        }
-
-        // ARM64 specific check (documented 2-3x on Apple Silicon)
-#if defined(VOIDLIGHT_SIMD_NEON)
-        std::cout << "\nDocumented target: 2-3x speedup on ARM64 in Release builds" << std::endl;
-        std::cout << "Measured: " << result.speedup << "x" << std::endl;
-#endif
+        BOOST_REQUIRE_GE(result.speedup, MIN_SPEEDUP_THRESHOLD);
 #else
-        // Debug build: Just verify correctness
         std::cout << "Debug build: Correctness verified, performance not validated" << std::endl;
 #endif
     }
@@ -771,16 +881,6 @@ BOOST_AUTO_TEST_CASE(BenchmarkCollisionLayerMaskFiltering) {
     result.print();
 
     if (isSIMDAvailable()) {
-        // NOTE: This benchmark shows that manual SIMD isn't always faster than
-        // compiler auto-vectorization. Modern compilers (GCC/Clang -O3) can
-        // auto-vectorize simple loops like layer mask filtering very effectively.
-        //
-        // In CollisionManager, the SIMD layer mask filtering is part of a larger
-        // SIMD pipeline (batch processing) where the benefit comes from keeping
-        // data in SIMD registers across multiple operations, not just the masking.
-        //
-        // This test verifies correctness but doesn't require speedup since
-        // auto-vectorization may be more effective for this specific pattern.
         std::cout << "\nNote: Compiler auto-vectorization may outperform manual SIMD for this pattern" << std::endl;
         std::cout << "Real benefit in CollisionManager comes from pipeline integration" << std::endl;
     }
@@ -792,10 +892,8 @@ BOOST_AUTO_TEST_CASE(BenchmarkParticlePhysicsUpdate) {
 
     if (isSIMDAvailable()) {
 #ifndef DEBUG
-        // Optimized build (Release/ReleaseSafe/Profile): Require actual speedup
         BOOST_REQUIRE_GE(result.speedup, MIN_SPEEDUP_THRESHOLD);
 #else
-        // Debug build: Just verify correctness
         std::cout << "Debug build: Correctness verified, performance not validated" << std::endl;
 #endif
     }
@@ -813,10 +911,11 @@ BOOST_AUTO_TEST_CASE(BenchmarkSummary) {
     std::cout << "2. SIMD provides measurable performance improvement" << std::endl;
     std::cout << "3. Results match scalar implementation (correctness)" << std::endl;
     std::cout << "4. Platform-specific SIMD intrinsics work correctly" << std::endl;
-    std::cout << "\nDocumented SIMD targets (Release builds):" << std::endl;
-    std::cout << "- AIManager distance calculations: 3-4x speedup" << std::endl;
-    std::cout << "- CollisionManager bounds (ARM64): 2-3x speedup" << std::endl;
-    std::cout << "- ParticleManager physics: 2-4x speedup" << std::endl;
+    std::cout << "\nTimed production kernels (Release builds):" << std::endl;
+    std::cout << "- AIManager movement integrate and clamp" << std::endl;
+    std::cout << "- CollisionManager 4-wide AABB overlap" << std::endl;
+    std::cout << "- CollisionManager layer mask filtering" << std::endl;
+    std::cout << "- ParticleManager physics update" << std::endl;
     std::cout << "\nNote: Debug builds typically show lower speedups due to disabled" << std::endl;
     std::cout << "compiler optimizations. For full performance, build with:" << std::endl;
     std::cout << "  cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Release" << std::endl;

@@ -1,6 +1,6 @@
 ---
 # clang-tidy Configuration for SDL3 VoidLight-Framework
-# Configured to match CLAUDE.md coding standards
+# Configured to match AGENTS.md coding standards
 
 Checks: >
   -*,
@@ -41,7 +41,7 @@ WarningsAsErrors: ''
 HeaderFilterRegex: 'include/.*\.hpp$'
 
 CheckOptions:
-  # Naming conventions matching CLAUDE.md
+  # Naming conventions matching AGENTS.md
   - key: readability-identifier-naming.ClassCase
     value: CamelCase
   - key: readability-identifier-naming.StructCase
