@@ -34,11 +34,11 @@ The Slice 25 wrap-up then closes the Branch/PR findings that were real. Collisio
 
 | Metric | Value |
 |--------|-------|
-| Commits | 23 |
-| Files changed | 103 |
-| Lines added | ~12,546 |
+| Commits | 25 |
+| Files changed | 105 |
+| Lines added | ~12,892 |
 | Lines removed | ~1,306 |
-| Net change | +11,240 |
+| Net change | +11,586 |
 | Date range | 2026-12-19 → 2026-12-20 |
 
 ### Systems Touched
@@ -53,7 +53,7 @@ The Slice 25 wrap-up then closes the Branch/PR findings that were real. Collisio
 | Collision | Release `lastPairs` live | `CollisionManager.cpp` |
 | Tests | Slice coverage, GamePlayState discovery, live SIMD bench | `tests/` several thousand lines |
 | Docs / rules | Slice 17–25, controller-domain contract, slices 27–92 schedule | `docs/framework-implementation-slices.md` +2650 |
-| README | Living-world, save, test-count, and doc-link updates | `README.md` |
+| README / changelog | Living-world, save, test-count, doc links, branch log | `README.md`, `changelogs/` |
 
 ---
 
@@ -286,6 +286,7 @@ README.md
 ## Commit History
 
 ```bash
+5e8da12f Document the reactive_world branch in the changelog index and README-backed wrap-up notes.
 14db5ef5 Close the Slice 25 wrap-up so Release collision counts, GamePlayState discovery, and the live SIMD bench match production.
 87cf2602 Schedule slices 27-92 against live owners and lock the controller-domain contract.
 db2be382 Record the Slice 25 commit on the slice Status line.
