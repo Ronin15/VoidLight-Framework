@@ -1659,7 +1659,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: `save_manager_tests`, `world_manager_tests`, `world_population_tests`, `world_resource_manager_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Landed. Commit pending. Version-6 world tail, `loadWorld` with `populate = false`, harvest and herd restore.
+Status: Complete. Version-6 world tail, `loadWorld` with `populate = false`, harvest and herd restore. Committed as `30802d2c`.
 
 ## Slice 28: Inventories
 
