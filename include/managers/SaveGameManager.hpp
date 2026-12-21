@@ -6,6 +6,7 @@
 #ifndef SAVE_GAME_MANAGER_HPP
 #define SAVE_GAME_MANAGER_HPP
 
+#include "world/WorldData.hpp"
 #include <array>
 #include <cstdint>
 #include <ctime>
@@ -17,10 +18,10 @@ class Player;
 class Vector2D;
 
 // SaveGame header structure - used at the beginning of save files.
-// Layout is unchanged. Writers emit version 5; versions 1, 2, 3, and 4 remain readable.
+// Layout is unchanged. Writers emit version 6; versions 1–5 remain readable.
 struct SaveGameHeader {
     char signature[9]{'F', 'O', 'R', 'G', 'E', 'S', 'A', 'V', 'E'}; // File signature "FORGESAVE"
-    uint32_t version{5}; // Save format version
+    uint32_t version{6}; // Save format version
     time_t timestamp{0}; // Save timestamp
     uint32_t dataSize{0}; // Size of data section
 };
@@ -65,6 +66,44 @@ struct TrackedActorSaveBlob {
     std::vector<TrackedActorSaveRecord> records;
 };
 
+// Version-6 world tail after actors. Empty worldId is a shorter save.
+// SaveGameManager returns the blob; the caller restores it.
+// blockVersion 1 is the Slice 27 layout. Later slices append inner tails by
+// bumping blockVersion.
+struct HarvestableDepletionSaveRecord {
+    int32_t tileX{0};
+    int32_t tileY{0};
+    uint8_t harvestType{0};
+    std::string resourceId;
+    float remainingRespawn{0.0f};
+};
+
+struct ScarceCellSaveRecord {
+    int32_t cellX{0};
+    int32_t cellY{0};
+    float centerX{0.0f};
+    float centerY{0.0f};
+};
+
+struct AnonymousHerdSaveRecord {
+    uint8_t typeId{0};
+    uint8_t subtypeId{0};
+    float posX{0.0f};
+    float posY{0.0f};
+    int8_t relationScore{0};
+    std::array<uint8_t, 16> reserved{};
+};
+
+struct WorldSaveBlob {
+    std::string worldId;
+    uint32_t blockVersion{1};
+    VoidLight::WorldGenerationConfig config{};
+    std::vector<HarvestableDepletionSaveRecord> harvestables;
+    std::vector<ScarceCellSaveRecord> scarceCells;
+    uint32_t herdRecordVersion{1};
+    std::vector<AnonymousHerdSaveRecord> herds;
+};
+
 // SaveGame data structure for metadata access
 struct SaveGameData {
     std::string saveName{};
@@ -103,25 +142,32 @@ public:
     // Check if initialized
     bool isInitialized() const { return m_isInitialized; }
 
-    // Save game data to a file. Writes version 5 with empty discovery, standing,
-    // and actors. Returns true if save was successful
+    // Save game data to a file. Writes version 6 with empty discovery, standing,
+    // actors, and world. Returns true if save was successful
     [[nodiscard]] bool save(const std::string& saveFileName, const Player& player);
 
-    // Save game data plus a discovery tail. Standing and actors are written empty.
+    // Save game data plus a discovery tail. Standing, actors, and world are written empty.
     // Does not call WorldManager.
     [[nodiscard]] bool save(const std::string& saveFileName, const Player& player,
         const DiscoverySaveBlob& discovery);
 
-    // Save player, discovery, and standing blobs. Actors are written empty.
+    // Save player, discovery, and standing blobs. Actors and world are written empty.
     // Does not call WorldManager or AI.
     [[nodiscard]] bool save(const std::string& saveFileName, const Player& player,
         const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing);
 
-    // Save player, discovery, standing, and actor blobs. Does not call WorldManager,
-    // AI, EDM, or CreatureNeed. The caller restores the returned blobs.
+    // Save player, discovery, standing, and actor blobs. World is written empty.
+    // Does not call WorldManager, AI, EDM, CreatureNeed, or HarvestRespawn.
+    // The caller restores the returned blobs.
     [[nodiscard]] bool save(const std::string& saveFileName, const Player& player,
         const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
         const TrackedActorSaveBlob& actors);
+
+    // Save player, discovery, standing, actor, and world blobs. Does not call
+    // WorldManager, AI, EDM, CreatureNeed, or HarvestRespawn.
+    [[nodiscard]] bool save(const std::string& saveFileName, const Player& player,
+        const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+        const TrackedActorSaveBlob& actors, const WorldSaveBlob& world);
 
     // Save game data to a slot (creates a file with a standard naming convention)
     // Returns true if save was successful
@@ -137,26 +183,38 @@ public:
         const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
         const TrackedActorSaveBlob& actors);
 
-    // Load game data from a file. Version 2 discovery, version 3 standing, and
-    // version 4/5 actors are read and discarded. Returns true if load was successful
+    [[nodiscard]] bool saveToSlot(int slotNumber, const Player& player,
+        const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+        const TrackedActorSaveBlob& actors, const WorldSaveBlob& world);
+
+    // Load game data from a file. Version 2 discovery, version 3 standing,
+    // version 4/5 actors, and version 6 world are read and discarded.
+    // Returns true if load was successful
     [[nodiscard]] bool load(const std::string& saveFileName, Player& player) const;
 
     // Load player fields and the discovery tail. Version 1 returns an empty blob.
-    // Version 3 standing and version 4/5 actors are read and discarded.
+    // Version 3 standing, version 4/5 actors, and version 6 world are read and discarded.
     [[nodiscard]] bool load(const std::string& saveFileName, Player& player,
         DiscoverySaveBlob& discovery) const;
 
     // Load player, discovery, and standing. Version 1 returns empty blobs.
-    // Version 2 returns an empty standing blob. Version 4/5 actors are read and discarded.
+    // Version 2 returns an empty standing blob. Version 4/5 actors and version 6
+    // world are read and discarded.
     [[nodiscard]] bool load(const std::string& saveFileName, Player& player,
         DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing) const;
 
     // Load player, discovery, standing, and actors. Version 1-3 return an empty
-    // actor blob. Version 4 actor records load with dead = 0. SaveGameManager
-    // does not apply restore.
+    // actor blob. Version 4 actor records load with dead = 0. Version 6 world
+    // is read and discarded. SaveGameManager does not apply restore.
     [[nodiscard]] bool load(const std::string& saveFileName, Player& player,
         DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing,
         TrackedActorSaveBlob& actors) const;
+
+    // Load player, discovery, standing, actors, and world. Versions 1–5 return an
+    // empty world blob. SaveGameManager does not apply restore.
+    [[nodiscard]] bool load(const std::string& saveFileName, Player& player,
+        DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing,
+        TrackedActorSaveBlob& actors, WorldSaveBlob& world) const;
 
     // Load game data from a slot
     // Returns true if load was successful
@@ -171,6 +229,10 @@ public:
     [[nodiscard]] bool loadFromSlot(int slotNumber, Player& player,
         DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing,
         TrackedActorSaveBlob& actors) const;
+
+    [[nodiscard]] bool loadFromSlot(int slotNumber, Player& player,
+        DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing,
+        TrackedActorSaveBlob& actors, WorldSaveBlob& world) const;
 
     // Delete a save file
     // Returns true if deletion was successful

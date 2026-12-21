@@ -20,9 +20,11 @@
 #include "managers/EntityDataManager.hpp"
 #include "managers/EventManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
+#include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include "world/HarvestCommit.hpp"
 #include "world/HarvestRespawn.hpp"
+#include "world/WorldData.hpp"
 
 // Helper function to find resource handle by name
 VoidLight::ResourceHandle
@@ -1108,6 +1110,145 @@ BOOST_AUTO_TEST_CASE(QueryCountIncrementsOnHarvestableQueries) {
 
     BOOST_CHECK_EQUAL(worldManager->countAvailableHarvestablesInRadius(Vector2D(64.0f, 64.0f), 32.0f), 1u);
     BOOST_CHECK_EQUAL(worldManager->getStats().queryCount.load(), 3u);
+}
+
+BOOST_AUTO_TEST_CASE(TestHarvestRestoreKeepsDepletionTimerAndScarceCell) {
+    BOOST_REQUIRE(EventManager::Instance().init());
+    BOOST_REQUIRE(WorldManager::Instance().init());
+    VoidLight::HarvestRespawn::clear();
+
+    const std::string worldId = "slice27_harvest_restore";
+    BOOST_REQUIRE(worldManager->createWorld(worldId));
+    worldManager->setActiveWorld(worldId);
+    BOOST_REQUIRE(oreHandle.isValid());
+
+    const Vector2D firstPos(1000.0f, 1000.0f);
+    const Vector2D secondPos(960.0f, 1000.0f);
+    const float respawnTime = 30.0f;
+    EntityHandle first = entityDataManager->createHarvestable(
+        firstPos, oreHandle, 1, 1, respawnTime, worldId);
+    EntityHandle second = entityDataManager->createHarvestable(
+        secondPos, oreHandle, 1, 1, respawnTime, worldId);
+    BOOST_REQUIRE(first.isValid());
+    BOOST_REQUIRE(second.isValid());
+
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(first, EntityHandle{}, 0).has_value());
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(second, EntityHandle{}, 0).has_value());
+    worldManager->update(0.25f);
+
+    const size_t firstIndex = entityDataManager->getIndex(first);
+    const size_t secondIndex = entityDataManager->getIndex(second);
+    BOOST_REQUIRE(firstIndex != SIZE_MAX);
+    BOOST_REQUIRE(secondIndex != SIZE_MAX);
+    HarvestableData& liveFirst = entityDataManager->getHarvestableData(
+        entityDataManager->getStaticHotDataByIndex(firstIndex).typeLocalIndex);
+    HarvestableData& liveSecond = entityDataManager->getHarvestableData(
+        entityDataManager->getStaticHotDataByIndex(secondIndex).typeLocalIndex);
+    BOOST_CHECK_CLOSE(liveFirst.currentRespawn, respawnTime - 0.25f, 0.001f);
+    BOOST_CHECK_CLOSE(liveSecond.currentRespawn, respawnTime - 0.25f, 0.001f);
+
+    WorldSaveBlob blob;
+    blob.worldId = worldId;
+    VoidLight::HarvestRespawn::copyDepletedSaveRecords(blob.harvestables);
+    BOOST_REQUIRE_EQUAL(blob.harvestables.size(), 2u);
+    std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> scarceBefore;
+    VoidLight::HarvestRespawn::copyScarceAreas(scarceBefore);
+    BOOST_REQUIRE_EQUAL(scarceBefore.size(), 1u);
+    blob.scarceCells.reserve(scarceBefore.size());
+    for (const auto& cell : scarceBefore) {
+        ScarceCellSaveRecord record{};
+        record.cellX = cell.cellX;
+        record.cellY = cell.cellY;
+        record.centerX = cell.center.getX();
+        record.centerY = cell.center.getY();
+        blob.scarceCells.push_back(record);
+    }
+
+    VoidLight::HarvestRespawn::clear();
+    const uint64_t versionBefore = worldManager->getHarvestableVersion();
+    VoidLight::HarvestRespawn::restoreWorldHarvest(blob, worldId);
+    BOOST_CHECK_GT(worldManager->getHarvestableVersion(), versionBefore);
+
+    BOOST_CHECK(liveFirst.isDepleted);
+    BOOST_CHECK(liveSecond.isDepleted);
+    BOOST_CHECK_CLOSE(liveFirst.currentRespawn, respawnTime - 0.25f, 0.001f);
+    BOOST_CHECK_CLOSE(liveSecond.currentRespawn, respawnTime - 0.25f, 0.001f);
+    BOOST_CHECK(liveFirst.currentRespawn < liveFirst.respawnTime);
+
+    std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> scarceAfter;
+    VoidLight::HarvestRespawn::copyScarceAreas(scarceAfter);
+    BOOST_REQUIRE_EQUAL(scarceAfter.size(), 1u);
+    BOOST_CHECK_EQUAL(scarceAfter[0].cellX, scarceBefore[0].cellX);
+    BOOST_CHECK_EQUAL(scarceAfter[0].cellY, scarceBefore[0].cellY);
+
+    const float remaining = liveFirst.currentRespawn;
+    worldManager->update(remaining);
+    BOOST_CHECK(!liveFirst.isDepleted);
+    BOOST_CHECK(!liveSecond.isDepleted);
+
+    worldManager->removeWorld(worldId);
+    WorldManager::Instance().clean();
+    EventManager::Instance().clean();
+}
+
+BOOST_AUTO_TEST_CASE(TestHarvestRestoreClearsDepletedObstacleTile) {
+    BOOST_REQUIRE(EventManager::Instance().init());
+    BOOST_REQUIRE(WorldManager::Instance().init());
+
+    VoidLight::WorldGenerationConfig config;
+    config.width = 50;
+    config.height = 50;
+    config.seed = 33333;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.1f;
+    config.waterLevel = 0.1f;
+    config.mountainLevel = 0.9f;
+    config.populate = false;
+    BOOST_REQUIRE(WorldManager::Instance().loadNewWorld(config));
+
+    const std::string worldId = WorldManager::Instance().getCurrentWorldId();
+    std::vector<size_t> indices;
+    worldManager->copyHarvestableIndices(worldId, indices);
+    EntityHandle tree{};
+    int tileX = -1;
+    int tileY = -1;
+    for (size_t staticIndex : indices) {
+        const EntityHandle handle = entityDataManager->getStaticHandle(staticIndex);
+        if (!handle.isValid()) {
+            continue;
+        }
+        const Vector2D& position =
+            entityDataManager->getStaticHotDataByIndex(staticIndex).transform.position;
+        const int x = static_cast<int>(position.getX() / VoidLight::TILE_SIZE);
+        const int y = static_cast<int>(position.getY() / VoidLight::TILE_SIZE);
+        const auto obstacle = WorldManager::Instance().getTileObstacleTypeAt(x, y);
+        if (obstacle.has_value() && *obstacle != VoidLight::ObstacleType::NONE) {
+            tree = handle;
+            tileX = x;
+            tileY = y;
+            break;
+        }
+    }
+    BOOST_REQUIRE(tree.isValid());
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(tree, EntityHandle{}, 0).has_value());
+    WorldManager::Instance().handleHarvestResource(static_cast<int>(tree.getId()), tileX, tileY);
+
+    WorldSaveBlob blob;
+    blob.worldId = worldId;
+    BOOST_REQUIRE(WorldManager::Instance().copyGenerationConfig(blob.config));
+    VoidLight::HarvestRespawn::copyDepletedSaveRecords(blob.harvestables);
+    BOOST_REQUIRE(!blob.harvestables.empty());
+
+    WorldManager::Instance().unloadWorld();
+    BOOST_REQUIRE(WorldManager::Instance().loadWorld(blob.config));
+    VoidLight::HarvestRespawn::restoreWorldHarvest(blob, WorldManager::Instance().getCurrentWorldId());
+    const auto obstacle = WorldManager::Instance().getTileObstacleTypeAt(tileX, tileY);
+    BOOST_REQUIRE(obstacle.has_value());
+    BOOST_CHECK_EQUAL(*obstacle, VoidLight::ObstacleType::NONE);
+
+    WorldManager::Instance().unloadWorld();
+    WorldManager::Instance().clean();
+    EventManager::Instance().clean();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

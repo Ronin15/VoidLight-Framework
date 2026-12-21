@@ -226,6 +226,7 @@ struct SettlementRecord {
 
 struct WorldData {
     std::string worldId;
+    WorldGenerationConfig generationConfig{};
     std::vector<std::vector<Tile>> grid;
     std::vector<SettlementRecord> settlements;
 

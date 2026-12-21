@@ -219,7 +219,13 @@ public:
 
     [[nodiscard]] bool loadNewWorld(const VoidLight::WorldGenerationConfig& config,
         const VoidLight::WorldGenerationProgressCallback& progressCallback = nullptr);
-    [[nodiscard]] bool loadWorld(const std::string& worldId);
+    // Regenerates from the saved config with populate forced false.
+    // Does not clear dead tracked ids and does not populate.
+    [[nodiscard]] bool loadWorld(const VoidLight::WorldGenerationConfig& config,
+        const VoidLight::WorldGenerationProgressCallback& progressCallback = nullptr);
+    // Copies the generation config stored on the current WorldData.
+    // False when no world is loaded.
+    [[nodiscard]] bool copyGenerationConfig(VoidLight::WorldGenerationConfig& out) const;
     // Main/test-thread unload: locked unload then processDestructionQueue.
     // Load worker uses unloadWorldLocked only (no drain).
     void unloadWorld();
@@ -354,9 +360,12 @@ public:
     void clearPopulatedNpcs(const std::string& worldId);
     // Populate the current world. The no-arg form is the loadNewWorld path.
     // The span form seeds live restored handles, then populate skips a second
-    // tracked set when that seed is non-empty. Restore does not register handles.
+    // tracked set when that seed is non-empty. matchingWorldRestore skips
+    // tracked generation and anonymous animal generation even when the seed
+    // is empty. Restore does not register handles.
     void populateWorldEntities();
-    void populateWorldEntities(std::span<const EntityHandle> restoredHandles);
+    void populateWorldEntities(std::span<const EntityHandle> restoredHandles,
+        bool matchingWorldRestore = false);
 
 private:
     WorldManager() = default;
@@ -376,6 +385,9 @@ private:
     void clearPopulatedEntities(const std::string& worldId);
     std::optional<std::string> unloadWorldLocked(); // Assumes caller already holds lock
     bool applyTileUpdateLocked(int x, int y, const VoidLight::Tile& newTile);
+    [[nodiscard]] bool loadGeneratedWorld(const VoidLight::WorldGenerationConfig& config,
+        const VoidLight::WorldGenerationProgressCallback& progressCallback,
+        bool applyPopulate);
 
     std::unique_ptr<VoidLight::WorldData> m_currentWorld;
     std::unordered_map<std::string, std::vector<EntityHandle>> m_populatedNpcsByWorldId;

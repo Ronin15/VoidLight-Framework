@@ -1640,26 +1640,26 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Integrator pass saved before design
-- [ ] Design: world-tail layout, `loadWorld` with `populate = false`, harvestable tile restore, `HarvestRespawn` timer and scarce-cell restore, and the versioned herd record
-- [ ] A matching save regenerates the same seed and restores harvestable depletion, tiles, respawn timers, and scarce cells
-- [ ] Anonymous herds return as kind, position, and score, with no new id
-- [ ] A matching load does not spawn a second anonymous herd
-- [ ] A dead herd animal stays gone
-- [ ] An older slot without the world block still loads and still generates anonymous animals
-- [ ] Owning docs updated (`docs/managers/WorldManager.md`, `docs/managers/SaveGameManager.md`, `docs/world/WorldPopulation.md`, `docs/managers/WorldResourceManager.md`)
-- [ ] Tests updated in the same change
+- [x] Integrator pass saved before design
+- [x] Design: world-tail layout, `loadWorld` with `populate = false`, harvestable tile restore, `HarvestRespawn` timer and scarce-cell restore, and the versioned herd record
+- [x] A matching save regenerates the same seed and restores harvestable depletion, tiles, respawn timers, and scarce cells
+- [x] Anonymous herds return as kind, position, and score, with no new id
+- [x] A matching load does not spawn a second anonymous herd
+- [x] A dead herd animal stays gone
+- [x] An older slot without the world block still loads and still generates anonymous animals
+- [x] Owning docs updated (`docs/managers/WorldManager.md`, `docs/managers/SaveGameManager.md`, `docs/world/WorldPopulation.md`, `docs/managers/WorldResourceManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Save, deplete a node, load: that node stays depleted, its tile stays clear, its remaining respawn time returns, and a scarce cell that was marked stays marked
-- [ ] An anonymous deer returns at the saved position, with the saved score, is still anonymous, and is not duplicated by populate
-- [ ] Load does not clear Slice 25 dead tracked ids
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `save_manager_tests`, `world_manager_tests`, `world_population_tests`, `world_resource_manager_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Save, deplete a node, load: that node stays depleted, its tile stays clear, its remaining respawn time returns, and a scarce cell that was marked stays marked
+- [x] An anonymous deer returns at the saved position, with the saved score, is still anonymous, and is not duplicated by populate
+- [x] Load does not clear Slice 25 dead tracked ids
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `save_manager_tests`, `world_manager_tests`, `world_population_tests`, `world_resource_manager_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Landed. Commit pending. Version-6 world tail, `loadWorld` with `populate = false`, harvest and herd restore.
 
 ## Slice 28: Inventories
 
@@ -1745,7 +1745,7 @@ Current foundation:
 
 - `SaveGameManager` can write and read the slot. No production caller uses the blob overloads.
 - `PauseState` has Resume, Settings, and Main Menu. Pause is an overlay. `LoadingState` always calls `loadNewWorld`.
-- `docs/world/WorldPopulation.md` records the test restore order: `loadNewWorld` with `populate = false`, restore blobs, restore discovery, restore tracked actors, populate with restored handles, create the player, restore standing.
+- `docs/world/WorldPopulation.md` records the matching test restore order: 6-arg load, `loadWorld` with `populate = false`, restore discovery, harvest, tracked actors, and herds, populate with restored handles and `matchingWorldRestore = true`, create the player, restore standing. An older slot still uses `matchingWorldRestore = false`.
 - `GamePlayState::enter()` always builds a new player at the first settlement and always spawns the starter chest (`src/gameStates/GamePlayState.cpp:90-104`).
 
 Architecture notes:

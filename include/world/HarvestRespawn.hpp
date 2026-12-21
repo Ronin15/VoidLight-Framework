@@ -17,9 +17,11 @@
  */
 
 #include "entities/EntityHandle.hpp"
+#include "managers/SaveGameManager.hpp"
 #include "utils/Vector2D.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace VoidLight::HarvestRespawn {
@@ -36,6 +38,13 @@ void trackDepleted(EntityHandle handle, size_t staticIndex);
 [[nodiscard]] bool tryEnterScarce(const Vector2D& position);
 // Main thread. Clears `out` first and copies the live scarce-cell record.
 void copyScarceAreas(std::vector<ScarceAreaRecord>& out);
+// Main thread. Clears `out` first and copies live depleted harvestable keys
+// and remaining respawn times. Handles are not saved.
+void copyDepletedSaveRecords(std::vector<HarvestableDepletionSaveRecord>& out);
+// Main thread. Empty or mismatched worldId writes nothing. Matching restore
+// clears the live lists, reattaches depleted nodes, writes remaining time,
+// clears depleted obstacle tiles, and refills scarce cells.
+void restoreWorldHarvest(const WorldSaveBlob& blob, const std::string& currentWorldId);
 
 } // namespace VoidLight::HarvestRespawn
 

@@ -12,7 +12,10 @@
 #include "managers/ResourceTemplateManager.hpp"
 #include "events/WorldEvent.hpp"
 #include "events/ResourceChangeEvent.hpp"
+#include "managers/AIManager.hpp"
+#include "managers/CollisionManager.hpp"
 #include "managers/EntityDataManager.hpp"
+#include "managers/PathfinderManager.hpp"
 #include "world/WorldData.hpp"
 #include "core/Logger.hpp"
 #include <memory>
@@ -32,6 +35,8 @@ public:
         bool templateInitialized = resourceTemplateManager->init();
         BOOST_REQUIRE(templateInitialized);
 
+        BOOST_REQUIRE(EntityDataManager::Instance().init());
+
         // Initialize WorldResourceManager (required dependency)
         worldResourceManager = &WorldResourceManager::Instance();
         BOOST_REQUIRE(worldResourceManager != nullptr);
@@ -49,6 +54,7 @@ public:
         // Clean up in reverse order
         worldManager->clean();
         worldResourceManager->clean();
+        EntityDataManager::Instance().clean();
         resourceTemplateManager->clean();
     }
 
@@ -983,6 +989,136 @@ BOOST_AUTO_TEST_CASE(TestWorldManagerMarkAndUnloadClearsDiscovery) {
     BOOST_CHECK_EQUAL(chunksX, 4);
     BOOST_CHECK_EQUAL(chunksY, 4);
     BOOST_CHECK(discoveryBytesClear(bytes));
+    worldManager->unloadWorld();
+}
+
+BOOST_AUTO_TEST_CASE(TestLoadWorldRegeneratesSavedConfigWithoutPopulate) {
+    WorldGenerationConfig config;
+    config.width = 20;
+    config.height = 20;
+    config.seed = 12345;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.1f;
+    config.waterLevel = 0.3f;
+    config.mountainLevel = 0.7f;
+    config.populate = true;
+
+    BOOST_REQUIRE(worldManager->loadNewWorld(config));
+    const std::string firstWorldId = worldManager->getCurrentWorldId();
+    BOOST_CHECK_EQUAL(firstWorldId, "generated_12345");
+    int probeX = 0;
+    int probeY = 0;
+    const auto firstBiome = worldManager->getTileBiomeAt(probeX, probeY);
+    const auto firstObstacle = worldManager->getTileObstacleTypeAt(probeX, probeY);
+    BOOST_REQUIRE(firstBiome.has_value());
+    BOOST_REQUIRE(firstObstacle.has_value());
+
+    WorldGenerationConfig copied{};
+    BOOST_REQUIRE(worldManager->copyGenerationConfig(copied));
+    BOOST_CHECK_EQUAL(copied.seed, config.seed);
+    BOOST_CHECK_EQUAL(copied.width, config.width);
+    BOOST_CHECK_EQUAL(copied.height, config.height);
+    BOOST_CHECK_CLOSE(copied.elevationFrequency, config.elevationFrequency, 0.001f);
+    BOOST_CHECK_CLOSE(copied.humidityFrequency, config.humidityFrequency, 0.001f);
+    BOOST_CHECK_CLOSE(copied.waterLevel, config.waterLevel, 0.001f);
+    BOOST_CHECK_CLOSE(copied.mountainLevel, config.mountainLevel, 0.001f);
+
+    worldManager->unloadWorld();
+    BOOST_REQUIRE(worldManager->loadWorld(copied));
+    BOOST_CHECK_EQUAL(worldManager->getCurrentWorldId(), "generated_12345");
+    const auto restoredBiome = worldManager->getTileBiomeAt(probeX, probeY);
+    const auto restoredObstacle = worldManager->getTileObstacleTypeAt(probeX, probeY);
+    BOOST_REQUIRE(restoredBiome.has_value());
+    BOOST_REQUIRE(restoredObstacle.has_value());
+    BOOST_CHECK(*restoredBiome == *firstBiome);
+    BOOST_CHECK(*restoredObstacle == *firstObstacle);
+    BOOST_CHECK(!worldManager->isWorldPopulated(worldManager->getCurrentWorldId()));
+    BOOST_CHECK_EQUAL(worldManager->getPopulatedNpcCount(worldManager->getCurrentWorldId()), 0u);
+}
+
+BOOST_AUTO_TEST_CASE(TestLoadWorldDoesNotClearDeadTrackedActors) {
+    BOOST_REQUIRE(EventManager::Instance().init());
+    BOOST_REQUIRE(CollisionManager::Instance().init());
+    BOOST_REQUIRE(PathfinderManager::Instance().init());
+    BOOST_REQUIRE(AIManager::Instance().init());
+
+    WorldGenerationConfig config;
+    config.width = 20;
+    config.height = 20;
+    config.seed = 12345;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.1f;
+    config.waterLevel = 0.3f;
+    config.mountainLevel = 0.7f;
+    config.populate = false;
+    BOOST_REQUIRE(worldManager->loadWorld(config));
+
+    auto& edm = EntityDataManager::Instance();
+    ActorIdentitySpec spec{};
+    spec.id = 42;
+    spec.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+    const EntityHandle wolf = edm.createAnimal(Vector2D(16.0f, 16.0f), "Wolf", "Adult",
+        Sex::Unknown, 0xFF, spec);
+    BOOST_REQUIRE(wolf.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    BOOST_REQUIRE_NE(wolfIdx, SIZE_MAX);
+    edm.recordNpcDeath(wolfIdx, 0.0f);
+    BOOST_CHECK(edm.isTrackedActorDead(42));
+
+    BOOST_REQUIRE(worldManager->loadWorld(config));
+    BOOST_CHECK(edm.isTrackedActorDead(42));
+
+    worldManager->unloadWorld();
+    AIManager::Instance().clean();
+    PathfinderManager::Instance().clean();
+    CollisionManager::Instance().clean();
+    EventManager::Instance().clean();
+}
+
+BOOST_AUTO_TEST_CASE(TestLoadWorldKeepsHarvestTileRestorePath) {
+    WorldGenerationConfig config;
+    config.width = 50;
+    config.height = 50;
+    config.seed = 33333;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.1f;
+    config.waterLevel = 0.1f;
+    config.mountainLevel = 0.9f;
+    config.populate = true;
+
+    BOOST_REQUIRE(worldManager->loadWorld(config));
+
+    int obstacleX = -1;
+    int obstacleY = -1;
+    VoidLight::ObstacleType obstacle = ObstacleType::NONE;
+    VoidLight::ResourceHandle resource{};
+    for (int y = 0; y < 50; ++y) {
+        for (int x = 0; x < 50; ++x) {
+            const auto tile = worldManager->getTileCopyAt(x, y);
+            if (tile.has_value() && tile->obstacleType != ObstacleType::NONE) {
+                obstacleX = x;
+                obstacleY = y;
+                obstacle = tile->obstacleType;
+                resource = tile->resourceHandle;
+                break;
+            }
+        }
+        if (obstacleX != -1) {
+            break;
+        }
+    }
+    BOOST_REQUIRE(obstacleX != -1);
+    BOOST_REQUIRE(obstacleY != -1);
+
+    BOOST_CHECK(worldManager->handleHarvestResource(1, obstacleX, obstacleY));
+    const auto afterHarvest = worldManager->getTileObstacleTypeAt(obstacleX, obstacleY);
+    BOOST_REQUIRE(afterHarvest.has_value());
+    BOOST_CHECK_EQUAL(*afterHarvest, ObstacleType::NONE);
+
+    BOOST_CHECK(worldManager->restoreHarvestObstacle(obstacleX, obstacleY, obstacle, resource));
+    const auto afterRestore = worldManager->getTileObstacleTypeAt(obstacleX, obstacleY);
+    BOOST_REQUIRE(afterRestore.has_value());
+    BOOST_CHECK_EQUAL(*afterRestore, obstacle);
     worldManager->unloadWorld();
 }
 

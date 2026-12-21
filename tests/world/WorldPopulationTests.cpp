@@ -24,10 +24,13 @@
 #include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include "utils/BinarySerializer.hpp"
+#include "world/HarvestCommit.hpp"
+#include "world/HarvestRespawn.hpp"
 #include "world/NpcSpawn.hpp"
 #include "world/WorldData.hpp"
 #include "world/WorldPopulation.hpp"
 
+#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -121,6 +124,12 @@ struct WorldPopulationFixture {
             std::filesystem::remove("tests/test_data/game_saves/slice24_kin.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice25_dead.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice25_live.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice27_herd.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice27_deadherd.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice27_older.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice27_mismatch.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice27_deadwolf.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice27_alldead.dat");
         } catch (...) {}
         WorldManager::Instance().clean();
         WorldResourceManager::Instance().clean();
@@ -1669,6 +1678,468 @@ BOOST_AUTO_TEST_CASE(TestLivingSaveThenDeathDoesNotRestoreWolf) {
     worldMgr.populateWorldEntities(restoredHandles);
 
     BOOST_CHECK_EQUAL(findLiveActorIndex(savedWolfId), SIZE_MAX);
+}
+
+void fillWorldSaveBlob(WorldSaveBlob& blob) {
+    auto& worldMgr = WorldManager::Instance();
+    blob = captureAnonymousHerds(worldMgr.getCurrentWorldId());
+    BOOST_REQUIRE(worldMgr.copyGenerationConfig(blob.config));
+    VoidLight::HarvestRespawn::copyDepletedSaveRecords(blob.harvestables);
+    std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> scarce;
+    VoidLight::HarvestRespawn::copyScarceAreas(scarce);
+    blob.scarceCells.reserve(scarce.size());
+    for (const auto& cell : scarce) {
+        ScarceCellSaveRecord record{};
+        record.cellX = cell.cellX;
+        record.cellY = cell.cellY;
+        record.centerX = cell.center.getX();
+        record.centerY = cell.center.getY();
+        blob.scarceCells.push_back(record);
+    }
+}
+
+[[nodiscard]] EntityHandle findAnonymousDeer() {
+    auto& edm = EntityDataManager::Instance();
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category != CreatureCategory::Animal) {
+            continue;
+        }
+        const size_t idx = edm.getIndex(npc.handle);
+        const SpeciesInfo* species = edm.getSpeciesInfoById(npc.typeId);
+        if (species != nullptr && species->name == "Deer" && !edm.hasActorIdentity(idx)) {
+            return npc.handle;
+        }
+    }
+    return {};
+}
+
+[[nodiscard]] size_t countLiveAnonymousAnimals() {
+    auto& edm = EntityDataManager::Instance();
+    size_t count = 0;
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category != CreatureCategory::Animal) {
+            continue;
+        }
+        const size_t idx = edm.getIndex(npc.handle);
+        if (idx != SIZE_MAX && !edm.hasActorIdentity(idx)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+[[nodiscard]] size_t countLiveAnonymousDeerAt(const Vector2D& position) {
+    auto& edm = EntityDataManager::Instance();
+    size_t count = 0;
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category != CreatureCategory::Animal) {
+            continue;
+        }
+        const size_t idx = edm.getIndex(npc.handle);
+        const SpeciesInfo* species = edm.getSpeciesInfoById(npc.typeId);
+        if (species == nullptr || species->name != "Deer" || edm.hasActorIdentity(idx)) {
+            continue;
+        }
+        const Vector2D& live = edm.getTransformByIndex(idx).position;
+        if (std::abs(live.getX() - position.getX()) <= 0.001f &&
+            std::abs(live.getY() - position.getY()) <= 0.001f) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+[[nodiscard]] EntityHandle findObstacleHarvestable() {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& wrm = WorldResourceManager::Instance();
+    std::vector<size_t> indices;
+    wrm.copyHarvestableIndices(worldMgr.getCurrentWorldId(), indices);
+    for (size_t staticIndex : indices) {
+        const EntityHandle handle = edm.getStaticHandle(staticIndex);
+        if (!handle.isValid()) {
+            continue;
+        }
+        const Vector2D& position = edm.getStaticHotDataByIndex(staticIndex).transform.position;
+        const int tileX = static_cast<int>(position.getX() / TILE_SIZE);
+        const int tileY = static_cast<int>(position.getY() / TILE_SIZE);
+        const auto obstacle = worldMgr.getTileObstacleTypeAt(tileX, tileY);
+        if (obstacle.has_value() && *obstacle != ObstacleType::NONE) {
+            return handle;
+        }
+    }
+    return {};
+}
+
+void matchingWorldRestore(const WorldSaveBlob& world, const TrackedActorSaveBlob& actors,
+    std::vector<EntityHandle>& handles) {
+    auto& worldMgr = WorldManager::Instance();
+    VoidLight::HarvestRespawn::restoreWorldHarvest(world, worldMgr.getCurrentWorldId());
+    restoreTrackedActors(actors, worldMgr.getCurrentWorldId(), handles);
+    restoreAnonymousHerds(world, worldMgr.getCurrentWorldId(), handles);
+    worldMgr.populateWorldEntities(handles, true);
+}
+
+BOOST_AUTO_TEST_CASE(TestMatchingWorldRestoreReturnsAnonymousDeerWithoutDuplicate) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    const EntityHandle deer = findAnonymousDeer();
+    BOOST_REQUIRE(deer.isValid());
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE_NE(deerIdx, SIZE_MAX);
+    const Vector2D savedPos = edm.getTransformByIndex(deerIdx).position;
+    ai.restorePlayerCreatureScore(deerIdx, -12);
+    BOOST_CHECK_EQUAL(ai.getPlayerCreatureScore(deerIdx), -12);
+
+    const EntityHandle harvestable = findObstacleHarvestable();
+    BOOST_REQUIRE(harvestable.isValid());
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(harvestable, EntityHandle{}, 0).has_value());
+    const Vector2D harvestPos =
+        edm.getStaticHotDataByIndex(edm.getIndex(harvestable)).transform.position;
+    const int harvestTileX = static_cast<int>(harvestPos.getX() / TILE_SIZE);
+    const int harvestTileY = static_cast<int>(harvestPos.getY() / TILE_SIZE);
+    worldMgr.handleHarvestResource(static_cast<int>(harvestable.getId()), harvestTileX,
+        harvestTileY);
+
+    Player player;
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    const size_t savedHerdCount = world.herds.size();
+    BOOST_REQUIRE_GT(savedHerdCount, 0u);
+    BOOST_REQUIRE(saves.save("slice27_herd.dat", player, discovery, standing, actors, world));
+
+    worldMgr.unloadWorld();
+    BOOST_CHECK_EQUAL(edm.getIndex(deer), SIZE_MAX);
+
+    WorldGenerationConfig savedConfig{};
+    savedConfig = world.config;
+    BOOST_REQUIRE(worldMgr.loadWorld(savedConfig));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    BOOST_REQUIRE(saves.load("slice27_herd.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld));
+    std::vector<EntityHandle> handles;
+    matchingWorldRestore(loadedWorld, loadedActors, handles);
+
+    BOOST_CHECK_EQUAL(edm.getIndex(deer), SIZE_MAX);
+    BOOST_CHECK_EQUAL(countLiveAnonymousDeerAt(savedPos), 1u);
+    const EntityHandle restoredDeer = findAnonymousDeer();
+    BOOST_REQUIRE(restoredDeer.isValid());
+    const size_t restoredIdx = edm.getIndex(restoredDeer);
+    BOOST_REQUIRE_NE(restoredIdx, SIZE_MAX);
+    BOOST_CHECK(!edm.hasActorIdentity(restoredIdx));
+    bool foundSavedDeer = false;
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category != CreatureCategory::Animal) {
+            continue;
+        }
+        const size_t idx = edm.getIndex(npc.handle);
+        const SpeciesInfo* species = edm.getSpeciesInfoById(npc.typeId);
+        if (species == nullptr || species->name != "Deer" || edm.hasActorIdentity(idx)) {
+            continue;
+        }
+        const Vector2D& live = edm.getTransformByIndex(idx).position;
+        if (std::abs(live.getX() - savedPos.getX()) <= 0.001f &&
+            std::abs(live.getY() - savedPos.getY()) <= 0.001f) {
+            BOOST_CHECK_EQUAL(ai.getPlayerCreatureScore(idx), -12);
+            BOOST_CHECK(!edm.hasActorIdentity(idx));
+            foundSavedDeer = true;
+        }
+    }
+    BOOST_CHECK(foundSavedDeer);
+    BOOST_CHECK_EQUAL(countLiveAnonymousAnimals(), savedHerdCount);
+}
+
+BOOST_AUTO_TEST_CASE(TestDeadHerdAnimalStaysGone) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    auto& eventMgr = EventManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    const EntityHandle deer = findAnonymousDeer();
+    BOOST_REQUIRE(deer.isValid());
+    const Vector2D deadPos = edm.getTransformByIndex(edm.getIndex(deer)).position;
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    const EntityHandle playerHandle = player.getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, deer, 10000.0f);
+    eventMgr.dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(hit->wasLethal());
+    edm.processDestructionQueue();
+
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    const size_t savedLiveCount = world.herds.size();
+    BOOST_REQUIRE(saves.save("slice27_deadherd.dat", player, discovery, standing, actors, world));
+
+    worldMgr.unloadWorld();
+    BOOST_REQUIRE(worldMgr.loadWorld(world.config));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    BOOST_REQUIRE(saves.load("slice27_deadherd.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld));
+    std::vector<EntityHandle> handles;
+    matchingWorldRestore(loadedWorld, loadedActors, handles);
+
+    BOOST_CHECK_EQUAL(edm.getIndex(deer), SIZE_MAX);
+    BOOST_CHECK_EQUAL(countLiveAnonymousAnimals(), savedLiveCount);
+    bool otherDeerOccupied = false;
+    for (const AnonymousHerdSaveRecord& record : loadedWorld.herds) {
+        if (std::abs(record.posX - deadPos.getX()) <= 0.001f &&
+            std::abs(record.posY - deadPos.getY()) <= 0.001f) {
+            otherDeerOccupied = true;
+        }
+    }
+    if (!otherDeerOccupied) {
+        BOOST_CHECK_EQUAL(countLiveAnonymousDeerAt(deadPos), 0u);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TestOlderSlotWithoutWorldBlockStillGeneratesAnonymousAnimals) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    Player player;
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    BOOST_REQUIRE(saves.save("slice27_older.dat", player, discovery, standing, actors));
+
+    worldMgr.unloadWorld();
+    WorldGenerationConfig reload = makePopulatedWorldConfig(55555);
+    reload.populate = false;
+    BOOST_REQUIRE(worldMgr.loadNewWorld(reload));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    BOOST_REQUIRE(saves.load("slice27_older.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld));
+    BOOST_CHECK(loadedWorld.worldId.empty());
+    std::vector<EntityHandle> restoredHandles;
+    restoreTrackedActors(loadedActors, worldMgr.getCurrentWorldId(), restoredHandles);
+    worldMgr.populateWorldEntities(restoredHandles);
+
+    bool sawAnonymousDeer = false;
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category != CreatureCategory::Animal) {
+            continue;
+        }
+        const size_t idx = edm.getIndex(npc.handle);
+        const SpeciesInfo* species = edm.getSpeciesInfoById(npc.typeId);
+        if (species != nullptr && species->name == "Deer") {
+            BOOST_CHECK(!edm.hasActorIdentity(idx));
+            sawAnonymousDeer = true;
+            break;
+        }
+    }
+    BOOST_CHECK(sawAnonymousDeer);
+}
+
+BOOST_AUTO_TEST_CASE(TestWorldIdMismatchDropsWorldBlockAndGeneratesHerds) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    Player player;
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    BOOST_REQUIRE(saves.save("slice27_mismatch.dat", player, discovery, standing, actors, world));
+
+    worldMgr.unloadWorld();
+    BOOST_REQUIRE(worldMgr.loadWorld(makePopulatedWorldConfig(77777)));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    BOOST_REQUIRE(saves.load("slice27_mismatch.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld));
+    VoidLight::HarvestRespawn::restoreWorldHarvest(loadedWorld, worldMgr.getCurrentWorldId());
+    std::vector<EntityHandle> handles;
+    restoreTrackedActors(loadedActors, worldMgr.getCurrentWorldId(), handles);
+    restoreAnonymousHerds(loadedWorld, worldMgr.getCurrentWorldId(), handles);
+    BOOST_CHECK(handles.empty());
+    worldMgr.populateWorldEntities(handles);
+
+    bool sawAnimal = false;
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category == CreatureCategory::Animal && !edm.hasActorIdentity(edm.getIndex(npc.handle))) {
+            sawAnimal = true;
+            break;
+        }
+    }
+    BOOST_CHECK(sawAnimal);
+}
+
+BOOST_AUTO_TEST_CASE(TestLoadWorldDoesNotClearSlice25DeadTrackedIds) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    auto& eventMgr = EventManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    EntityHandle wolf{};
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category != CreatureCategory::Animal) {
+            continue;
+        }
+        const size_t idx = edm.getIndex(npc.handle);
+        const SpeciesInfo* species = edm.getSpeciesInfoById(npc.typeId);
+        if (species != nullptr && species->name == "Wolf" && edm.isTrackedActor(idx)) {
+            wolf = npc.handle;
+            break;
+        }
+    }
+    BOOST_REQUIRE(wolf.isValid());
+    const uint32_t savedWolfId = edm.getActorIdentity(edm.getIndex(wolf))->id;
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    const EntityHandle playerHandle = player.getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, playerHandle, wolf, 10000.0f);
+    eventMgr.dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(hit->wasLethal());
+    edm.processDestructionQueue();
+    BOOST_REQUIRE(edm.isTrackedActorDead(savedWolfId));
+
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    BOOST_REQUIRE(saves.save("slice27_deadwolf.dat", player, discovery, standing, actors, world));
+
+    worldMgr.unloadWorld();
+    BOOST_REQUIRE(worldMgr.loadWorld(world.config));
+    BOOST_CHECK(edm.isTrackedActorDead(savedWolfId));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    BOOST_REQUIRE(saves.load("slice27_deadwolf.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld));
+    std::vector<EntityHandle> handles;
+    matchingWorldRestore(loadedWorld, loadedActors, handles);
+    BOOST_CHECK_EQUAL(findLiveActorIndex(savedWolfId), SIZE_MAX);
+}
+
+BOOST_AUTO_TEST_CASE(TestMatchingLoadWithAllTrackedDeadDoesNotRepopulateTracked) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    auto& eventMgr = EventManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    const EntityHandle playerHandle = player.getHandle();
+    BOOST_REQUIRE(playerHandle.isValid());
+
+    std::vector<EntityHandle> tracked;
+    for (const auto& npc : collectNpcs()) {
+        const size_t idx = edm.getIndex(npc.handle);
+        if (idx != SIZE_MAX && edm.isTrackedActor(idx)) {
+            tracked.push_back(npc.handle);
+        }
+    }
+    BOOST_REQUIRE(!tracked.empty());
+    for (const EntityHandle& handle : tracked) {
+        auto hit = std::make_shared<DamageEvent>(
+            EntityEventType::DamageIntent, playerHandle, handle, 10000.0f);
+        eventMgr.dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+        BOOST_REQUIRE(hit->wasLethal());
+    }
+    edm.processDestructionQueue();
+
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    BOOST_REQUIRE(saves.save("slice27_alldead.dat", player, discovery, standing, actors, world));
+
+    worldMgr.unloadWorld();
+    BOOST_REQUIRE(worldMgr.loadWorld(world.config));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    BOOST_REQUIRE(saves.load("slice27_alldead.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld));
+    std::vector<EntityHandle> handles;
+    matchingWorldRestore(loadedWorld, loadedActors, handles);
+
+    size_t liveTracked = 0;
+    size_t settlementRoles = 0;
+    for (const auto& npc : collectNpcs()) {
+        const size_t idx = edm.getIndex(npc.handle);
+        if (idx == SIZE_MAX) {
+            continue;
+        }
+        if (edm.isTrackedActor(idx)) {
+            ++liveTracked;
+        }
+        if (npc.category == CreatureCategory::NPC) {
+            const std::string_view className =
+                edm.getClassName(edm.getCharacterDataByIndex(idx).subtypeId);
+            if (className == "GeneralMerchant" || className == "Guard" ||
+                className == "Villager" || className == "Warrior") {
+                ++settlementRoles;
+            }
+        }
+    }
+    BOOST_CHECK_EQUAL(liveTracked, 0u);
+    BOOST_CHECK_EQUAL(settlementRoles, 0u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

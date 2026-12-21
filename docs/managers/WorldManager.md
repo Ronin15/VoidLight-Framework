@@ -32,10 +32,10 @@ This replaces the older event-driven active-world ownership model. Do not docume
 
 ## Harvestable Initialization
 
-`loadNewWorld` calls `WorldHarvestInit::initialize` after WRM `setActiveWorld`.
-Spawn behavior is obstacle-aligned, with biome/elevation fallbacks when no
-dedicated tile obstacle exists. Harvestables are static EDM entities registered
-into WRM.
+`loadNewWorld` and `loadWorld` call `WorldHarvestInit::initialize` after WRM
+`setActiveWorld`. Spawn behavior is obstacle-aligned, with biome/elevation
+fallbacks when no dedicated tile obstacle exists. Harvestables are static EDM
+entities registered into WRM.
 
 `unloadWorldLocked` snapshots that world's harvestable static indices from WRM,
 destroys them via `EntityDataManager::destroyEntity` (immediate static path),
@@ -77,11 +77,12 @@ Some resources are still distributed by biome or elevation when no dedicated til
 keeps the session dead-id set. Population is a
 load-time helper (`WorldPopulation` + spawn helpers), not a manager singleton and
 not a `GamePlayState` tile loop. `populateWorldEntities` is public. The no-arg
-form is the `loadNewWorld` path. The `std::span<const EntityHandle>` overload
-seeds live restored handles, then populate, then stores the combined registry
-(`src/managers/WorldManager.cpp:703-734`). Restore does not register handles.
-A restore-then-populate caller uses `loadNewWorld` with `populate = false`,
-then `populateWorldEntities(restoredHandles)`. Details:
+form is the `loadNewWorld` path. The span overload seeds live restored
+handles, then populate, then stores the combined registry. Restore does
+not register handles. A matching restore-then-populate caller uses
+`loadWorld`, then `populateWorldEntities(restoredHandles, true)`. An older
+slot uses `populateWorldEntities(restoredHandles)` with the default
+`matchingWorldRestore = false`. Details:
 [World Population](../world/WorldPopulation.md).
 
 - `WorldGenerationConfig::populate` (default `true`) gates the call. `false`
@@ -138,10 +139,22 @@ Do not dump later-slice policy into WorldManager (environment/stance/forage/
 decision → AI/EDM; discovery → WorldData + SaveGameManager + HUD; background
 tick → BSM).
 
-Do not populate from `GamePlayState`. `loadWorld` stays a stub
-(`src/managers/WorldManager.cpp:212-221`). When saved-world `loadWorld` lands
-later, it must restore tracked actors on the main thread and then call
-`populateWorldEntities(restoredHandles)` after `WorldData` is restored.
+Do not populate from `GamePlayState`. `WorldData` keeps the
+`WorldGenerationConfig` used to generate it. `WorldGenerator::generateWorld`
+copies that config onto the new world. `copyGenerationConfig` returns it
+under the world lock.
+
+`loadWorld(config)` regenerates from the saved config, forces
+`populate = false`, does not call `clearDeadTrackedActors()`, and does not
+populate. The generated `WorldData` stores that forced config, so
+`copyGenerationConfig` after `loadWorld` returns `populate = false`.
+`loadNewWorld` stays the new-game generator. Restore of discovery,
+harvest, tracked actors, and herds stays on the main thread after
+`loadWorld`. Matching restore then calls
+`populateWorldEntities(handles, true)`. An older slot without a world
+block uses `populateWorldEntities(handles)` with the default
+`matchingWorldRestore = false`. Production `LoadingState` still calls
+`loadNewWorld`.
 
 ## Rendering Notes
 
@@ -151,8 +164,10 @@ later, it must restore tracked actors on the main thread and then call
 ## Tile harvest restore
 
 `handleHarvestResource` clears `obstacleType` and `resourceHandle` only when the
-tile had an obstacle, and returns false for EDM-only nodes. `GamePlayState`'s
-transient Harvest handler is the only removal caller.
+tile had an obstacle, and returns false for EDM-only nodes. Removal callers are
+`GamePlayState`'s transient Harvest handler and matching
+`HarvestRespawn::restoreWorldHarvest`, which clears a depleted obstacle tile
+through that same write.
 
 `restoreHarvestObstacle(x, y, obstacle, resource)` writes a snapshotted obstacle
 back through `applyTileUpdateLocked` (deferred `TileChanged`). It returns false

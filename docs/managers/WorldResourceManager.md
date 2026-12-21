@@ -116,6 +116,17 @@ depletion write, and by `HarvestRespawn` after a restore). `update` forwards
 to `HarvestRespawn::tick` and stores no timer, depleted index, or scarce cell.
 `HarvestRespawn` keeps the edge-triggered scarce-cell record.
 `HarvestRespawn::copyScarceAreas` copies that record on the main thread.
+`HarvestRespawn::copyDepletedSaveRecords` copies depleted harvestable
+keys `(tileX, tileY, harvestType, resourceId)` and remaining respawn
+times. Handles are not saved. `HarvestRespawn::restoreWorldHarvest`
+runs on the main thread. An empty or mismatched `worldId` writes
+nothing. A matching restore rematches live WRM indices by that key,
+writes EDM depletion, snapshots the live obstacle with `trackDepleted`
+before the tile clear, overwrites remaining respawn time, clears a
+depleted obstacle tile through `WorldManager::handleHarvestResource`,
+refills scarce cells, and bumps the harvestable version through
+`notifyHarvestableStateChanged`. Restore does not call
+`HarvestCommit::commit`. WRM still stores no availability.
 `HarvestRespawn::clear` runs from WRM `clean` and `prepareForStateTransition`.
 `AIManager` reads the version before copying indices and rebuilds its
 worker harvestable snapshot only when it changes.

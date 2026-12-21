@@ -168,7 +168,8 @@ bool trySpawnAnimal(std::vector<EntityHandle>& outHandles,
 
 } // namespace
 
-void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>& outHandles) {
+void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>& outHandles,
+    bool matchingWorldRestore) {
     const int height = static_cast<int>(world.grid.size());
     const int width = height > 0 ? static_cast<int>(world.grid[0].size()) : 0;
     if (width <= 0 || height <= 0) {
@@ -176,7 +177,7 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
     }
 
     std::vector<uint8_t> used(static_cast<size_t>(width) * static_cast<size_t>(height), 0);
-    const bool skipTrackedGeneration = !outHandles.empty();
+    const bool skipTrackedGeneration = matchingWorldRestore || !outHandles.empty();
     auto& edm = EntityDataManager::Instance();
 
     uint32_t animalsSpawned = 0;
@@ -303,7 +304,7 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
         }
     }
 
-    if (!speciesIds.empty()) {
+    if (!matchingWorldRestore && !speciesIds.empty()) {
         size_t speciesCursor = 0;
         for (int blockY = 0; blockY < height; blockY += WILDERNESS_BLOCK_TILES) {
             for (int blockX = 0; blockX < width; blockX += WILDERNESS_BLOCK_TILES) {
@@ -585,6 +586,78 @@ void restoreTrackedActors(const TrackedActorSaveBlob& blob,
             Behaviors::restoreNeedPressure(edmIndex, record.needPressure);
         }
         outHandles.push_back(handle);
+    }
+}
+
+WorldSaveBlob captureAnonymousHerds(const std::string& worldId) {
+    WorldSaveBlob blob;
+    blob.worldId = worldId;
+    blob.herdRecordVersion = 1;
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const auto npcSpan = edm.getIndicesByKind(EntityKind::NPC);
+    blob.herds.reserve(std::min(npcSpan.size(), static_cast<size_t>(256)));
+
+    for (size_t idx : npcSpan) {
+        if (blob.herds.size() >= 256) {
+            break;
+        }
+        const EntityHandle handle = edm.getHandle(idx);
+        if (!handle.isValid() || edm.getIndex(handle) != idx) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(idx).isAlive()) {
+            continue;
+        }
+        const CharacterData& character = edm.getCharacterDataByIndex(idx);
+        if (character.category != CreatureCategory::Animal || edm.hasActorIdentity(idx)) {
+            continue;
+        }
+
+        const Vector2D& position = edm.getTransformByIndex(idx).position;
+        AnonymousHerdSaveRecord record{};
+        record.typeId = character.typeId;
+        record.subtypeId = character.subtypeId;
+        record.posX = position.getX();
+        record.posY = position.getY();
+        record.relationScore = ai.getPlayerCreatureScore(idx);
+        blob.herds.push_back(record);
+    }
+    return blob;
+}
+
+void restoreAnonymousHerds(const WorldSaveBlob& blob,
+    const std::string& currentWorldId,
+    std::vector<EntityHandle>& inOutHandles) {
+    if (blob.worldId.empty() || blob.worldId != currentWorldId) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    inOutHandles.reserve(inOutHandles.size() + blob.herds.size());
+
+    for (const AnonymousHerdSaveRecord& record : blob.herds) {
+        const std::string_view species = edm.getSpeciesName(record.typeId);
+        const std::string_view role = edm.getAnimalRoleName(record.subtypeId);
+        if (species.empty() || role.empty()) {
+            continue;
+        }
+
+        const Vector2D position(record.posX, record.posY);
+        EntityHandle handle = edm.createAnimal(position, std::string(species),
+            std::string(role));
+        if (!handle.isValid()) {
+            continue;
+        }
+
+        const size_t edmIndex = edm.getIndex(handle);
+        if (edmIndex == SIZE_MAX) {
+            continue;
+        }
+        ai.restorePlayerCreatureScore(edmIndex, record.relationScore);
+        inOutHandles.push_back(handle);
     }
 }
 

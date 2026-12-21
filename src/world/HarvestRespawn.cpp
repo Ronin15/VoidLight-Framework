@@ -6,12 +6,15 @@
 #include "world/HarvestRespawn.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/EventManager.hpp"
+#include "managers/ResourceTemplateManager.hpp"
 #include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include "world/HarvestCommit.hpp"
 #include "world/WorldData.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -167,6 +170,94 @@ void copyScarceAreas(std::vector<ScarceAreaRecord>& out) {
     out.reserve(g_scarce.size());
     for (const ScarceCell& cell : g_scarce) {
         out.push_back(ScarceAreaRecord{cell.cellX, cell.cellY, cell.center});
+    }
+}
+
+void copyDepletedSaveRecords(std::vector<HarvestableDepletionSaveRecord>& out) {
+    out.clear();
+    out.reserve(g_depleted.size());
+    auto& edm = EntityDataManager::Instance();
+    const auto& templates = ResourceTemplateManager::Instance();
+    for (const DepletedNode& node : g_depleted) {
+        if (edm.getStaticHandle(node.staticIndex) != node.handle) {
+            continue;
+        }
+        const auto& hot = edm.getStaticHotDataByIndex(node.staticIndex);
+        const HarvestableData& data = edm.getHarvestableData(hot.typeLocalIndex);
+        if (!data.isDepleted) {
+            continue;
+        }
+        const auto resource = templates.getResourceTemplate(data.yieldResource);
+        if (!resource) {
+            continue;
+        }
+        HarvestableDepletionSaveRecord record{};
+        record.tileX = node.tileX;
+        record.tileY = node.tileY;
+        record.harvestType = static_cast<uint8_t>(data.harvestType);
+        record.resourceId = resource->getId();
+        record.remainingRespawn = data.currentRespawn;
+        out.push_back(std::move(record));
+    }
+}
+
+void restoreWorldHarvest(const WorldSaveBlob& blob, const std::string& currentWorldId) {
+    if (blob.worldId.empty() || blob.worldId != currentWorldId) {
+        return;
+    }
+
+    clear();
+    reserveOnce();
+
+    auto& edm = EntityDataManager::Instance();
+    auto& wrm = WorldResourceManager::Instance();
+    const auto& templates = ResourceTemplateManager::Instance();
+    std::vector<size_t> harvestableIndices;
+    wrm.copyHarvestableIndices(currentWorldId, harvestableIndices);
+
+    for (const HarvestableDepletionSaveRecord& record : blob.harvestables) {
+        EntityHandle match{};
+        size_t matchIndex = SIZE_MAX;
+        uint32_t typeLocalIndex = 0;
+        for (size_t staticIndex : harvestableIndices) {
+            const EntityHandle handle = edm.getStaticHandle(staticIndex);
+            if (!handle.isValid() || handle.kind != EntityKind::Harvestable) {
+                continue;
+            }
+            const auto& hot = edm.getStaticHotDataByIndex(staticIndex);
+            const HarvestableData& data = edm.getHarvestableData(hot.typeLocalIndex);
+            const int tileX = static_cast<int>(hot.transform.position.getX() / TILE_SIZE);
+            const int tileY = static_cast<int>(hot.transform.position.getY() / TILE_SIZE);
+            if (tileX != record.tileX || tileY != record.tileY ||
+                static_cast<uint8_t>(data.harvestType) != record.harvestType) {
+                continue;
+            }
+            const auto resource = templates.getResourceTemplate(data.yieldResource);
+            if (!resource || resource->getId() != record.resourceId) {
+                continue;
+            }
+            match = handle;
+            matchIndex = staticIndex;
+            typeLocalIndex = hot.typeLocalIndex;
+            break;
+        }
+        if (!match.isValid() || matchIndex == SIZE_MAX) {
+            continue;
+        }
+
+        edm.markHarvestableDepleted(typeLocalIndex);
+        trackDepleted(match, matchIndex);
+        edm.getHarvestableData(typeLocalIndex).currentRespawn = record.remainingRespawn;
+        WorldManager::Instance().handleHarvestResource(
+            static_cast<int>(match.getId()), record.tileX, record.tileY);
+        wrm.notifyHarvestableStateChanged();
+    }
+
+    g_scarce.clear();
+    g_scarce.reserve(std::max(g_scarce.capacity(), blob.scarceCells.size()));
+    for (const ScarceCellSaveRecord& cell : blob.scarceCells) {
+        g_scarce.push_back(ScarceCell{
+            cell.cellX, cell.cellY, Vector2D(cell.centerX, cell.centerY)});
     }
 }
 

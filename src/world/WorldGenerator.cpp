@@ -247,6 +247,7 @@ WorldGenerator::generateWorld(const WorldGenerationConfig& config,
 
     std::vector<std::vector<float>> elevationMap, humidityMap;
     auto world = generateNoiseMaps(config, elevationMap, humidityMap);
+    world->generationConfig = config;
 
     // Progress: Noise maps complete (30%)
     if (progressCallback) {

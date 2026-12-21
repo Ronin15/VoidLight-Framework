@@ -110,20 +110,10 @@ void WorldManager::prepareForStateTransition() {
     // TileRenderer's season handler is persistent — no unsubscribe needed.
 }
 
-bool WorldManager::loadNewWorld(
+bool WorldManager::loadGeneratedWorld(
     const VoidLight::WorldGenerationConfig& config,
-    const VoidLight::WorldGenerationProgressCallback& progressCallback) {
-    if (!m_initialized.load(std::memory_order_acquire)) {
-        WORLD_MANAGER_ERROR("WorldManager not initialized");
-        return false;
-    }
-
-    std::lock_guard<std::mutex> operationLock(m_loadMutex);
-    if (m_isShutdown) {
-        WORLD_MANAGER_ERROR("WorldManager is shut down");
-        return false;
-    }
-
+    const VoidLight::WorldGenerationProgressCallback& progressCallback,
+    bool applyPopulate) {
     std::optional<std::string> unloadedWorldId;
 
     try {
@@ -169,7 +159,7 @@ bool WorldManager::loadNewWorld(
 
             // Initialize world resources based on world data
             initializeWorldResources();
-            if (config.populate) {
+            if (applyPopulate && config.populate) {
                 EntityDataManager::Instance().clearDeadTrackedActors();
                 populateWorldEntities();
             }
@@ -205,20 +195,54 @@ bool WorldManager::loadNewWorld(
         return true;
     } catch (const std::exception& ex) {
         WORLD_MANAGER_ERROR(
-            std::format("WorldManager::loadNewWorld - Exception: {}", ex.what()));
+            std::format("WorldManager::loadGeneratedWorld - Exception: {}", ex.what()));
         return false;
     }
 }
 
-bool WorldManager::loadWorld(const std::string& /*worldId*/) {
+bool WorldManager::loadNewWorld(
+    const VoidLight::WorldGenerationConfig& config,
+    const VoidLight::WorldGenerationProgressCallback& progressCallback) {
     if (!m_initialized.load(std::memory_order_acquire)) {
         WORLD_MANAGER_ERROR("WorldManager not initialized");
         return false;
     }
 
-    WORLD_MANAGER_WARN(
-        "WorldManager::loadWorld - Loading saved worlds not yet implemented");
-    return false;
+    std::lock_guard<std::mutex> operationLock(m_loadMutex);
+    if (m_isShutdown) {
+        WORLD_MANAGER_ERROR("WorldManager is shut down");
+        return false;
+    }
+
+    return loadGeneratedWorld(config, progressCallback, true);
+}
+
+bool WorldManager::loadWorld(
+    const VoidLight::WorldGenerationConfig& config,
+    const VoidLight::WorldGenerationProgressCallback& progressCallback) {
+    if (!m_initialized.load(std::memory_order_acquire)) {
+        WORLD_MANAGER_ERROR("WorldManager not initialized");
+        return false;
+    }
+
+    std::lock_guard<std::mutex> operationLock(m_loadMutex);
+    if (m_isShutdown) {
+        WORLD_MANAGER_ERROR("WorldManager is shut down");
+        return false;
+    }
+
+    VoidLight::WorldGenerationConfig restored = config;
+    restored.populate = false;
+    return loadGeneratedWorld(restored, progressCallback, false);
+}
+
+bool WorldManager::copyGenerationConfig(VoidLight::WorldGenerationConfig& out) const {
+    std::shared_lock<std::shared_mutex> lock(m_worldMutex);
+    if (!m_currentWorld) {
+        return false;
+    }
+    out = m_currentWorld->generationConfig;
+    return true;
 }
 
 void WorldManager::unloadWorld() {
@@ -715,7 +739,8 @@ void WorldManager::populateWorldEntities() {
     populateWorldEntities({});
 }
 
-void WorldManager::populateWorldEntities(std::span<const EntityHandle> restoredHandles) {
+void WorldManager::populateWorldEntities(std::span<const EntityHandle> restoredHandles,
+    bool matchingWorldRestore) {
     if (!m_currentWorld) {
         return;
     }
@@ -741,7 +766,7 @@ void WorldManager::populateWorldEntities(std::span<const EntityHandle> restoredH
             handles.push_back(handle);
         }
     }
-    VoidLight::WorldPopulation::populate(*m_currentWorld, handles);
+    VoidLight::WorldPopulation::populate(*m_currentWorld, handles, matchingWorldRestore);
     m_populatedNpcsByWorldId[worldId] = std::move(handles);
 
     WORLD_MANAGER_INFO(std::format(

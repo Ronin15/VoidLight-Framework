@@ -8,8 +8,10 @@
 #include "entities/Player.hpp"
 #include "utils/BinarySerializer.hpp"
 #include "utils/Vector2D.hpp"
+#include "world/HarvestType.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -23,6 +25,17 @@ constexpr char SAVE_SIGNATURE[9] = {'F', 'O', 'R', 'G', 'E',
 constexpr size_t SAVE_SIGNATURE_SIZE = sizeof(SAVE_SIGNATURE);
 constexpr uint32_t MAX_TRACKED_ACTOR_SAVE_RECORDS = 256;
 constexpr uint8_t MAX_TRACKED_ACTOR_NAME_LENGTH = 32;
+constexpr uint32_t MAX_HARVESTABLE_SAVE_RECORDS = 65536;
+constexpr uint32_t MAX_SCARCE_SAVE_RECORDS = 4096;
+constexpr uint32_t MAX_HERD_SAVE_RECORDS = 256;
+constexpr uint32_t WORLD_BLOCK_VERSION = 1;
+constexpr uint32_t HERD_RECORD_VERSION = 1;
+constexpr uint32_t MIN_HARVEST_RESOURCE_ID_LENGTH = 1;
+constexpr uint32_t MAX_HARVEST_RESOURCE_ID_LENGTH = 64;
+
+[[nodiscard]] bool remainingRespawnIsValid(float remaining) {
+    return std::isfinite(remaining) && remaining >= 0.0f;
+}
 
 bool SaveGameManager::init() {
     if (m_isInitialized) {
@@ -72,6 +85,13 @@ bool SaveGameManager::save(const std::string& saveFileName,
 bool SaveGameManager::save(const std::string& saveFileName,
     const Player& player, const DiscoverySaveBlob& discovery,
     const PlayerStandingSaveBlob& standing, const TrackedActorSaveBlob& actors) {
+    return save(saveFileName, player, discovery, standing, actors, WorldSaveBlob{});
+}
+
+bool SaveGameManager::save(const std::string& saveFileName,
+    const Player& player, const DiscoverySaveBlob& discovery,
+    const PlayerStandingSaveBlob& standing, const TrackedActorSaveBlob& actors,
+    const WorldSaveBlob& world) {
     if (discovery.bytes.size() > 65536) {
         SAVEGAME_ERROR("Discovery blob exceeds 65536 bytes");
         return false;
@@ -283,6 +303,155 @@ bool SaveGameManager::save(const std::string& saveFileName,
             }
         }
 
+        if (world.harvestables.size() > MAX_HARVESTABLE_SAVE_RECORDS) {
+            SAVEGAME_ERROR(std::format("Harvestable record count exceeds {}, got {}",
+                MAX_HARVESTABLE_SAVE_RECORDS, world.harvestables.size()));
+            file.close();
+            return false;
+        }
+        if (world.scarceCells.size() > MAX_SCARCE_SAVE_RECORDS) {
+            SAVEGAME_ERROR(std::format("Scarce cell count exceeds {}, got {}",
+                MAX_SCARCE_SAVE_RECORDS, world.scarceCells.size()));
+            file.close();
+            return false;
+        }
+        if (world.herds.size() > MAX_HERD_SAVE_RECORDS) {
+            SAVEGAME_ERROR(std::format("Herd record count exceeds {}, got {}",
+                MAX_HERD_SAVE_RECORDS, world.herds.size()));
+            file.close();
+            return false;
+        }
+        if (!world.worldId.empty()) {
+            if (world.blockVersion != WORLD_BLOCK_VERSION) {
+                SAVEGAME_ERROR(std::format("World block version must be {}, got {}",
+                    WORLD_BLOCK_VERSION, world.blockVersion));
+                file.close();
+                return false;
+            }
+            if (world.herdRecordVersion != HERD_RECORD_VERSION) {
+                SAVEGAME_ERROR(std::format("Herd record version must be {}, got {}",
+                    HERD_RECORD_VERSION, world.herdRecordVersion));
+                file.close();
+                return false;
+            }
+            if (world.config.width <= 0 || world.config.height <= 0) {
+                SAVEGAME_ERROR("World width and height must be positive");
+                file.close();
+                return false;
+            }
+        }
+        for (const HarvestableDepletionSaveRecord& record : world.harvestables) {
+            if (record.harvestType >= static_cast<uint8_t>(VoidLight::HarvestType::COUNT)) {
+                SAVEGAME_ERROR(std::format("Unknown harvest type {}", record.harvestType));
+                file.close();
+                return false;
+            }
+            if (record.resourceId.size() < MIN_HARVEST_RESOURCE_ID_LENGTH ||
+                record.resourceId.size() > MAX_HARVEST_RESOURCE_ID_LENGTH) {
+                SAVEGAME_ERROR(std::format("Harvest resource id length must be {}-{}, got {}",
+                    MIN_HARVEST_RESOURCE_ID_LENGTH, MAX_HARVEST_RESOURCE_ID_LENGTH,
+                    record.resourceId.size()));
+                file.close();
+                return false;
+            }
+            if (!remainingRespawnIsValid(record.remainingRespawn)) {
+                SAVEGAME_ERROR("Harvest remaining respawn must be finite and >= 0");
+                file.close();
+                return false;
+            }
+        }
+
+        if (!writer.writeString(world.worldId)) {
+            SAVEGAME_ERROR("Failed to write world id");
+            file.close();
+            return false;
+        }
+        const uint32_t blockVersion =
+            world.worldId.empty() ? WORLD_BLOCK_VERSION : world.blockVersion;
+        if (!writer.write(blockVersion)) {
+            SAVEGAME_ERROR("Failed to write world block version");
+            file.close();
+            return false;
+        }
+        const int32_t width = static_cast<int32_t>(world.config.width);
+        const int32_t height = static_cast<int32_t>(world.config.height);
+        const int32_t seed = static_cast<int32_t>(world.config.seed);
+        if (!writer.write(width) || !writer.write(height) || !writer.write(seed) ||
+            !writer.write(world.config.elevationFrequency) ||
+            !writer.write(world.config.humidityFrequency) ||
+            !writer.write(world.config.waterLevel) ||
+            !writer.write(world.config.mountainLevel)) {
+            SAVEGAME_ERROR("Failed to write world generation config");
+            file.close();
+            return false;
+        }
+        const uint8_t populate = world.config.populate ? 1 : 0;
+        if (!writer.write(populate)) {
+            SAVEGAME_ERROR("Failed to write world populate flag");
+            file.close();
+            return false;
+        }
+        const uint32_t harvestableCount =
+            static_cast<uint32_t>(world.harvestables.size());
+        if (!writer.write(harvestableCount)) {
+            SAVEGAME_ERROR("Failed to write harvestable record count");
+            file.close();
+            return false;
+        }
+        for (const HarvestableDepletionSaveRecord& record : world.harvestables) {
+            if (!writer.write(record.tileX) || !writer.write(record.tileY) ||
+                !writer.write(record.harvestType) ||
+                !writer.writeString(record.resourceId) ||
+                !writer.write(record.remainingRespawn)) {
+                SAVEGAME_ERROR("Failed to write harvestable record");
+                file.close();
+                return false;
+            }
+        }
+        const uint32_t scarceCount = static_cast<uint32_t>(world.scarceCells.size());
+        if (!writer.write(scarceCount)) {
+            SAVEGAME_ERROR("Failed to write scarce cell count");
+            file.close();
+            return false;
+        }
+        for (const ScarceCellSaveRecord& cell : world.scarceCells) {
+            if (!writer.write(cell.cellX) || !writer.write(cell.cellY) ||
+                !writer.write(cell.centerX) || !writer.write(cell.centerY)) {
+                SAVEGAME_ERROR("Failed to write scarce cell");
+                file.close();
+                return false;
+            }
+        }
+        const uint32_t herdRecordVersion =
+            world.worldId.empty() ? HERD_RECORD_VERSION : world.herdRecordVersion;
+        if (!writer.write(herdRecordVersion)) {
+            SAVEGAME_ERROR("Failed to write herd record version");
+            file.close();
+            return false;
+        }
+        const uint32_t herdCount = static_cast<uint32_t>(world.herds.size());
+        if (!writer.write(herdCount)) {
+            SAVEGAME_ERROR("Failed to write herd record count");
+            file.close();
+            return false;
+        }
+        for (const AnonymousHerdSaveRecord& record : world.herds) {
+            if (!writer.write(record.typeId) || !writer.write(record.subtypeId) ||
+                !writer.write(record.posX) || !writer.write(record.posY) ||
+                !writer.write(record.relationScore)) {
+                SAVEGAME_ERROR("Failed to write herd record");
+                file.close();
+                return false;
+            }
+            for (uint8_t reserved : record.reserved) {
+                if (!writer.write(reserved)) {
+                    SAVEGAME_ERROR("Failed to write herd reserved bytes");
+                    file.close();
+                    return false;
+                }
+            }
+        }
+
         // End of data section - calculate data size
         std::streampos dataEnd = file.tellp();
         uint32_t dataSize = static_cast<uint32_t>(dataEnd - dataStart);
@@ -318,13 +487,19 @@ bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
 bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
     const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
     const TrackedActorSaveBlob& actors) {
+    return saveToSlot(slotNumber, player, discovery, standing, actors, WorldSaveBlob{});
+}
+
+bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
+    const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+    const TrackedActorSaveBlob& actors, const WorldSaveBlob& world) {
     if (slotNumber < 1) {
         SAVEGAME_ERROR(std::format("Invalid slot number: {}", slotNumber));
         return false;
     }
 
     std::string fileName = getSlotFileName(slotNumber);
-    return save(fileName, player, discovery, standing, actors);
+    return save(fileName, player, discovery, standing, actors, world);
 }
 
 bool SaveGameManager::load(const std::string& saveFileName, Player& player) const {
@@ -348,9 +523,18 @@ bool SaveGameManager::load(const std::string& saveFileName,
 bool SaveGameManager::load(const std::string& saveFileName,
     Player& player, DiscoverySaveBlob& discovery,
     PlayerStandingSaveBlob& standing, TrackedActorSaveBlob& actors) const {
+    WorldSaveBlob ignored;
+    return load(saveFileName, player, discovery, standing, actors, ignored);
+}
+
+bool SaveGameManager::load(const std::string& saveFileName,
+    Player& player, DiscoverySaveBlob& discovery,
+    PlayerStandingSaveBlob& standing, TrackedActorSaveBlob& actors,
+    WorldSaveBlob& world) const {
     discovery = DiscoverySaveBlob{};
     standing = PlayerStandingSaveBlob{};
     actors = TrackedActorSaveBlob{};
+    world = WorldSaveBlob{};
     // No need for null check with references - they're always valid
 
     // Check if the file exists
@@ -377,7 +561,7 @@ bool SaveGameManager::load(const std::string& saveFileName,
         }
 
         if (header.version != 1 && header.version != 2 && header.version != 3 &&
-            header.version != 4 && header.version != 5) {
+            header.version != 4 && header.version != 5 && header.version != 6) {
             SAVEGAME_ERROR(std::format("Unsupported save version: {}", header.version));
             file.close();
             return false;
@@ -580,6 +764,167 @@ bool SaveGameManager::load(const std::string& saveFileName,
             }
         }
 
+        if (header.version >= 6) {
+            if (!reader.readString(world.worldId)) {
+                SAVEGAME_ERROR("Error reading world id");
+                file.close();
+                return false;
+            }
+            if (!reader.read(world.blockVersion)) {
+                SAVEGAME_ERROR("Error reading world block version");
+                file.close();
+                return false;
+            }
+            if (world.blockVersion != WORLD_BLOCK_VERSION) {
+                SAVEGAME_ERROR(std::format("Unsupported world block version: {}",
+                    world.blockVersion));
+                file.close();
+                return false;
+            }
+            int32_t width = 0;
+            int32_t height = 0;
+            int32_t seed = 0;
+            if (!reader.read(width) || !reader.read(height) || !reader.read(seed) ||
+                !reader.read(world.config.elevationFrequency) ||
+                !reader.read(world.config.humidityFrequency) ||
+                !reader.read(world.config.waterLevel) ||
+                !reader.read(world.config.mountainLevel)) {
+                SAVEGAME_ERROR("Error reading world generation config");
+                file.close();
+                return false;
+            }
+            world.config.width = static_cast<int>(width);
+            world.config.height = static_cast<int>(height);
+            world.config.seed = static_cast<int>(seed);
+            uint8_t populate = 0;
+            if (!reader.read(populate)) {
+                SAVEGAME_ERROR("Error reading world populate flag");
+                file.close();
+                return false;
+            }
+            if (populate != 0 && populate != 1) {
+                SAVEGAME_ERROR(std::format("World populate must be 0 or 1, got {}", populate));
+                file.close();
+                return false;
+            }
+            world.config.populate = populate == 1;
+            if (!world.worldId.empty() &&
+                (world.config.width <= 0 || world.config.height <= 0)) {
+                SAVEGAME_ERROR("World width and height must be positive");
+                file.close();
+                return false;
+            }
+            uint32_t harvestableCount = 0;
+            if (!reader.read(harvestableCount)) {
+                SAVEGAME_ERROR("Error reading harvestable record count");
+                file.close();
+                return false;
+            }
+            if (harvestableCount > MAX_HARVESTABLE_SAVE_RECORDS) {
+                SAVEGAME_ERROR(std::format("Harvestable record count exceeds {}, got {}",
+                    MAX_HARVESTABLE_SAVE_RECORDS, harvestableCount));
+                file.close();
+                return false;
+            }
+            world.harvestables.reserve(harvestableCount);
+            for (uint32_t i = 0; i < harvestableCount; ++i) {
+                HarvestableDepletionSaveRecord record{};
+                if (!reader.read(record.tileX) || !reader.read(record.tileY) ||
+                    !reader.read(record.harvestType) ||
+                    !reader.readString(record.resourceId) ||
+                    !reader.read(record.remainingRespawn)) {
+                    SAVEGAME_ERROR("Error reading harvestable record");
+                    file.close();
+                    return false;
+                }
+                if (record.harvestType >= static_cast<uint8_t>(VoidLight::HarvestType::COUNT)) {
+                    SAVEGAME_ERROR(std::format("Unknown harvest type {}", record.harvestType));
+                    file.close();
+                    return false;
+                }
+                if (record.resourceId.size() < MIN_HARVEST_RESOURCE_ID_LENGTH ||
+                    record.resourceId.size() > MAX_HARVEST_RESOURCE_ID_LENGTH) {
+                    SAVEGAME_ERROR(std::format(
+                        "Harvest resource id length must be {}-{}, got {}",
+                        MIN_HARVEST_RESOURCE_ID_LENGTH, MAX_HARVEST_RESOURCE_ID_LENGTH,
+                        record.resourceId.size()));
+                    file.close();
+                    return false;
+                }
+                if (!remainingRespawnIsValid(record.remainingRespawn)) {
+                    SAVEGAME_ERROR("Harvest remaining respawn must be finite and >= 0");
+                    file.close();
+                    return false;
+                }
+                world.harvestables.push_back(std::move(record));
+            }
+            uint32_t scarceCount = 0;
+            if (!reader.read(scarceCount)) {
+                SAVEGAME_ERROR("Error reading scarce cell count");
+                file.close();
+                return false;
+            }
+            if (scarceCount > MAX_SCARCE_SAVE_RECORDS) {
+                SAVEGAME_ERROR(std::format("Scarce cell count exceeds {}, got {}",
+                    MAX_SCARCE_SAVE_RECORDS, scarceCount));
+                file.close();
+                return false;
+            }
+            world.scarceCells.reserve(scarceCount);
+            for (uint32_t i = 0; i < scarceCount; ++i) {
+                ScarceCellSaveRecord cell{};
+                if (!reader.read(cell.cellX) || !reader.read(cell.cellY) ||
+                    !reader.read(cell.centerX) || !reader.read(cell.centerY)) {
+                    SAVEGAME_ERROR("Error reading scarce cell");
+                    file.close();
+                    return false;
+                }
+                world.scarceCells.push_back(cell);
+            }
+            if (!reader.read(world.herdRecordVersion)) {
+                SAVEGAME_ERROR("Error reading herd record version");
+                file.close();
+                return false;
+            }
+            if (world.herdRecordVersion != HERD_RECORD_VERSION) {
+                SAVEGAME_ERROR(std::format("Unsupported herd record version: {}",
+                    world.herdRecordVersion));
+                file.close();
+                return false;
+            }
+            uint32_t herdCount = 0;
+            if (!reader.read(herdCount)) {
+                SAVEGAME_ERROR("Error reading herd record count");
+                file.close();
+                return false;
+            }
+            if (herdCount > MAX_HERD_SAVE_RECORDS) {
+                SAVEGAME_ERROR(std::format("Herd record count exceeds {}, got {}",
+                    MAX_HERD_SAVE_RECORDS, herdCount));
+                file.close();
+                return false;
+            }
+            world.herds.reserve(herdCount);
+            for (uint32_t i = 0; i < herdCount; ++i) {
+                AnonymousHerdSaveRecord record{};
+                if (!reader.read(record.typeId) || !reader.read(record.subtypeId) ||
+                    !reader.read(record.posX) || !reader.read(record.posY) ||
+                    !reader.read(record.relationScore)) {
+                    SAVEGAME_ERROR("Error reading herd record");
+                    file.close();
+                    return false;
+                }
+                for (uint8_t& reserved : record.reserved) {
+                    if (!reader.read(reserved)) {
+                        SAVEGAME_ERROR("Error reading herd reserved bytes");
+                        file.close();
+                        return false;
+                    }
+                }
+                world.herds.push_back(record);
+            }
+        }
+
         // Apply player fields only after the full slot has been read.
         player.setVelocity(Vector2D(0, 0)); // Reset velocity
         player.setPosition(position);
@@ -615,13 +960,20 @@ bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
 bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
     DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing,
     TrackedActorSaveBlob& actors) const {
+    WorldSaveBlob ignored;
+    return loadFromSlot(slotNumber, player, discovery, standing, actors, ignored);
+}
+
+bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
+    DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing,
+    TrackedActorSaveBlob& actors, WorldSaveBlob& world) const {
     if (slotNumber < 1) {
         SAVEGAME_ERROR(std::format("Invalid slot number: {}", slotNumber));
         return false;
     }
 
     std::string fileName = getSlotFileName(slotNumber);
-    return load(fileName, player, discovery, standing, actors);
+    return load(fileName, player, discovery, standing, actors, world);
 }
 
 bool SaveGameManager::deleteSave(const std::string& saveFileName) const {
@@ -913,7 +1265,7 @@ bool SaveGameManager::writeHeader(std::ofstream& file,
     // Initialize signature using the same constant
     std::memcpy(header.signature, SAVE_SIGNATURE,
         SAVE_SIGNATURE_SIZE);
-    header.version = 5;
+    header.version = 6;
     header.timestamp =
         std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     header.dataSize = dataSize;
