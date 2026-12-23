@@ -1735,7 +1735,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: `save_manager_tests`, `game_time_manager_tests`, `ai_manager_edm_integration_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Landed. Version-8 session, health, and stance tails, clock/weather/health/stance restore. Commit pending.
+Status: Complete. Version-8 session, health, and stance tails, clock/weather/health/stance restore. Committed as `b440eee7`.
 
 ## Slice 30: Save and load in play
 
