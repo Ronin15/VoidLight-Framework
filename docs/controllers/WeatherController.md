@@ -66,6 +66,17 @@ Get the current weather type.
 
 **Returns:** Current `WeatherType` enum value (defaults to Clear)
 
+### setCurrentWeather()
+
+```cpp
+void setCurrentWeather(WeatherType weather);
+```
+
+Write the weather view. `WeatherType::Custom` leaves the view unchanged.
+This setter does not emit Weather. Live view updates otherwise come from
+WeatherCheck. Tests call this after constructing the view. `GamePlayState`
+stays unwired.
+
 ### getCurrentWeatherString()
 
 ```cpp

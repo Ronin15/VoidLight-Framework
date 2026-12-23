@@ -44,6 +44,8 @@
 
 // PathfinderManager available for centralized pathfinding services
 class PathfinderManager;
+enum class WeatherType;
+struct StanceSaveBlob;
 
 // BehaviorType enum is defined in EntityDataManager.hpp
 
@@ -239,6 +241,28 @@ public:
      *        Main-thread lifecycle reset.
      */
     void resetFactionStances();
+    /**
+     * @brief Copy the 16×16 stance cells and quiet-recovery cells into a save blob.
+     *        Reuses the caller blob. Main thread.
+     */
+    void captureFactionStances(const std::string& worldId, StanceSaveBlob& out) const;
+    /**
+     * @brief Write saved stance and recovery cells. Empty or mismatched worldId
+     *        restores nothing. Direct writes; does not call setStance; emits
+     *        nothing. Main thread, after prepareForStateTransition reset.
+     */
+    void restoreFactionStances(const StanceSaveBlob& blob,
+        const std::string& currentWorldId);
+
+    /**
+     * @brief Current weather fact stored by the persistent Weather handler.
+     */
+    [[nodiscard]] WeatherType getCurrentWeather() const;
+    /**
+     * @brief Write the current weather fact. Custom leaves the fact unchanged.
+     *        Does not emit. Restore re-emits through EventManager::changeWeather.
+     */
+    void setCurrentWeather(WeatherType weather);
 
     // Player relations. The player has no faction (CharacterData::NO_FACTION).
     // Humanoid standing is the EDM PlayerFactionStanding sidecar. Monster and

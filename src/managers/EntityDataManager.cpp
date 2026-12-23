@@ -20,6 +20,7 @@ using VoidLight::JsonValue;
 #include <array>
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <format>
 #include <functional>
 #include <limits>
@@ -4121,6 +4122,31 @@ void EntityDataManager::setCharacterBaseStats(EntityHandle handle,
     charData.baseAttackRange = std::max(0.0f, attackRange);
     charData.baseMoveSpeed = std::max(1.0f, moveSpeed);
     recalculateCharacterEquipmentStats(typeIndex);
+}
+
+void EntityDataManager::setCharacterHealth(EntityHandle handle, float health) {
+    if (!handle.isValid() || !handle.hasHealth()) {
+        ENTITY_ERROR("setCharacterHealth: Invalid character handle");
+        return;
+    }
+    if (!std::isfinite(health) || health <= 0.0f) {
+        return;
+    }
+
+    const size_t index = getIndex(handle);
+    if (index == SIZE_MAX) {
+        ENTITY_ERROR("setCharacterHealth: Character not found in EDM");
+        return;
+    }
+
+    const uint32_t typeIndex = m_hotData[index].typeLocalIndex;
+    if (typeIndex >= m_characterData.size()) {
+        ENTITY_ERROR("setCharacterHealth: Type index out of bounds");
+        return;
+    }
+
+    auto& charData = m_characterData[typeIndex];
+    charData.health = std::min(health, charData.maxHealth);
 }
 
 void EntityDataManager::setCharacterInventoryIndex(EntityHandle handle,

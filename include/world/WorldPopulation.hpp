@@ -61,6 +61,19 @@ void restoreTrackedInventories(const InventorySaveBlob& blob,
 void restorePlayerInventory(const InventorySaveBlob& blob,
     const std::string& currentWorldId, uint32_t playerInventoryIndex);
 
+// Main thread. Reuses the caller blob. Living tracked actors and the live
+// player. Dead tracked records and anonymous herds are omitted.
+void captureHealth(const std::string& worldId, HealthSaveBlob& out);
+
+// Main thread, after restoreTrackedActors. Empty blob.worldId or a mismatch
+// with currentWorldId restores nothing. Missing or dead actors are skipped.
+void restoreTrackedHealth(const HealthSaveBlob& blob,
+    const std::string& currentWorldId);
+
+// Main thread, after Player construct. hasPlayer == 1 writes player health.
+// worldId mismatch still applies.
+void restorePlayerHealth(const HealthSaveBlob& blob, EntityHandle playerHandle);
+
 }
 
 #endif

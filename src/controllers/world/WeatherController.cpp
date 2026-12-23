@@ -8,6 +8,13 @@
 #include "events/WeatherEvent.hpp"
 #include "core/Logger.hpp"
 
+void WeatherController::setCurrentWeather(WeatherType weather) {
+    if (weather == WeatherType::Custom) {
+        return;
+    }
+    m_currentWeather = weather;
+}
+
 void WeatherController::subscribe() {
     if (checkAlreadySubscribed()) {
         return;

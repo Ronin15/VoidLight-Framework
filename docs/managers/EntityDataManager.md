@@ -200,7 +200,7 @@ EntityHandle createStaticBody(const Vector2D& position, float halfWidth, float h
 EntityHandle createTrigger(const Vector2D& position, float halfWidth, float halfHeight, TriggerTag tag, TriggerType type);
 ```
 
-`createMonster` stores `monster_types.json` `defaultFaction` (`kMonsterFactionId`, 14) unless `factionOverride != 0xFF` (`src/managers/EntityDataManager.cpp:924`). `createAnimal` stores `animal_roles.json` `defaultFaction` (`kAnimalFactionId`, 15) the same way (`:1034`). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:745`, `:829`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:5029`, `:5244`). If `monster_types.json` fails to load, the hardcoded Goblin, Skeleton, Slime, and Dragon rows use `kMonsterFactionId` (`:5049-5061`). If `animal_roles.json` fails to load, Pup, Adult, and Alpha use `kAnimalFactionId` (`:5260-5270`). The factories do not force the id. Kind stays `EntityKind::NPC` (`createNPC`, `:673`); `CreatureCategory` is `Monster` or `Animal`. `MonsterTypeInfo::hostileToPlayer` defaults true; a missing JSON key loads as true (`:5030`). Fallback monster rows pass `true` (`:5049-5061`). `SpeciesInfo::predator` defaults false; a missing JSON key loads as false (`:5183`). `MonsterTypeInfo::hunts` defaults false; a missing JSON key loads as false (`:5031`). Fallback monster rows omit `hunts` and keep that default. The factories auto-register JSON `suggestedBehavior` and store identity only when the caller passes one (`:967-969`, `:1077-1079`). They do not seed the player score, inspect `predator` or `hunts`, or decide significance.
+`createMonster` stores `monster_types.json` `defaultFaction` (`kMonsterFactionId`, 14) unless `factionOverride != 0xFF` (`src/managers/EntityDataManager.cpp:993`). `createAnimal` stores `animal_roles.json` `defaultFaction` (`kAnimalFactionId`, 15) the same way (`:1103`). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:794`, `:878`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:5321`, `:5545`). If `monster_types.json` fails to load, the hardcoded Goblin, Skeleton, Slime, and Dragon rows use `kMonsterFactionId` (`:5341-5354`). If `animal_roles.json` fails to load, Pup, Adult, and Alpha use `kAnimalFactionId` (`:5561-5570`). The factories do not force the id. Kind stays `EntityKind::NPC`; `CreatureCategory` is `Monster` or `Animal`. `MonsterTypeInfo::hostileToPlayer` defaults true; a missing JSON key loads as true (`:5322`). Fallback monster rows pass `true` (`:5341-5354`). `SpeciesInfo::predator` defaults false; a missing JSON key loads as false (`:5481`). `MonsterTypeInfo::hunts` defaults false; a missing JSON key loads as false (`:5323`). Fallback monster rows omit `hunts` and keep that default. The factories auto-register JSON `suggestedBehavior` and store identity only when the caller passes one (`:926-928`, `:1036-1038`, `:1146-1148`). They do not seed the player score, inspect `predator` or `hunts`, or decide significance.
 
 ```cpp
 // Entity destruction
@@ -265,6 +265,9 @@ AreaEffectData& getAreaEffectData(EntityHandle handle);
 
 // By index (for batch processing)
 CharacterData& getCharacterDataByIndex(size_t index);
+void setCharacterHealth(EntityHandle handle, float health);
+// Finite health > 0 clamps to maxHealth. Invalid handle, non-finite, or
+// health <= 0 is a no-op.
 
 // Storage write: isDepleted = true, currentRespawn = respawnTime.
 // Main thread only; HarvestCommit owns validation, WRM version bump, and events.
@@ -368,7 +371,7 @@ mirrors `getBackgroundIndices()`.
 
 Id-to-name lookups are storage only. Each returns the registry name, or an
 empty `string_view` when the id is out of range or the slot is empty
-(`src/managers/EntityDataManager.cpp:1259-1298`):
+(`src/managers/EntityDataManager.cpp:1261-1300`):
 
 ```cpp
 std::string_view getRaceName(uint32_t id) const;
@@ -489,7 +492,7 @@ void replacePlayerFactionStanding(size_t edmIndex,
     const std::array<int8_t, PlayerFactionStanding::FACTION_COUNT>& scores);
 ```
 
-Storage only; the source of truth for humanoid NPC-faction relations toward the player. `replacePlayerFactionStanding` bounds-checks the index, `apply()`s the sidecar, and copies 16 scores. It does not clamp and does not apply relation policy (`src/managers/EntityDataManager.cpp:3629-3637`). Incident deltas, clamp, worldId match, and the derived Hostile/Neutral/Allied relation live on `AIManager` (main thread), including `restorePlayerFactionStanding`. Types header does not include AIManager. Cleared on slot destroy, reuse, `prepareForStateTransition()`, and `clean()`.
+Storage only; the source of truth for humanoid NPC-faction relations toward the player. `replacePlayerFactionStanding` bounds-checks the index, `apply()`s the sidecar, and copies 16 scores. It does not clamp and does not apply relation policy (`src/managers/EntityDataManager.cpp:3779`). Incident deltas, clamp, worldId match, and the derived Hostile/Neutral/Allied relation live on `AIManager` (main thread), including `restorePlayerFactionStanding`. Types header does not include AIManager. Cleared on slot destroy, reuse, `prepareForStateTransition()`, and `clean()`.
 
 The player has no faction: `registerPlayer` sets `CharacterData::faction = CharacterData::NO_FACTION` (0xFF), and `setFaction` rejects `EntityKind::Player` with a warning. (The factory `factionOverride = 0xFF` "no override" parameter is unrelated.)
 
@@ -502,7 +505,7 @@ PlayerCreatureRelation& applyPlayerCreatureRelation(size_t edmIndex);
 SparseSidecar<PlayerCreatureRelation>& playerCreatureRelationSidecar() noexcept;
 ```
 
-Storage only. `PlayerCreatureRelation` is one `int8_t score` (`include/managers/EntityDataTypes.hpp:172-174`). Present means this Monster or Animal has a live player score. Humanoids have no entry. Named and anonymous wildlife use the same sidecar, keyed by the creature EDM index. Seed, clamp, thresholds, and incident deltas are `AIManager` policy. The sidecar grows with `m_hotData`, `removeAllFor` on slot free, and resets on `prepareForStateTransition()` / `clean()` (`src/managers/EntityDataManager.cpp:322-327`, `:534`). Slot reuse starts with no entry until the next seed.
+Storage only. `PlayerCreatureRelation` is one `int8_t score` (`include/managers/EntityDataTypes.hpp:215-217`). Present means this Monster or Animal has a live player score. Humanoids have no entry. Named and anonymous wildlife use the same sidecar, keyed by the creature EDM index. Seed, clamp, thresholds, and incident deltas are `AIManager` policy. The sidecar grows with `m_hotData`, `removeAllFor` on slot free, and resets on `prepareForStateTransition()` / `clean()` (`src/managers/EntityDataManager.cpp:371-375`, `:497`, `:536`). Slot reuse starts with no entry until the next seed.
 
 ### Behavior Role Fields (Slice 7)
 

@@ -362,8 +362,16 @@ std::string_view formatCurrentTime(bool use24Hour = true);  // "14:30" or "2:30 
 void setTimeScale(float scale);
 void setGameHour(float hour);                   // 0-23.999
 void setGameDay(int day);                       // Updates calendar state
+void setTotalGameTimeSeconds(float total);      // Finite, >= 0; otherwise no-op
+void restoreSessionClock(float hour, int day, float totalGameSeconds);
 void setDaylightHours(float sunrise, float sunset);
 ```
+
+`restoreSessionClock` writes day through `setGameDay` (calendar and season),
+then hour through `setGameHour`, then the saved total seconds, then stamps
+`m_lastWeatherCheckHour` to the restored hour. Invalid hour, day, or total
+is a no-op. Season on disk is a recorded fact; restore derives season from
+the restored day.
 
 ### Calendar Methods
 

@@ -388,6 +388,29 @@ void GameTimeManager::setGameDay(int day) {
     updateCalendarState();
 }
 
+void GameTimeManager::setTotalGameTimeSeconds(float totalGameSeconds) {
+    if (!std::isfinite(totalGameSeconds) || totalGameSeconds < 0.0f) {
+        return;
+    }
+    m_totalGameSeconds = totalGameSeconds;
+}
+
+void GameTimeManager::restoreSessionClock(float hour, int day, float totalGameSeconds) {
+    if (!std::isfinite(hour) || hour < 0.0f || hour >= 24.0f) {
+        return;
+    }
+    if (day < 1) {
+        return;
+    }
+    if (!std::isfinite(totalGameSeconds) || totalGameSeconds < 0.0f) {
+        return;
+    }
+    setGameDay(day);
+    setGameHour(hour);
+    m_totalGameSeconds = totalGameSeconds;
+    m_lastWeatherCheckHour = hour;
+}
+
 bool GameTimeManager::isDaytime() const {
     if (m_sunriseHour < m_sunsetHour) {
         // Simple case: sunrise is before sunset

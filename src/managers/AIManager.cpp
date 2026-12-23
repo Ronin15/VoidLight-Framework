@@ -23,6 +23,7 @@
 #include "managers/GameTimeManager.hpp"
 #include "managers/PathfinderManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
+#include "managers/SaveGameManager.hpp"
 #include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include "world/HarvestCommit.hpp"
@@ -1467,6 +1468,74 @@ void AIManager::clearStanceRecovery() {
     for (auto& row : m_stanceRecovery) {
         row.fill(FactionStanceRecoveryCell{});
     }
+}
+
+void AIManager::captureFactionStances(const std::string& worldId, StanceSaveBlob& out) const {
+    out.worldId = worldId;
+    out.blockVersion = 1;
+    out.stanceCount = MAX_FACTIONS;
+    for (uint8_t fromFaction = 0; fromFaction < MAX_FACTIONS; ++fromFaction) {
+        for (uint8_t towardFaction = 0; towardFaction < MAX_FACTIONS; ++towardFaction) {
+            out.cells[fromFaction][towardFaction] =
+                static_cast<uint8_t>(m_factionStances[fromFaction][towardFaction]);
+            const FactionStanceRecoveryCell& recovery =
+                m_stanceRecovery[fromFaction][towardFaction];
+            out.recovery[fromFaction][towardFaction].lastDisturbGameTime =
+                recovery.lastDisturbGameTime;
+            out.recovery[fromFaction][towardFaction].peaceActs = recovery.peaceActs;
+            out.recovery[fromFaction][towardFaction].armed = recovery.armed ? 1 : 0;
+        }
+    }
+}
+
+void AIManager::restoreFactionStances(const StanceSaveBlob& blob,
+    const std::string& currentWorldId) {
+    if (blob.worldId.empty() || blob.worldId != currentWorldId) {
+        return;
+    }
+    if (blob.stanceCount != MAX_FACTIONS) {
+        return;
+    }
+    for (uint8_t fromFaction = 0; fromFaction < MAX_FACTIONS; ++fromFaction) {
+        for (uint8_t towardFaction = 0; towardFaction < MAX_FACTIONS; ++towardFaction) {
+            const uint8_t cell = blob.cells[fromFaction][towardFaction];
+            if (cell > static_cast<uint8_t>(FactionStance::Hostile)) {
+                return;
+            }
+            if (fromFaction == towardFaction &&
+                cell != static_cast<uint8_t>(FactionStance::Allied)) {
+                return;
+            }
+        }
+    }
+    for (uint8_t fromFaction = 0; fromFaction < MAX_FACTIONS; ++fromFaction) {
+        for (uint8_t towardFaction = 0; towardFaction < MAX_FACTIONS; ++towardFaction) {
+            m_factionStances[fromFaction][towardFaction] =
+                static_cast<FactionStance>(blob.cells[fromFaction][towardFaction]);
+            const StanceRecoverySaveCell& saved =
+                blob.recovery[fromFaction][towardFaction];
+            FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+            recovery.lastDisturbGameTime = saved.lastDisturbGameTime;
+            recovery.peaceActs = saved.peaceActs;
+            recovery.armed = saved.armed == 1;
+        }
+        refreshFactionHasHostile(fromFaction);
+    }
+}
+
+WeatherType AIManager::getCurrentWeather() const {
+    return static_cast<WeatherType>(m_lastWeatherType);
+}
+
+void AIManager::setCurrentWeather(WeatherType weather) {
+    if (weather == WeatherType::Custom) {
+        return;
+    }
+    const auto value = static_cast<uint8_t>(weather);
+    if (value > static_cast<uint8_t>(WeatherType::Windy)) {
+        return;
+    }
+    m_lastWeatherType = value;
 }
 
 void AIManager::resetFactionStances() {

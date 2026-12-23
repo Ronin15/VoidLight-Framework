@@ -841,4 +841,78 @@ void restorePlayerInventory(const InventorySaveBlob& blob,
     }
 }
 
+void captureHealth(const std::string& worldId, HealthSaveBlob& out) {
+    out.worldId = worldId;
+    out.blockVersion = 1;
+    out.hasPlayer = 0;
+    out.playerHealth = 0.0f;
+    out.records.clear();
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const EntityHandle player = ai.getPlayerHandle();
+    if (player.isValid() && edm.getIndex(player) != SIZE_MAX) {
+        const CharacterData& character = edm.getCharacterData(player);
+        if (character.health > 0.0f) {
+            out.hasPlayer = 1;
+            out.playerHealth = character.health;
+        }
+    }
+
+    const auto identities = edm.actorIdentitySidecar().dense();
+    const auto owners = edm.actorIdentitySidecar().owners();
+    out.records.reserve(std::min(identities.size(), static_cast<size_t>(256)));
+
+    for (size_t i = 0; i < identities.size(); ++i) {
+        if (out.records.size() >= 256) {
+            break;
+        }
+        const size_t edmIndex = owners[i];
+        if (!edm.isTrackedActor(edmIndex)) {
+            continue;
+        }
+        const EntityHandle handle = edm.getHandle(edmIndex);
+        if (!handle.isValid() || edm.getIndex(handle) != edmIndex) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(edmIndex).isAlive()) {
+            continue;
+        }
+        const CharacterData& character = edm.getCharacterDataByIndex(edmIndex);
+        if (character.health <= 0.0f) {
+            continue;
+        }
+        HealthActorSaveRecord record{};
+        record.actorId = identities[i].id;
+        record.health = character.health;
+        out.records.push_back(record);
+    }
+}
+
+void restoreTrackedHealth(const HealthSaveBlob& blob,
+    const std::string& currentWorldId) {
+    if (blob.worldId.empty() || blob.worldId != currentWorldId) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    for (const HealthActorSaveRecord& record : blob.records) {
+        const size_t edmIndex = findLiveTrackedActorIndex(record.actorId);
+        if (edmIndex == SIZE_MAX) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(edmIndex).isAlive()) {
+            continue;
+        }
+        edm.setCharacterHealth(edm.getHandle(edmIndex), record.health);
+    }
+}
+
+void restorePlayerHealth(const HealthSaveBlob& blob, EntityHandle playerHandle) {
+    if (blob.hasPlayer != 1) {
+        return;
+    }
+    EntityDataManager::Instance().setCharacterHealth(playerHandle, blob.playerHealth);
+}
+
 }

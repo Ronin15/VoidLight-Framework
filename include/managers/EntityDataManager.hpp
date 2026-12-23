@@ -1040,6 +1040,11 @@ public:
         float attackDamage,
         float attackRange,
         float moveSpeed);
+    /**
+     * @brief Write CharacterData.health. Finite values > 0 clamp to maxHealth.
+     *        Invalid handle, non-finite, or health <= 0 is a no-op.
+     */
+    void setCharacterHealth(EntityHandle handle, float health);
     void setCharacterInventoryIndex(EntityHandle handle, uint32_t inventoryIndex);
 
     /**

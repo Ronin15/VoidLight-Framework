@@ -138,6 +138,8 @@ struct WorldPopulationFixture {
             std::filesystem::remove("tests/test_data/game_saves/slice28_mismatch.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice28_herd.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice28_stock.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice29_wolf.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice29_older.dat");
         } catch (...) {}
         WorldManager::Instance().clean();
         WorldResourceManager::Instance().clean();
@@ -1780,13 +1782,20 @@ void fillWorldSaveBlob(WorldSaveBlob& blob) {
 }
 
 void matchingWorldRestore(const WorldSaveBlob& world, const TrackedActorSaveBlob& actors,
-    const InventorySaveBlob& inventories, std::vector<EntityHandle>& handles) {
+    const InventorySaveBlob& inventories, const HealthSaveBlob& health,
+    std::vector<EntityHandle>& handles) {
     auto& worldMgr = WorldManager::Instance();
     VoidLight::HarvestRespawn::restoreWorldHarvest(world, worldMgr.getCurrentWorldId());
     restoreTrackedActors(actors, worldMgr.getCurrentWorldId(), handles);
+    restoreTrackedHealth(health, worldMgr.getCurrentWorldId());
     restoreTrackedInventories(inventories, worldMgr.getCurrentWorldId());
     restoreAnonymousHerds(world, worldMgr.getCurrentWorldId(), handles);
     worldMgr.populateWorldEntities(handles, true);
+}
+
+void matchingWorldRestore(const WorldSaveBlob& world, const TrackedActorSaveBlob& actors,
+    const InventorySaveBlob& inventories, std::vector<EntityHandle>& handles) {
+    matchingWorldRestore(world, actors, inventories, HealthSaveBlob{}, handles);
 }
 
 [[nodiscard]] EntityHandle findTrackedMerchant() {
@@ -2682,6 +2691,141 @@ BOOST_AUTO_TEST_CASE(TestTrackedInventoryRestoreDoesNotDuplicateStartingStock) {
     const uint32_t restoredInv =
         edm.getCharacterDataByIndex(restoredIdx).inventoryIndex;
     BOOST_CHECK_EQUAL(edm.getInventoryQuantity(restoredInv, potion), savedQuantity);
+}
+
+[[nodiscard]] EntityHandle findTrackedWolf() {
+    auto& edm = EntityDataManager::Instance();
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category != CreatureCategory::Animal) {
+            continue;
+        }
+        const size_t idx = edm.getIndex(npc.handle);
+        if (idx == SIZE_MAX || !edm.isTrackedActor(idx)) {
+            continue;
+        }
+        const SpeciesInfo* species = edm.getSpeciesInfoById(npc.typeId);
+        if (species != nullptr && species->name == "Wolf") {
+            return npc.handle;
+        }
+    }
+    return {};
+}
+
+BOOST_AUTO_TEST_CASE(TestRestoreTrackedWolfHalfHealth) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    const EntityHandle wolf = findTrackedWolf();
+    BOOST_REQUIRE(wolf.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    BOOST_REQUIRE_NE(wolfIdx, SIZE_MAX);
+    BOOST_CHECK_CLOSE(edm.getCharacterDataByIndex(wolfIdx).maxHealth, 60.0f, 0.001f);
+    edm.setCharacterHealth(wolf, 30.0f);
+    BOOST_CHECK_CLOSE(edm.getCharacterDataByIndex(wolfIdx).health, 30.0f, 0.001f);
+    const uint32_t savedWolfId = edm.getActorIdentity(wolfIdx)->id;
+
+    Player player;
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    InventorySaveBlob inventories;
+    captureInventories(worldMgr.getCurrentWorldId(), player.getInventoryIndex(), inventories);
+    HealthSaveBlob health;
+    captureHealth(worldMgr.getCurrentWorldId(), health);
+    BOOST_REQUIRE(saves.save("slice29_wolf.dat", player, discovery, standing, actors, world,
+        inventories, SessionSaveBlob{}, health, StanceSaveBlob{}));
+
+    worldMgr.unloadWorld();
+    BOOST_REQUIRE(worldMgr.loadWorld(world.config));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    SessionSaveBlob loadedSession;
+    HealthSaveBlob loadedHealth;
+    StanceSaveBlob loadedStance;
+    BOOST_REQUIRE(saves.load("slice29_wolf.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories, loadedSession, loadedHealth,
+        loadedStance));
+    std::vector<EntityHandle> handles;
+    matchingWorldRestore(loadedWorld, loadedActors, loadedInventories, loadedHealth, handles);
+
+    const size_t restoredIdx = findLiveActorIndex(savedWolfId);
+    BOOST_REQUIRE_NE(restoredIdx, SIZE_MAX);
+    BOOST_CHECK(edm.isTrackedActor(restoredIdx));
+    BOOST_CHECK_CLOSE(edm.getCharacterDataByIndex(restoredIdx).health, 30.0f, 0.001f);
+
+    size_t wolfCount = 0;
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category != CreatureCategory::Animal) {
+            continue;
+        }
+        const size_t idx = edm.getIndex(npc.handle);
+        const SpeciesInfo* species = edm.getSpeciesInfoById(npc.typeId);
+        if (species != nullptr && species->name == "Wolf" && edm.isTrackedActor(idx) &&
+            edm.getActorIdentity(idx) != nullptr &&
+            edm.getActorIdentity(idx)->id == savedWolfId) {
+            ++wolfCount;
+        }
+    }
+    BOOST_CHECK_EQUAL(wolfCount, 1u);
+}
+
+BOOST_AUTO_TEST_CASE(TestOlderSlotWithoutHealthTailLeavesFactoryWolfHealth) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    const EntityHandle wolf = findTrackedWolf();
+    BOOST_REQUIRE(wolf.isValid());
+    const size_t wolfIdx = edm.getIndex(wolf);
+    BOOST_REQUIRE_NE(wolfIdx, SIZE_MAX);
+    edm.setCharacterHealth(wolf, 30.0f);
+    const uint32_t savedWolfId = edm.getActorIdentity(wolfIdx)->id;
+
+    Player player;
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    writeVersion6WorldSlot("slice29_older.dat", player, discovery, standing, actors, world);
+
+    worldMgr.unloadWorld();
+    BOOST_REQUIRE(worldMgr.loadWorld(world.config));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    SessionSaveBlob loadedSession;
+    HealthSaveBlob loadedHealth;
+    StanceSaveBlob loadedStance;
+    BOOST_REQUIRE(saves.load("slice29_older.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories, loadedSession, loadedHealth,
+        loadedStance));
+    BOOST_CHECK(loadedHealth.worldId.empty());
+    BOOST_CHECK_EQUAL(loadedHealth.hasPlayer, 0);
+
+    std::vector<EntityHandle> handles;
+    matchingWorldRestore(loadedWorld, loadedActors, loadedInventories, loadedHealth, handles);
+    const size_t restoredIdx = findLiveActorIndex(savedWolfId);
+    BOOST_REQUIRE_NE(restoredIdx, SIZE_MAX);
+    BOOST_CHECK_CLOSE(edm.getCharacterDataByIndex(restoredIdx).health, 60.0f, 0.001f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

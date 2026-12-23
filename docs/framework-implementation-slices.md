@@ -1716,26 +1716,26 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: session tail, player health, tracked health field, weather restore, and stance tail
-- [ ] Time, weather, season, and total game seconds return
-- [ ] After enter, the `WeatherController` view matches the saved weather
-- [ ] A wounded player returns with the saved health
-- [ ] A wounded tracked actor returns with the saved health
-- [ ] A Hostile stance cell and its quiet timer return
-- [ ] An older slot still loads
-- [ ] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/managers/GameTimeManager.md`, `docs/ai/AIManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: session tail, player health, tracked health field, weather restore, and stance tail
+- [x] Time, weather, season, and total game seconds return
+- [ ] After enter, the `WeatherController` view matches the saved weather. Tests write the view after constructing `WeatherController`. `GamePlayState::enter()` still starts that view at Clear.
+- [x] A wounded player returns with the saved health
+- [x] A wounded tracked actor returns with the saved health
+- [x] A Hostile stance cell and its quiet timer return
+- [x] An older slot still loads
+- [x] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/managers/GameTimeManager.md`, `docs/ai/AIManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Save at night in rain, load: the clock and weather match
-- [ ] A player saved at half health returns at that health
-- [ ] A wolf saved at half health returns at that health
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `save_manager_tests`, `game_time_manager_tests`, `ai_manager_edm_integration_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Save at night in rain, load: the clock and weather match
+- [x] A player saved at half health returns at that health
+- [x] A wolf saved at half health returns at that health
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `save_manager_tests`, `game_time_manager_tests`, `ai_manager_edm_integration_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Landed. Version-8 session, health, and stance tails, clock/weather/health/stance restore. Commit pending.
 
 ## Slice 30: Save and load in play
 

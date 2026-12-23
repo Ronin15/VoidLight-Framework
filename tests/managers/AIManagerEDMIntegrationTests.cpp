@@ -29,7 +29,11 @@
 #include "events/EntityEvents.hpp"
 #include "events/ResourceChangeEvent.hpp"
 #include "events/StanceChangedEvent.hpp"
+#include "events/WeatherEvent.hpp"
+#include "controllers/world/WeatherController.hpp"
 #include "managers/AIManager.hpp"
+#include "managers/SaveGameManager.hpp"
+#include "world/WorldPopulation.hpp"
 #include "managers/BackgroundSimulationManager.hpp"
 #include "managers/CollisionManager.hpp"
 #include "managers/EntityDataManager.hpp"
@@ -42,6 +46,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <thread>
@@ -2760,6 +2765,105 @@ BOOST_AUTO_TEST_CASE(TestFoggySnapshotIgnoresWeatherParams) {
     BOOST_REQUIRE(eventMgr.changeWeather("Foggy", 1.0f, EventManager::DispatchMode::Immediate));
     aiMgr.update(0.016f);
     BOOST_CHECK_CLOSE(aiMgr.getEnvironmentSnapshot().detectionScale, 0.45f, 0.01);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_FIXTURE_TEST_SUITE(Slice29RestoreTests, AIManagerEDMFixture)
+
+BOOST_AUTO_TEST_CASE(TestRestoreFactionStanceKeepsHostileAndQuietTimer) {
+    auto& aiMgr = AIManager::Instance();
+    auto& gameTime = GameTimeManager::Instance();
+
+    aiMgr.setStance(2, 3, FactionStance::Hostile);
+    BOOST_REQUIRE(aiMgr.getStance(2, 3) == FactionStance::Hostile);
+    gameTime.update(1800.0f);
+
+    StanceSaveBlob captured;
+    aiMgr.captureFactionStances("generated_99", captured);
+    BOOST_CHECK_EQUAL(captured.cells[2][3], static_cast<uint8_t>(FactionStance::Hostile));
+    BOOST_CHECK_EQUAL(captured.recovery[2][3].armed, 1);
+
+    aiMgr.prepareForStateTransition();
+    BOOST_CHECK(aiMgr.getStance(2, 3) == FactionStance::Neutral);
+
+    float const savedHour = gameTime.getGameHour();
+    int const savedDay = gameTime.getGameDay();
+    float const savedTotal =
+        captured.recovery[2][3].lastDisturbGameTime + 1800.0f;
+
+    // Move the live clock so setGameDay/setGameHour would not reproduce savedTotal.
+    gameTime.setGameHour(23.0f);
+    BOOST_REQUIRE(std::abs(gameTime.getTotalGameTimeSeconds() - savedTotal) > 0.001f);
+
+    gameTime.restoreSessionClock(savedHour, savedDay, savedTotal);
+    BOOST_CHECK_CLOSE(gameTime.getTotalGameTimeSeconds(), savedTotal, 0.001f);
+    aiMgr.restoreFactionStances(captured, "generated_99");
+    BOOST_CHECK(aiMgr.getStance(2, 3) == FactionStance::Hostile);
+
+    gameTime.update(1800.0f);
+    aiMgr.tickFactionStanceRecovery();
+    aiMgr.update(0.016f);
+    BOOST_CHECK(aiMgr.getStance(2, 3) == FactionStance::Neutral);
+}
+
+BOOST_AUTO_TEST_CASE(TestRestoreFactionStanceMismatchLeavesResetTable) {
+    auto& aiMgr = AIManager::Instance();
+
+    aiMgr.setStance(2, 3, FactionStance::Hostile);
+    StanceSaveBlob captured;
+    aiMgr.captureFactionStances("generated_99", captured);
+
+    aiMgr.prepareForStateTransition();
+    aiMgr.restoreFactionStances(captured, "generated_99");
+    BOOST_REQUIRE(aiMgr.getStance(2, 3) == FactionStance::Hostile);
+
+    aiMgr.prepareForStateTransition();
+    aiMgr.restoreFactionStances(captured, "generated_other");
+    BOOST_CHECK(aiMgr.getStance(kMonsterFactionId, 0) == FactionStance::Hostile);
+    BOOST_CHECK(aiMgr.getStance(2, 3) == FactionStance::Neutral);
+}
+
+BOOST_AUTO_TEST_CASE(TestRestoreCurrentWeatherRainyFillsSnapshot) {
+    auto& aiMgr = AIManager::Instance();
+    auto& eventMgr = EventManager::Instance();
+    GameTimeManager::Instance().setGameHour(12.0f);
+
+    auto entity = AITestNPC::create(Vector2D(100.0f, 100.0f));
+    aiMgr.assignBehavior(entity->getHandle(), "Wander");
+
+    aiMgr.setCurrentWeather(WeatherType::Rainy);
+    BOOST_REQUIRE(eventMgr.changeWeather("Rainy", 1.0f, EventManager::DispatchMode::Immediate));
+    aiMgr.update(0.016f);
+
+    BOOST_CHECK(aiMgr.getCurrentWeather() == WeatherType::Rainy);
+    const auto& snap = aiMgr.getEnvironmentSnapshot();
+    BOOST_CHECK_CLOSE(snap.detectionScale, 0.80f, 0.01);
+    BOOST_CHECK_CLOSE(snap.moveSpeedScale, 0.90f, 0.01);
+    BOOST_CHECK_CLOSE(snap.cautionScale, 1.15f, 0.01);
+}
+
+BOOST_AUTO_TEST_CASE(TestWeatherControllerViewRestoreRainy) {
+    WeatherController view;
+    BOOST_CHECK(view.getCurrentWeather() == WeatherType::Clear);
+    view.setCurrentWeather(WeatherType::Rainy);
+    BOOST_CHECK(view.getCurrentWeather() == WeatherType::Rainy);
+
+    BOOST_REQUIRE(EventManager::Instance().changeWeather(
+        "Rainy", 1.0f, EventManager::DispatchMode::Immediate));
+    WeatherController fresh;
+    BOOST_CHECK(fresh.getCurrentWeather() == WeatherType::Clear);
+}
+
+BOOST_AUTO_TEST_CASE(TestRestorePlayerHealthHalf) {
+    Player player;
+    BOOST_CHECK_CLOSE(player.getHealth(), 100.0f, 0.001f);
+
+    HealthSaveBlob health;
+    health.hasPlayer = 1;
+    health.playerHealth = 50.0f;
+    VoidLight::restorePlayerHealth(health, player.getHandle());
+    BOOST_CHECK_CLOSE(player.getHealth(), 50.0f, 0.001f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

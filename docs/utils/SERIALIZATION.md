@@ -459,7 +459,7 @@ SaveGameManager creates binary save files with this structure:
    - Texture ID (length-prefixed string)
    - Current state (length-prefixed string)
    - Level ID (length-prefixed string)
-   - Discovery, standing, actor, world, and inventory tails: version rules and layout are in [SaveGameManager](../managers/SaveGameManager.md)
+   - Discovery, standing, actor, world, inventory, session, health, and stance tails: version rules and layout are in [SaveGameManager](../managers/SaveGameManager.md)
 
 ### Performance Benefits
 

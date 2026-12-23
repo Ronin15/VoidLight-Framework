@@ -201,6 +201,18 @@ public:
     void setGameDay(int day);
 
     /**
+     * @brief Write total game seconds. Invalid (non-finite or negative) is a no-op.
+     */
+    void setTotalGameTimeSeconds(float totalGameSeconds);
+
+    /**
+     * @brief Restore hour, day, and total seconds from a saved session.
+     *        Invalid hour, day, or total is a no-op. Season follows the restored
+     *        day. Stamps the weather-check hour to the restored hour.
+     */
+    void restoreSessionClock(float hour, int day, float totalGameSeconds);
+
+    /**
      * @brief Set sunrise and sunset hours
      * @param sunrise Hour when sun rises (0-23.999)
      * @param sunset Hour when sun sets (0-23.999)
