@@ -1695,7 +1695,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: `save_manager_tests`, `entity_data_manager_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Landed. Version-7 inventory tail, ordered EDM replace, capture and restore. Commit pending.
+Status: Complete. Version-7 inventory tail, ordered EDM replace, capture and restore. Committed as `765e7ef7`.
 
 ## Slice 29: Clocks, health, and stance
 
