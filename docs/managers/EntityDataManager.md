@@ -353,8 +353,8 @@ store assigns `m_nextActorId` (starts at 1). A nonzero id is stored for
 restore paths. Significance `1` is tracked (`isTrackedActor`). Significance
 other than 1 and a live duplicate id are rejected. A nonzero restore id is
 stored and advances `m_nextActorId` to at least `assignedId + 1`
-(`src/managers/EntityDataManager.cpp:3719-3731`). Slice 20 saves tracked
-identity in the version-5 actor tail; capture reads this sidecar, and
+(`src/managers/EntityDataManager.cpp:3837-3852`). Slice 20 saves tracked
+identity in the version-5 and later actor tail; capture reads this sidecar, and
 restore passes the saved spec into the factories
 ([World Population](../world/WorldPopulation.md),
 [SaveGameManager](SaveGameManager.md)). `createNPCWithRaceClass`,
@@ -534,6 +534,7 @@ std::unordered_map<ResourceHandle, int> getInventoryResources(uint32_t inventory
 InventorySlotData getInventorySlot(uint32_t inventoryIndex, size_t slotIndex) const;
 size_t getInventorySlots(uint32_t inventoryIndex, std::span<InventorySlotData> outSlots) const;
 bool swapInventorySlots(uint32_t inventoryIndex, size_t sourceSlot, size_t targetSlot);
+bool replaceInventorySlots(uint32_t inventoryIndex, std::span<const InventorySlotData> slots);
 ```
 
 Inventories are EDM-backed data, not legacy entity-owned inventory components. Containers auto-create inventories, merchants use EDM inventory indices, and world-tracked inventories register aggregate data with `WorldResourceManager`.
@@ -544,6 +545,7 @@ Inventory APIs are split by use case:
 - `getInventorySlot(...)` and `getInventorySlots(...)` expose ordered physical slot contents. Prefer the span-based bulk read for UI refreshes so callers take one inventory lock and reuse caller-owned storage.
 - `canAddToInventory(...)` is a non-mutating query that returns exactly what `addToInventory(...)` would return now. Both share the private `inventoryAddCapacityLocked` capacity rule: all inline slots count regardless of `maxSlots` (see `docs/review-non-issues.md`), overflow slots are read with `find()`. AI harvest commits use it as the capacity oracle before depletion. Inventory consumption (`Behaviors::consumeForHarvest`) calls the existing add, remove, quantity, slot, and `swapInventorySlots` APIs on the main thread; EDM does not choose what to shed and does not grow `NpcNeedData`.
 - `swapInventorySlots(...)` is a storage primitive only. It validates the inventory and slot indices, works across inline and overflow slots, preserves `usedSlots`, and marks the inventory dirty only when slot contents actually change.
+- `replaceInventorySlots(...)` is the ordered restore write. Main thread. It fails on an invalid index, an empty span, or `slots.size() > maxSlots`. It clears every physical slot, writes `slots[i]` into physical slot `i`, leaves the remaining slots empty when the span is shorter than `maxSlots`, recomputes `usedSlots`, and marks the inventory dirty. It does not stack, does not call `addToInventory`, and does not change `maxSlots` or world-tracked registration. Occupied slots keep the given handle and quantity. Restore writes saved slots through this API after the actor exists ([World Population](../world/WorldPopulation.md)). The version-7 inventory tail is in [SaveGameManager](SaveGameManager.md).
 
 Drag/drop, player policy, hotbar assignment, and UI feedback belong in `InventoryController`, not EDM.
 

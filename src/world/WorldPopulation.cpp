@@ -6,13 +6,17 @@
 #include "world/WorldPopulation.hpp"
 #include "ai/CreatureNeed.hpp"
 #include "core/Logger.hpp"
+#include "entities/Resource.hpp"
 #include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
+#include "managers/ResourceTemplateManager.hpp"
 #include "world/NpcSpawn.hpp"
 #include "world/WorldData.hpp"
 
 #include <algorithm>
+#include <array>
 #include <format>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -658,6 +662,182 @@ void restoreAnonymousHerds(const WorldSaveBlob& blob,
         }
         ai.restorePlayerCreatureScore(edmIndex, record.relationScore);
         inOutHandles.push_back(handle);
+    }
+}
+
+namespace {
+
+constexpr size_t INVENTORY_SAVE_SLOT_CAP = 20;
+
+void copyInventorySlots(uint32_t inventoryIndex,
+    std::vector<InventorySlotSaveRecord>& outSlots) {
+    outSlots.clear();
+    auto& edm = EntityDataManager::Instance();
+    if (!edm.isValidInventoryIndex(inventoryIndex)) {
+        return;
+    }
+
+    const uint16_t maxSlots = edm.getInventoryData(inventoryIndex).maxSlots;
+    const size_t slotCount = std::min(static_cast<size_t>(maxSlots), INVENTORY_SAVE_SLOT_CAP);
+    if (slotCount == 0) {
+        return;
+    }
+
+    std::array<InventorySlotData, INVENTORY_SAVE_SLOT_CAP> liveSlots{};
+    const size_t copied = edm.getInventorySlots(inventoryIndex,
+        std::span<InventorySlotData>(liveSlots.data(), slotCount));
+    outSlots.reserve(copied);
+    auto& templates = ResourceTemplateManager::Instance();
+    for (size_t i = 0; i < copied; ++i) {
+        InventorySlotSaveRecord slot{};
+        if (!liveSlots[i].isEmpty()) {
+            const ResourcePtr resource =
+                templates.getResourceTemplate(liveSlots[i].resourceHandle);
+            if (resource) {
+                slot.resourceId = resource->getId();
+                slot.quantity = liveSlots[i].quantity;
+            }
+        }
+        outSlots.push_back(std::move(slot));
+    }
+}
+
+void fillRestoredSlots(const std::vector<InventorySlotSaveRecord>& savedSlots,
+    std::array<InventorySlotData, INVENTORY_SAVE_SLOT_CAP>& outSlots,
+    size_t& outCount) {
+    outCount = std::min(savedSlots.size(), INVENTORY_SAVE_SLOT_CAP);
+    auto& templates = ResourceTemplateManager::Instance();
+    for (size_t i = 0; i < outCount; ++i) {
+        outSlots[i] = InventorySlotData{};
+        if (savedSlots[i].resourceId.empty() || savedSlots[i].quantity <= 0) {
+            continue;
+        }
+        const VoidLight::ResourceHandle handle =
+            templates.getHandleById(savedSlots[i].resourceId);
+        if (!handle.isValid()) {
+            continue;
+        }
+        outSlots[i].resourceHandle = handle;
+        outSlots[i].quantity = savedSlots[i].quantity;
+    }
+}
+
+[[nodiscard]] size_t findLiveTrackedActorIndex(uint32_t actorId) {
+    auto& edm = EntityDataManager::Instance();
+    const auto identities = edm.actorIdentitySidecar().dense();
+    const auto owners = edm.actorIdentitySidecar().owners();
+    for (size_t i = 0; i < identities.size(); ++i) {
+        if (identities[i].id != actorId) {
+            continue;
+        }
+        const size_t edmIndex = owners[i];
+        if (!edm.isTrackedActor(edmIndex)) {
+            continue;
+        }
+        const EntityHandle handle = edm.getHandle(edmIndex);
+        if (!handle.isValid() || edm.getIndex(handle) != edmIndex) {
+            continue;
+        }
+        return edmIndex;
+    }
+    return SIZE_MAX;
+}
+
+} // namespace
+
+void captureInventories(const std::string& worldId, uint32_t playerInventoryIndex,
+    InventorySaveBlob& out) {
+    out.worldId = worldId;
+    out.blockVersion = 1;
+    out.hasPlayer = 0;
+    out.playerSlots.clear();
+    out.records.clear();
+
+    auto& edm = EntityDataManager::Instance();
+    if (edm.isValidInventoryIndex(playerInventoryIndex)) {
+        out.hasPlayer = 1;
+        copyInventorySlots(playerInventoryIndex, out.playerSlots);
+    }
+
+    const auto identities = edm.actorIdentitySidecar().dense();
+    const auto owners = edm.actorIdentitySidecar().owners();
+    out.records.reserve(std::min(identities.size(), static_cast<size_t>(256)));
+
+    for (size_t i = 0; i < identities.size(); ++i) {
+        if (out.records.size() >= 256) {
+            break;
+        }
+        const size_t edmIndex = owners[i];
+        if (!edm.isTrackedActor(edmIndex)) {
+            continue;
+        }
+        const EntityHandle handle = edm.getHandle(edmIndex);
+        if (!handle.isValid() || edm.getIndex(handle) != edmIndex) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(edmIndex).isAlive()) {
+            continue;
+        }
+
+        const CharacterData& character = edm.getCharacterDataByIndex(edmIndex);
+        if (!edm.isValidInventoryIndex(character.inventoryIndex)) {
+            continue;
+        }
+
+        InventoryActorSaveRecord record{};
+        record.actorId = identities[i].id;
+        copyInventorySlots(character.inventoryIndex, record.slots);
+        if (record.slots.empty()) {
+            continue;
+        }
+        out.records.push_back(std::move(record));
+    }
+}
+
+void restoreTrackedInventories(const InventorySaveBlob& blob,
+    const std::string& currentWorldId) {
+    if (blob.worldId.empty() || blob.worldId != currentWorldId) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    std::array<InventorySlotData, INVENTORY_SAVE_SLOT_CAP> restored{};
+    for (const InventoryActorSaveRecord& record : blob.records) {
+        const size_t edmIndex = findLiveTrackedActorIndex(record.actorId);
+        if (edmIndex == SIZE_MAX) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(edmIndex).isAlive()) {
+            continue;
+        }
+        const CharacterData& character = edm.getCharacterDataByIndex(edmIndex);
+        size_t slotCount = 0;
+        fillRestoredSlots(record.slots, restored, slotCount);
+        if (slotCount == 0) {
+            continue;
+        }
+        if (!edm.replaceInventorySlots(character.inventoryIndex,
+                std::span<const InventorySlotData>(restored.data(), slotCount))) {
+            continue;
+        }
+    }
+}
+
+void restorePlayerInventory(const InventorySaveBlob& blob,
+    const std::string& currentWorldId, uint32_t playerInventoryIndex) {
+    if (blob.worldId.empty() || blob.worldId != currentWorldId || blob.hasPlayer == 0) {
+        return;
+    }
+
+    std::array<InventorySlotData, INVENTORY_SAVE_SLOT_CAP> restored{};
+    size_t slotCount = 0;
+    fillRestoredSlots(blob.playerSlots, restored, slotCount);
+    if (slotCount == 0) {
+        return;
+    }
+    if (!EntityDataManager::Instance().replaceInventorySlots(playerInventoryIndex,
+            std::span<const InventorySlotData>(restored.data(), slotCount))) {
+        return;
     }
 }
 

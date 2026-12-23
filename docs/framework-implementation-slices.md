@@ -1680,22 +1680,22 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: inventory-tail layout and the restore order
-- [ ] Player inventory returns with the same slots
-- [ ] A tracked merchant returns with the saved stock
-- [ ] An older slot still loads and seeds starting items
-- [ ] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/managers/EntityDataManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: inventory-tail layout and the restore order
+- [x] Player inventory returns with the same slots
+- [x] A tracked merchant returns with the saved stock
+- [x] An older slot still loads and seeds starting items
+- [x] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/managers/EntityDataManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Trade away a merchant stack, save, load: that stack stays gone
-- [ ] The player pack returns the saved items
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `save_manager_tests`, `entity_data_manager_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Trade away a merchant stack, save, load: that stack stays gone
+- [x] The player pack returns the saved items
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `save_manager_tests`, `entity_data_manager_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Landed. Version-7 inventory tail, ordered EDM replace, capture and restore. Commit pending.
 
 ## Slice 29: Clocks, health, and stance
 
@@ -1745,7 +1745,7 @@ Current foundation:
 
 - `SaveGameManager` can write and read the slot. No production caller uses the blob overloads.
 - `PauseState` has Resume, Settings, and Main Menu. Pause is an overlay. `LoadingState` always calls `loadNewWorld`.
-- `docs/world/WorldPopulation.md` records the matching test restore order: 6-arg load, `loadWorld` with `populate = false`, restore discovery, harvest, tracked actors, and herds, populate with restored handles and `matchingWorldRestore = true`, create the player, restore standing. An older slot still uses `matchingWorldRestore = false`.
+- `docs/world/WorldPopulation.md` records the matching test restore order: 7-arg load, `loadWorld` with `populate = false`, restore discovery, harvest, tracked actors, tracked inventories, and herds, populate with restored handles and `matchingWorldRestore = true`, create the player, `initializeInventory`, restore the player pack, restore standing. An older slot still uses `matchingWorldRestore = false`.
 - `GamePlayState::enter()` always builds a new player at the first settlement and always spawns the starter chest (`src/gameStates/GamePlayState.cpp:90-104`).
 
 Architecture notes:

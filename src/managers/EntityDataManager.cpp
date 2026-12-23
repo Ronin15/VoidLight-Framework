@@ -26,6 +26,7 @@ using VoidLight::JsonValue;
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string_view>
 
 static_assert(PlayerFactionStanding::FACTION_COUNT == kFactionStanceRowSize,
@@ -3484,6 +3485,59 @@ bool EntityDataManager::swapInventorySlots(uint32_t inventoryIndex,
     }
 
     std::swap(source->get(), target->get());
+    inv.flags |= InventoryData::FLAG_DIRTY;
+    return true;
+}
+
+bool EntityDataManager::replaceInventorySlots(uint32_t inventoryIndex,
+    std::span<const InventorySlotData> slots) {
+    std::lock_guard<std::mutex> lock(m_inventoryMutex);
+
+    if (!isValidInventoryIndexLocked(inventoryIndex) || slots.empty()) {
+        return false;
+    }
+
+    auto& inv = m_inventoryData[inventoryIndex];
+    if (slots.size() > inv.maxSlots) {
+        return false;
+    }
+
+    std::optional<std::reference_wrapper<InventoryOverflow>> overflow;
+    if (inv.needsOverflow()) {
+        if (inv.overflowId == 0) {
+            return false;
+        }
+
+        const auto it = m_inventoryOverflow.find(inv.overflowId);
+        if (it == m_inventoryOverflow.end() ||
+            it->second.extraSlots.size() !=
+                inv.maxSlots - InventoryData::INLINE_SLOT_COUNT) {
+            return false;
+        }
+        overflow = std::ref(it->second);
+    }
+
+    for (size_t i = 0; i < inv.maxSlots; ++i) {
+        auto slot = getInventorySlotRef(inv, overflow, i);
+        if (!slot.has_value()) {
+            return false;
+        }
+        slot->get().clear();
+    }
+
+    uint16_t usedSlots = 0;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        auto slot = getInventorySlotRef(inv, overflow, i);
+        if (!slot.has_value()) {
+            return false;
+        }
+        slot->get() = slots[i];
+        if (!slots[i].isEmpty()) {
+            ++usedSlots;
+        }
+    }
+
+    inv.usedSlots = usedSlots;
     inv.flags |= InventoryData::FLAG_DIRTY;
     return true;
 }

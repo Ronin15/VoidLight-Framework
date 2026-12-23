@@ -32,6 +32,36 @@ constexpr uint32_t WORLD_BLOCK_VERSION = 1;
 constexpr uint32_t HERD_RECORD_VERSION = 1;
 constexpr uint32_t MIN_HARVEST_RESOURCE_ID_LENGTH = 1;
 constexpr uint32_t MAX_HARVEST_RESOURCE_ID_LENGTH = 64;
+constexpr uint32_t MAX_INVENTORY_SAVE_RECORDS = 256;
+constexpr uint16_t MIN_INVENTORY_SLOT_COUNT = 1;
+constexpr uint16_t MAX_INVENTORY_SLOT_COUNT = 20;
+constexpr uint32_t INVENTORY_BLOCK_VERSION = 1;
+constexpr uint32_t MIN_INVENTORY_RESOURCE_ID_LENGTH = 1;
+constexpr uint32_t MAX_INVENTORY_RESOURCE_ID_LENGTH = 64;
+
+[[nodiscard]] bool inventorySlotIsValid(const InventorySlotSaveRecord& slot) {
+    if (slot.resourceId.empty()) {
+        return slot.quantity == 0;
+    }
+    if (slot.resourceId.size() < MIN_INVENTORY_RESOURCE_ID_LENGTH ||
+        slot.resourceId.size() > MAX_INVENTORY_RESOURCE_ID_LENGTH) {
+        return false;
+    }
+    return slot.quantity > 0;
+}
+
+[[nodiscard]] bool inventorySlotsAreValid(const std::vector<InventorySlotSaveRecord>& slots) {
+    if (slots.size() < MIN_INVENTORY_SLOT_COUNT ||
+        slots.size() > MAX_INVENTORY_SLOT_COUNT) {
+        return false;
+    }
+    for (const InventorySlotSaveRecord& slot : slots) {
+        if (!inventorySlotIsValid(slot)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 [[nodiscard]] bool remainingRespawnIsValid(float remaining) {
     return std::isfinite(remaining) && remaining >= 0.0f;
@@ -92,6 +122,14 @@ bool SaveGameManager::save(const std::string& saveFileName,
     const Player& player, const DiscoverySaveBlob& discovery,
     const PlayerStandingSaveBlob& standing, const TrackedActorSaveBlob& actors,
     const WorldSaveBlob& world) {
+    return save(saveFileName, player, discovery, standing, actors, world,
+        InventorySaveBlob{});
+}
+
+bool SaveGameManager::save(const std::string& saveFileName,
+    const Player& player, const DiscoverySaveBlob& discovery,
+    const PlayerStandingSaveBlob& standing, const TrackedActorSaveBlob& actors,
+    const WorldSaveBlob& world, const InventorySaveBlob& inventories) {
     if (discovery.bytes.size() > 65536) {
         SAVEGAME_ERROR("Discovery blob exceeds 65536 bytes");
         return false;
@@ -452,6 +490,121 @@ bool SaveGameManager::save(const std::string& saveFileName,
             }
         }
 
+        const bool emptyInventory = inventories.worldId.empty();
+        if (!emptyInventory) {
+            if (inventories.blockVersion != INVENTORY_BLOCK_VERSION) {
+                SAVEGAME_ERROR(std::format("Inventory block version must be {}, got {}",
+                    INVENTORY_BLOCK_VERSION, inventories.blockVersion));
+                file.close();
+                return false;
+            }
+            if (inventories.hasPlayer != 0 && inventories.hasPlayer != 1) {
+                SAVEGAME_ERROR(std::format("Inventory hasPlayer must be 0 or 1, got {}",
+                    inventories.hasPlayer));
+                file.close();
+                return false;
+            }
+            if (inventories.hasPlayer == 1 &&
+                !inventorySlotsAreValid(inventories.playerSlots)) {
+                SAVEGAME_ERROR("Player inventory slots are invalid");
+                file.close();
+                return false;
+            }
+            if (inventories.records.size() > MAX_INVENTORY_SAVE_RECORDS) {
+                SAVEGAME_ERROR(std::format("Inventory record count exceeds {}, got {}",
+                    MAX_INVENTORY_SAVE_RECORDS, inventories.records.size()));
+                file.close();
+                return false;
+            }
+            std::unordered_set<uint32_t> seenInventoryIds;
+            seenInventoryIds.reserve(inventories.records.size());
+            for (const InventoryActorSaveRecord& record : inventories.records) {
+                if (record.actorId == 0) {
+                    SAVEGAME_ERROR("Inventory actor id must be nonzero");
+                    file.close();
+                    return false;
+                }
+                if (!inventorySlotsAreValid(record.slots)) {
+                    SAVEGAME_ERROR(std::format("Inventory slots for actor {} are invalid",
+                        record.actorId));
+                    file.close();
+                    return false;
+                }
+                if (!seenInventoryIds.insert(record.actorId).second) {
+                    SAVEGAME_ERROR(std::format("Duplicate inventory actor id {}",
+                        record.actorId));
+                    file.close();
+                    return false;
+                }
+            }
+        }
+
+        if (!writer.writeString(inventories.worldId)) {
+            SAVEGAME_ERROR("Failed to write inventory world id");
+            file.close();
+            return false;
+        }
+        const uint32_t inventoryBlockVersion =
+            emptyInventory ? INVENTORY_BLOCK_VERSION : inventories.blockVersion;
+        if (!writer.write(inventoryBlockVersion)) {
+            SAVEGAME_ERROR("Failed to write inventory block version");
+            file.close();
+            return false;
+        }
+        const uint8_t hasPlayer = emptyInventory ? 0 : inventories.hasPlayer;
+        if (!writer.write(hasPlayer)) {
+            SAVEGAME_ERROR("Failed to write inventory hasPlayer");
+            file.close();
+            return false;
+        }
+        if (hasPlayer == 1) {
+            const uint16_t playerSlotCount =
+                static_cast<uint16_t>(inventories.playerSlots.size());
+            if (!writer.write(playerSlotCount)) {
+                SAVEGAME_ERROR("Failed to write player inventory slot count");
+                file.close();
+                return false;
+            }
+            for (const InventorySlotSaveRecord& slot : inventories.playerSlots) {
+                if (!writer.writeString(slot.resourceId) || !writer.write(slot.quantity)) {
+                    SAVEGAME_ERROR("Failed to write player inventory slot");
+                    file.close();
+                    return false;
+                }
+            }
+        }
+        const uint32_t inventoryRecordCount = emptyInventory
+            ? 0
+            : static_cast<uint32_t>(inventories.records.size());
+        if (!writer.write(inventoryRecordCount)) {
+            SAVEGAME_ERROR("Failed to write inventory record count");
+            file.close();
+            return false;
+        }
+        if (!emptyInventory) {
+            for (const InventoryActorSaveRecord& record : inventories.records) {
+                if (!writer.write(record.actorId)) {
+                    SAVEGAME_ERROR("Failed to write inventory actor id");
+                    file.close();
+                    return false;
+                }
+                const uint16_t slotCount = static_cast<uint16_t>(record.slots.size());
+                if (!writer.write(slotCount)) {
+                    SAVEGAME_ERROR("Failed to write inventory slot count");
+                    file.close();
+                    return false;
+                }
+                for (const InventorySlotSaveRecord& slot : record.slots) {
+                    if (!writer.writeString(slot.resourceId) ||
+                        !writer.write(slot.quantity)) {
+                        SAVEGAME_ERROR("Failed to write inventory slot");
+                        file.close();
+                        return false;
+                    }
+                }
+            }
+        }
+
         // End of data section - calculate data size
         std::streampos dataEnd = file.tellp();
         uint32_t dataSize = static_cast<uint32_t>(dataEnd - dataStart);
@@ -493,13 +646,21 @@ bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
 bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
     const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
     const TrackedActorSaveBlob& actors, const WorldSaveBlob& world) {
+    return saveToSlot(slotNumber, player, discovery, standing, actors, world,
+        InventorySaveBlob{});
+}
+
+bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
+    const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+    const TrackedActorSaveBlob& actors, const WorldSaveBlob& world,
+    const InventorySaveBlob& inventories) {
     if (slotNumber < 1) {
         SAVEGAME_ERROR(std::format("Invalid slot number: {}", slotNumber));
         return false;
     }
 
     std::string fileName = getSlotFileName(slotNumber);
-    return save(fileName, player, discovery, standing, actors, world);
+    return save(fileName, player, discovery, standing, actors, world, inventories);
 }
 
 bool SaveGameManager::load(const std::string& saveFileName, Player& player) const {
@@ -531,10 +692,19 @@ bool SaveGameManager::load(const std::string& saveFileName,
     Player& player, DiscoverySaveBlob& discovery,
     PlayerStandingSaveBlob& standing, TrackedActorSaveBlob& actors,
     WorldSaveBlob& world) const {
+    InventorySaveBlob ignored;
+    return load(saveFileName, player, discovery, standing, actors, world, ignored);
+}
+
+bool SaveGameManager::load(const std::string& saveFileName,
+    Player& player, DiscoverySaveBlob& discovery,
+    PlayerStandingSaveBlob& standing, TrackedActorSaveBlob& actors,
+    WorldSaveBlob& world, InventorySaveBlob& inventories) const {
     discovery = DiscoverySaveBlob{};
     standing = PlayerStandingSaveBlob{};
     actors = TrackedActorSaveBlob{};
     world = WorldSaveBlob{};
+    inventories = InventorySaveBlob{};
     // No need for null check with references - they're always valid
 
     // Check if the file exists
@@ -561,7 +731,8 @@ bool SaveGameManager::load(const std::string& saveFileName,
         }
 
         if (header.version != 1 && header.version != 2 && header.version != 3 &&
-            header.version != 4 && header.version != 5 && header.version != 6) {
+            header.version != 4 && header.version != 5 && header.version != 6 &&
+            header.version != 7) {
             SAVEGAME_ERROR(std::format("Unsupported save version: {}", header.version));
             file.close();
             return false;
@@ -925,6 +1096,135 @@ bool SaveGameManager::load(const std::string& saveFileName,
             }
         }
 
+        if (header.version >= 7) {
+            if (!reader.readString(inventories.worldId)) {
+                SAVEGAME_ERROR("Error reading inventory world id");
+                file.close();
+                return false;
+            }
+            if (!reader.read(inventories.blockVersion)) {
+                SAVEGAME_ERROR("Error reading inventory block version");
+                file.close();
+                return false;
+            }
+            if (inventories.blockVersion != INVENTORY_BLOCK_VERSION) {
+                SAVEGAME_ERROR(std::format("Unsupported inventory block version: {}",
+                    inventories.blockVersion));
+                file.close();
+                return false;
+            }
+            if (!reader.read(inventories.hasPlayer)) {
+                SAVEGAME_ERROR("Error reading inventory hasPlayer");
+                file.close();
+                return false;
+            }
+            if (inventories.hasPlayer != 0 && inventories.hasPlayer != 1) {
+                SAVEGAME_ERROR(std::format("Inventory hasPlayer must be 0 or 1, got {}",
+                    inventories.hasPlayer));
+                file.close();
+                return false;
+            }
+            if (inventories.hasPlayer == 1) {
+                uint16_t playerSlotCount = 0;
+                if (!reader.read(playerSlotCount)) {
+                    SAVEGAME_ERROR("Error reading player inventory slot count");
+                    file.close();
+                    return false;
+                }
+                if (playerSlotCount < MIN_INVENTORY_SLOT_COUNT ||
+                    playerSlotCount > MAX_INVENTORY_SLOT_COUNT) {
+                    SAVEGAME_ERROR(std::format(
+                        "Player inventory slot count must be {}-{}, got {}",
+                        MIN_INVENTORY_SLOT_COUNT, MAX_INVENTORY_SLOT_COUNT,
+                        playerSlotCount));
+                    file.close();
+                    return false;
+                }
+                inventories.playerSlots.reserve(playerSlotCount);
+                for (uint16_t i = 0; i < playerSlotCount; ++i) {
+                    InventorySlotSaveRecord slot{};
+                    if (!reader.readString(slot.resourceId) ||
+                        !reader.read(slot.quantity)) {
+                        SAVEGAME_ERROR("Error reading player inventory slot");
+                        file.close();
+                        return false;
+                    }
+                    if (!inventorySlotIsValid(slot)) {
+                        SAVEGAME_ERROR("Player inventory slot is invalid");
+                        file.close();
+                        return false;
+                    }
+                    inventories.playerSlots.push_back(std::move(slot));
+                }
+            }
+            uint32_t inventoryRecordCount = 0;
+            if (!reader.read(inventoryRecordCount)) {
+                SAVEGAME_ERROR("Error reading inventory record count");
+                file.close();
+                return false;
+            }
+            if (inventoryRecordCount > MAX_INVENTORY_SAVE_RECORDS) {
+                SAVEGAME_ERROR(std::format("Inventory record count exceeds {}, got {}",
+                    MAX_INVENTORY_SAVE_RECORDS, inventoryRecordCount));
+                file.close();
+                return false;
+            }
+            inventories.records.reserve(inventoryRecordCount);
+            std::unordered_set<uint32_t> seenInventoryIds;
+            seenInventoryIds.reserve(inventoryRecordCount);
+            for (uint32_t i = 0; i < inventoryRecordCount; ++i) {
+                InventoryActorSaveRecord record{};
+                if (!reader.read(record.actorId)) {
+                    SAVEGAME_ERROR("Error reading inventory actor id");
+                    file.close();
+                    return false;
+                }
+                if (record.actorId == 0) {
+                    SAVEGAME_ERROR("Inventory actor id must be nonzero");
+                    file.close();
+                    return false;
+                }
+                if (!seenInventoryIds.insert(record.actorId).second) {
+                    SAVEGAME_ERROR(std::format("Duplicate inventory actor id {}",
+                        record.actorId));
+                    file.close();
+                    return false;
+                }
+                uint16_t slotCount = 0;
+                if (!reader.read(slotCount)) {
+                    SAVEGAME_ERROR("Error reading inventory slot count");
+                    file.close();
+                    return false;
+                }
+                if (slotCount < MIN_INVENTORY_SLOT_COUNT ||
+                    slotCount > MAX_INVENTORY_SLOT_COUNT) {
+                    SAVEGAME_ERROR(std::format(
+                        "Inventory slot count must be {}-{}, got {}",
+                        MIN_INVENTORY_SLOT_COUNT, MAX_INVENTORY_SLOT_COUNT,
+                        slotCount));
+                    file.close();
+                    return false;
+                }
+                record.slots.reserve(slotCount);
+                for (uint16_t slotIndex = 0; slotIndex < slotCount; ++slotIndex) {
+                    InventorySlotSaveRecord slot{};
+                    if (!reader.readString(slot.resourceId) ||
+                        !reader.read(slot.quantity)) {
+                        SAVEGAME_ERROR("Error reading inventory slot");
+                        file.close();
+                        return false;
+                    }
+                    if (!inventorySlotIsValid(slot)) {
+                        SAVEGAME_ERROR("Inventory slot is invalid");
+                        file.close();
+                        return false;
+                    }
+                    record.slots.push_back(std::move(slot));
+                }
+                inventories.records.push_back(std::move(record));
+            }
+        }
+
         // Apply player fields only after the full slot has been read.
         player.setVelocity(Vector2D(0, 0)); // Reset velocity
         player.setPosition(position);
@@ -967,13 +1267,22 @@ bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
 bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
     DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing,
     TrackedActorSaveBlob& actors, WorldSaveBlob& world) const {
+    InventorySaveBlob ignored;
+    return loadFromSlot(slotNumber, player, discovery, standing, actors, world,
+        ignored);
+}
+
+bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
+    DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing,
+    TrackedActorSaveBlob& actors, WorldSaveBlob& world,
+    InventorySaveBlob& inventories) const {
     if (slotNumber < 1) {
         SAVEGAME_ERROR(std::format("Invalid slot number: {}", slotNumber));
         return false;
     }
 
     std::string fileName = getSlotFileName(slotNumber);
-    return load(fileName, player, discovery, standing, actors, world);
+    return load(fileName, player, discovery, standing, actors, world, inventories);
 }
 
 bool SaveGameManager::deleteSave(const std::string& saveFileName) const {
@@ -1265,7 +1574,7 @@ bool SaveGameManager::writeHeader(std::ofstream& file,
     // Initialize signature using the same constant
     std::memcpy(header.signature, SAVE_SIGNATURE,
         SAVE_SIGNATURE_SIZE);
-    header.version = 6;
+    header.version = 7;
     header.timestamp =
         std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     header.dataSize = dataSize;

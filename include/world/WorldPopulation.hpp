@@ -45,6 +45,22 @@ void restoreAnonymousHerds(const WorldSaveBlob& blob,
     const std::string& currentWorldId,
     std::vector<EntityHandle>& inOutHandles);
 
+// Main thread. Reuses the caller blob. Walks the player pack and living
+// tracked inventories. Anonymous creatures, dead tracked records, and
+// container inventories are omitted.
+void captureInventories(const std::string& worldId, uint32_t playerInventoryIndex,
+    InventorySaveBlob& out);
+
+// Main thread, after restoreTrackedActors. Empty blob.worldId or a mismatch
+// with currentWorldId restores nothing.
+void restoreTrackedInventories(const InventorySaveBlob& blob,
+    const std::string& currentWorldId);
+
+// Main thread, after Player::initializeInventory. Empty worldId, mismatch, or
+// hasPlayer == 0 leaves the starter seed.
+void restorePlayerInventory(const InventorySaveBlob& blob,
+    const std::string& currentWorldId, uint32_t playerInventoryIndex);
+
 }
 
 #endif

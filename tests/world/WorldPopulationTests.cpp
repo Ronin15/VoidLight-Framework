@@ -9,6 +9,7 @@
 #include "ai/BehaviorConfig.hpp"
 #include "ai/BehaviorExecutors.hpp"
 #include "ai/FactionStance.hpp"
+#include "controllers/social/SocialController.hpp"
 #include "core/ThreadSystem.hpp"
 #include "entities/Player.hpp"
 #include "events/EntityEvents.hpp"
@@ -30,6 +31,7 @@
 #include "world/WorldData.hpp"
 #include "world/WorldPopulation.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <ctime>
@@ -130,6 +132,12 @@ struct WorldPopulationFixture {
             std::filesystem::remove("tests/test_data/game_saves/slice27_mismatch.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice27_deadwolf.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice27_alldead.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice28_trade.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice28_player.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice28_older.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice28_mismatch.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice28_herd.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice28_stock.dat");
         } catch (...) {}
         WorldManager::Instance().clean();
         WorldResourceManager::Instance().clean();
@@ -1772,12 +1780,154 @@ void fillWorldSaveBlob(WorldSaveBlob& blob) {
 }
 
 void matchingWorldRestore(const WorldSaveBlob& world, const TrackedActorSaveBlob& actors,
-    std::vector<EntityHandle>& handles) {
+    const InventorySaveBlob& inventories, std::vector<EntityHandle>& handles) {
     auto& worldMgr = WorldManager::Instance();
     VoidLight::HarvestRespawn::restoreWorldHarvest(world, worldMgr.getCurrentWorldId());
     restoreTrackedActors(actors, worldMgr.getCurrentWorldId(), handles);
+    restoreTrackedInventories(inventories, worldMgr.getCurrentWorldId());
     restoreAnonymousHerds(world, worldMgr.getCurrentWorldId(), handles);
     worldMgr.populateWorldEntities(handles, true);
+}
+
+[[nodiscard]] EntityHandle findTrackedMerchant() {
+    auto& edm = EntityDataManager::Instance();
+    EntityHandle fallback{};
+    for (const auto& npc : collectNpcs()) {
+        if (!npc.merchant) {
+            continue;
+        }
+        const size_t idx = edm.getIndex(npc.handle);
+        if (idx == SIZE_MAX || !edm.isTrackedActor(idx)) {
+            continue;
+        }
+        const std::string_view className =
+            edm.getClassName(edm.getCharacterDataByIndex(idx).subtypeId);
+        if (className == "GeneralMerchant") {
+            return npc.handle;
+        }
+        if (!fallback.isValid()) {
+            fallback = npc.handle;
+        }
+    }
+    return fallback;
+}
+
+[[nodiscard]] int inventoryQuantityById(uint32_t inventoryIndex, const std::string& resourceId) {
+    const auto handle = ResourceTemplateManager::Instance().getHandleById(resourceId);
+    if (!handle.isValid()) {
+        return 0;
+    }
+    return EntityDataManager::Instance().getInventoryQuantity(inventoryIndex, handle);
+}
+
+void writeVersion6WorldSlot(const std::string& fileName, const Player& player,
+    const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+    const TrackedActorSaveBlob& actors, const WorldSaveBlob& world) {
+    const std::string fullPath = "tests/test_data/game_saves/" + fileName;
+    std::filesystem::create_directories("tests/test_data/game_saves");
+    std::ofstream file(fullPath, std::ios::binary | std::ios::out);
+    BOOST_REQUIRE(file.is_open());
+    file.seekp(sizeof(SaveGameHeader));
+    const std::streampos dataStart = file.tellp();
+    BinarySerial::Writer writer(file);
+    BOOST_REQUIRE(writer.writeSerializable(player.getPosition()));
+    BOOST_REQUIRE(writer.writeString(player.getTextureID()));
+    BOOST_REQUIRE(writer.writeString(player.getCurrentStateName()));
+    BOOST_REQUIRE(writer.writeString("current_level_id"));
+    BOOST_REQUIRE(writer.writeString(discovery.worldId));
+    BOOST_REQUIRE(writer.write(discovery.chunksX));
+    BOOST_REQUIRE(writer.write(discovery.chunksY));
+    const uint32_t byteCount = static_cast<uint32_t>(discovery.bytes.size());
+    BOOST_REQUIRE(writer.write(byteCount));
+    if (byteCount > 0) {
+        file.write(reinterpret_cast<const char*>(discovery.bytes.data()),
+            static_cast<std::streamsize>(byteCount));
+        BOOST_REQUIRE(file.good());
+    }
+    BOOST_REQUIRE(writer.writeString(standing.worldId));
+    const uint8_t scoreCount = static_cast<uint8_t>(standing.scores.size());
+    BOOST_REQUIRE(writer.write(scoreCount));
+    for (int8_t score : standing.scores) {
+        BOOST_REQUIRE(writer.write(score));
+    }
+    BOOST_REQUIRE(writer.writeString(actors.worldId));
+    const uint32_t recordCount = static_cast<uint32_t>(actors.records.size());
+    BOOST_REQUIRE(writer.write(recordCount));
+    for (const TrackedActorSaveRecord& record : actors.records) {
+        BOOST_REQUIRE(writer.write(record.id));
+        BOOST_REQUIRE(writer.write(record.nameLength));
+        if (record.nameLength > 0) {
+            file.write(record.name.data(), static_cast<std::streamsize>(record.nameLength));
+            BOOST_REQUIRE(file.good());
+        }
+        BOOST_REQUIRE(writer.write(record.category));
+        BOOST_REQUIRE(writer.write(record.typeId));
+        BOOST_REQUIRE(writer.write(record.subtypeId));
+        BOOST_REQUIRE(writer.write(record.faction));
+        BOOST_REQUIRE(writer.write(record.posX));
+        BOOST_REQUIRE(writer.write(record.posY));
+        BOOST_REQUIRE(writer.write(record.relationScore));
+        BOOST_REQUIRE(writer.write(record.hasNeed));
+        if (record.hasNeed == 1) {
+            BOOST_REQUIRE(writer.write(record.needPressure));
+        }
+        BOOST_REQUIRE(writer.write(record.dead));
+    }
+    BOOST_REQUIRE(writer.writeString(world.worldId));
+    BOOST_REQUIRE(writer.write(world.blockVersion));
+    const int32_t width = static_cast<int32_t>(world.config.width);
+    const int32_t height = static_cast<int32_t>(world.config.height);
+    const int32_t seed = static_cast<int32_t>(world.config.seed);
+    BOOST_REQUIRE(writer.write(width));
+    BOOST_REQUIRE(writer.write(height));
+    BOOST_REQUIRE(writer.write(seed));
+    BOOST_REQUIRE(writer.write(world.config.elevationFrequency));
+    BOOST_REQUIRE(writer.write(world.config.humidityFrequency));
+    BOOST_REQUIRE(writer.write(world.config.waterLevel));
+    BOOST_REQUIRE(writer.write(world.config.mountainLevel));
+    const uint8_t populate = world.config.populate ? 1 : 0;
+    BOOST_REQUIRE(writer.write(populate));
+    const uint32_t harvestableCount = static_cast<uint32_t>(world.harvestables.size());
+    BOOST_REQUIRE(writer.write(harvestableCount));
+    for (const HarvestableDepletionSaveRecord& record : world.harvestables) {
+        BOOST_REQUIRE(writer.write(record.tileX));
+        BOOST_REQUIRE(writer.write(record.tileY));
+        BOOST_REQUIRE(writer.write(record.harvestType));
+        BOOST_REQUIRE(writer.writeString(record.resourceId));
+        BOOST_REQUIRE(writer.write(record.remainingRespawn));
+    }
+    const uint32_t scarceCount = static_cast<uint32_t>(world.scarceCells.size());
+    BOOST_REQUIRE(writer.write(scarceCount));
+    for (const ScarceCellSaveRecord& cell : world.scarceCells) {
+        BOOST_REQUIRE(writer.write(cell.cellX));
+        BOOST_REQUIRE(writer.write(cell.cellY));
+        BOOST_REQUIRE(writer.write(cell.centerX));
+        BOOST_REQUIRE(writer.write(cell.centerY));
+    }
+    BOOST_REQUIRE(writer.write(world.herdRecordVersion));
+    const uint32_t herdCount = static_cast<uint32_t>(world.herds.size());
+    BOOST_REQUIRE(writer.write(herdCount));
+    for (const AnonymousHerdSaveRecord& record : world.herds) {
+        BOOST_REQUIRE(writer.write(record.typeId));
+        BOOST_REQUIRE(writer.write(record.subtypeId));
+        BOOST_REQUIRE(writer.write(record.posX));
+        BOOST_REQUIRE(writer.write(record.posY));
+        BOOST_REQUIRE(writer.write(record.relationScore));
+        for (uint8_t reserved : record.reserved) {
+            BOOST_REQUIRE(writer.write(reserved));
+        }
+    }
+    const std::streampos dataEnd = file.tellp();
+    const uint32_t dataSize = static_cast<uint32_t>(dataEnd - dataStart);
+    file.seekp(0);
+    SaveGameHeader header{};
+    const char signature[9] = {'F', 'O', 'R', 'G', 'E', 'S', 'A', 'V', 'E'};
+    std::memcpy(header.signature, signature, 9);
+    header.version = 6;
+    header.timestamp = std::time(nullptr);
+    header.dataSize = dataSize;
+    file.write(reinterpret_cast<const char*>(&header), sizeof(SaveGameHeader));
+    BOOST_REQUIRE(file.good());
 }
 
 BOOST_AUTO_TEST_CASE(TestMatchingWorldRestoreReturnsAnonymousDeerWithoutDuplicate) {
@@ -1832,7 +1982,7 @@ BOOST_AUTO_TEST_CASE(TestMatchingWorldRestoreReturnsAnonymousDeerWithoutDuplicat
     BOOST_REQUIRE(saves.load("slice27_herd.dat", loaded, loadedDiscovery, loadedStanding,
         loadedActors, loadedWorld));
     std::vector<EntityHandle> handles;
-    matchingWorldRestore(loadedWorld, loadedActors, handles);
+    matchingWorldRestore(loadedWorld, loadedActors, InventorySaveBlob{}, handles);
 
     BOOST_CHECK_EQUAL(edm.getIndex(deer), SIZE_MAX);
     BOOST_CHECK_EQUAL(countLiveAnonymousDeerAt(savedPos), 1u);
@@ -1905,7 +2055,7 @@ BOOST_AUTO_TEST_CASE(TestDeadHerdAnimalStaysGone) {
     BOOST_REQUIRE(saves.load("slice27_deadherd.dat", loaded, loadedDiscovery, loadedStanding,
         loadedActors, loadedWorld));
     std::vector<EntityHandle> handles;
-    matchingWorldRestore(loadedWorld, loadedActors, handles);
+    matchingWorldRestore(loadedWorld, loadedActors, InventorySaveBlob{}, handles);
 
     BOOST_CHECK_EQUAL(edm.getIndex(deer), SIZE_MAX);
     BOOST_CHECK_EQUAL(countLiveAnonymousAnimals(), savedLiveCount);
@@ -2065,7 +2215,7 @@ BOOST_AUTO_TEST_CASE(TestLoadWorldDoesNotClearSlice25DeadTrackedIds) {
     BOOST_REQUIRE(saves.load("slice27_deadwolf.dat", loaded, loadedDiscovery, loadedStanding,
         loadedActors, loadedWorld));
     std::vector<EntityHandle> handles;
-    matchingWorldRestore(loadedWorld, loadedActors, handles);
+    matchingWorldRestore(loadedWorld, loadedActors, InventorySaveBlob{}, handles);
     BOOST_CHECK_EQUAL(findLiveActorIndex(savedWolfId), SIZE_MAX);
 }
 
@@ -2117,7 +2267,7 @@ BOOST_AUTO_TEST_CASE(TestMatchingLoadWithAllTrackedDeadDoesNotRepopulateTracked)
     BOOST_REQUIRE(saves.load("slice27_alldead.dat", loaded, loadedDiscovery, loadedStanding,
         loadedActors, loadedWorld));
     std::vector<EntityHandle> handles;
-    matchingWorldRestore(loadedWorld, loadedActors, handles);
+    matchingWorldRestore(loadedWorld, loadedActors, InventorySaveBlob{}, handles);
 
     size_t liveTracked = 0;
     size_t settlementRoles = 0;
@@ -2140,6 +2290,398 @@ BOOST_AUTO_TEST_CASE(TestMatchingLoadWithAllTrackedDeadDoesNotRepopulateTracked)
     }
     BOOST_CHECK_EQUAL(liveTracked, 0u);
     BOOST_CHECK_EQUAL(settlementRoles, 0u);
+}
+
+BOOST_AUTO_TEST_CASE(TestTradeAwayMerchantStackSaveLoadKeepsStackGone) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    auto player = std::make_shared<Player>();
+    player->initializeInventory();
+    BOOST_REQUIRE(player->getHandle().isValid());
+    BOOST_CHECK_EQUAL(player->getGold(), 100);
+
+    const EntityHandle merchant = findTrackedMerchant();
+    BOOST_REQUIRE(merchant.isValid());
+    const size_t merchantIdx = edm.getIndex(merchant);
+    BOOST_REQUIRE_NE(merchantIdx, SIZE_MAX);
+    const ActorIdentity* identity = edm.getActorIdentity(merchantIdx);
+    BOOST_REQUIRE(identity != nullptr);
+    const uint32_t merchantId = identity->id;
+    const uint32_t merchantInv = edm.getNPCInventoryIndex(merchant);
+    BOOST_REQUIRE_NE(merchantInv, INVALID_INVENTORY_INDEX);
+
+    const auto potion = ResourceTemplateManager::Instance().getHandleById("health_potion");
+    const auto bread = ResourceTemplateManager::Instance().getHandleById("bread");
+    BOOST_REQUIRE(potion.isValid());
+    BOOST_REQUIRE(bread.isValid());
+    std::string tradedId = "health_potion";
+    auto tradedHandle = potion;
+    int startQuantity = edm.getInventoryQuantity(merchantInv, potion);
+    if (startQuantity <= 0) {
+        tradedId = "bread";
+        tradedHandle = bread;
+        startQuantity = edm.getInventoryQuantity(merchantInv, bread);
+    }
+    BOOST_REQUIRE_GT(startQuantity, 0);
+
+    SocialController social(player);
+    BOOST_CHECK(social.tryBuy(merchant, tradedHandle, 1) == TradeResult::Success);
+    BOOST_CHECK_EQUAL(edm.getInventoryQuantity(merchantInv, tradedHandle), startQuantity - 1);
+
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    InventorySaveBlob inventories;
+    captureInventories(worldMgr.getCurrentWorldId(), player->getInventoryIndex(), inventories);
+    BOOST_REQUIRE(saves.save("slice28_trade.dat", *player, discovery, standing, actors, world,
+        inventories));
+
+    worldMgr.unloadWorld();
+    BOOST_REQUIRE(worldMgr.loadWorld(world.config));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    BOOST_REQUIRE(saves.load("slice28_trade.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories));
+    std::vector<EntityHandle> handles;
+    matchingWorldRestore(loadedWorld, loadedActors, loadedInventories, handles);
+
+    const size_t restoredIdx = findLiveActorIndex(merchantId);
+    BOOST_REQUIRE_NE(restoredIdx, SIZE_MAX);
+    const uint32_t restoredInv =
+        edm.getCharacterDataByIndex(restoredIdx).inventoryIndex;
+    BOOST_CHECK_EQUAL(inventoryQuantityById(restoredInv, tradedId), startQuantity - 1);
+}
+
+BOOST_AUTO_TEST_CASE(TestPlayerPackReturnsSavedSlots) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    Player player;
+    player.initializeInventory();
+    BOOST_REQUIRE(player.getHandle().isValid());
+    const uint32_t inventory = player.getInventoryIndex();
+    BOOST_REQUIRE_NE(inventory, INVALID_INVENTORY_INDEX);
+
+    const auto gold = ResourceTemplateManager::Instance().getHandleById("gold_coins");
+    const auto potion = ResourceTemplateManager::Instance().getHandleById("health_potion");
+    BOOST_REQUIRE(gold.isValid());
+    BOOST_REQUIRE(potion.isValid());
+
+    std::array<InventorySlotData, 20> savedSlots{};
+    savedSlots[0].resourceHandle = gold;
+    savedSlots[0].quantity = 40;
+    savedSlots[2].resourceHandle = potion;
+    savedSlots[2].quantity = 1;
+    BOOST_REQUIRE(edm.replaceInventorySlots(inventory, savedSlots));
+
+    std::array<InventorySlotData, 20> recorded{};
+    BOOST_REQUIRE_EQUAL(edm.getInventorySlots(inventory, recorded), 20u);
+
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    InventorySaveBlob inventories;
+    captureInventories(worldMgr.getCurrentWorldId(), inventory, inventories);
+    BOOST_REQUIRE(saves.save("slice28_player.dat", player, discovery, standing, actors, world,
+        inventories));
+
+    worldMgr.unloadWorld();
+    BOOST_REQUIRE(worldMgr.loadWorld(world.config));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    BOOST_REQUIRE(saves.load("slice28_player.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories));
+    std::vector<EntityHandle> handles;
+    matchingWorldRestore(loadedWorld, loadedActors, loadedInventories, handles);
+
+    Player restored;
+    restored.initializeInventory();
+    BOOST_CHECK_EQUAL(restored.getGold(), 100);
+    restorePlayerInventory(loadedInventories, worldMgr.getCurrentWorldId(),
+        restored.getInventoryIndex());
+
+    std::array<InventorySlotData, 20> restoredSlots{};
+    BOOST_REQUIRE_EQUAL(
+        edm.getInventorySlots(restored.getInventoryIndex(), restoredSlots), 20u);
+    for (size_t i = 0; i < 20; ++i) {
+        BOOST_CHECK(restoredSlots[i].resourceHandle == recorded[i].resourceHandle);
+        BOOST_CHECK_EQUAL(restoredSlots[i].quantity, recorded[i].quantity);
+    }
+    BOOST_CHECK_EQUAL(restored.getGold(), 40);
+    BOOST_CHECK_EQUAL(edm.getInventoryQuantity(restored.getInventoryIndex(), potion), 1);
+}
+
+BOOST_AUTO_TEST_CASE(TestOlderSlotWithoutInventoryTailSeedsStartingItems) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    const EntityHandle merchant = findTrackedMerchant();
+    BOOST_REQUIRE(merchant.isValid());
+    const uint32_t merchantId =
+        edm.getActorIdentity(edm.getIndex(merchant))->id;
+
+    Player player;
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    writeVersion6WorldSlot("slice28_older.dat", player, discovery, standing, actors, world);
+
+    worldMgr.unloadWorld();
+    BOOST_REQUIRE(worldMgr.loadWorld(world.config));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    BOOST_REQUIRE(saves.load("slice28_older.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories));
+    BOOST_CHECK(loadedInventories.worldId.empty());
+    BOOST_CHECK_EQUAL(loadedInventories.hasPlayer, 0);
+    BOOST_CHECK(loadedInventories.records.empty());
+
+    std::vector<EntityHandle> handles;
+    matchingWorldRestore(loadedWorld, loadedActors, loadedInventories, handles);
+    const size_t restoredIdx = findLiveActorIndex(merchantId);
+    BOOST_REQUIRE_NE(restoredIdx, SIZE_MAX);
+    const std::string_view className =
+        edm.getClassName(edm.getCharacterDataByIndex(restoredIdx).subtypeId);
+    const uint32_t restoredInv =
+        edm.getCharacterDataByIndex(restoredIdx).inventoryIndex;
+    if (className == "GeneralMerchant") {
+        BOOST_CHECK_EQUAL(inventoryQuantityById(restoredInv, "health_potion"), 5);
+    } else {
+        BOOST_CHECK_GT(inventoryQuantityById(restoredInv, "health_potion") +
+                inventoryQuantityById(restoredInv, "bread"),
+            0);
+    }
+
+    Player restoredPlayer;
+    restoredPlayer.initializeInventory();
+    BOOST_CHECK_EQUAL(restoredPlayer.getGold(), 100);
+    const auto potion = ResourceTemplateManager::Instance().getHandleById("health_potion");
+    BOOST_REQUIRE(potion.isValid());
+    BOOST_CHECK_EQUAL(
+        edm.getInventoryQuantity(restoredPlayer.getInventoryIndex(), potion), 3);
+    restorePlayerInventory(loadedInventories, worldMgr.getCurrentWorldId(),
+        restoredPlayer.getInventoryIndex());
+    BOOST_CHECK_EQUAL(restoredPlayer.getGold(), 100);
+    BOOST_CHECK_EQUAL(
+        edm.getInventoryQuantity(restoredPlayer.getInventoryIndex(), potion), 3);
+}
+
+BOOST_AUTO_TEST_CASE(TestWorldIdMismatchDropsInventoriesAndSeedsFresh) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    auto player = std::make_shared<Player>();
+    player->initializeInventory();
+    const EntityHandle merchant = findTrackedMerchant();
+    BOOST_REQUIRE(merchant.isValid());
+    const uint32_t merchantInv = edm.getNPCInventoryIndex(merchant);
+    const auto potion = ResourceTemplateManager::Instance().getHandleById("health_potion");
+    BOOST_REQUIRE(potion.isValid());
+    SocialController social(player);
+    if (edm.getInventoryQuantity(merchantInv, potion) > 0) {
+        BOOST_REQUIRE(social.tryBuy(merchant, potion, 1) == TradeResult::Success);
+    }
+    const auto gold = ResourceTemplateManager::Instance().getHandleById("gold_coins");
+    BOOST_REQUIRE(gold.isValid());
+    std::array<InventorySlotData, 20> mutatedPack{};
+    mutatedPack[0].resourceHandle = gold;
+    mutatedPack[0].quantity = 40;
+    mutatedPack[2].resourceHandle = potion;
+    mutatedPack[2].quantity = 1;
+    BOOST_REQUIRE(edm.replaceInventorySlots(player->getInventoryIndex(), mutatedPack));
+    BOOST_CHECK_EQUAL(player->getGold(), 40);
+
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    InventorySaveBlob inventories;
+    captureInventories(worldMgr.getCurrentWorldId(), player->getInventoryIndex(), inventories);
+    BOOST_REQUIRE(saves.save("slice28_mismatch.dat", *player, discovery, standing, actors,
+        world, inventories));
+
+    worldMgr.unloadWorld();
+    BOOST_REQUIRE(worldMgr.loadWorld(makePopulatedWorldConfig(77777)));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    BOOST_REQUIRE(saves.load("slice28_mismatch.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories));
+    restoreTrackedInventories(loadedInventories, worldMgr.getCurrentWorldId());
+    std::vector<EntityHandle> handles;
+    restoreTrackedActors(loadedActors, worldMgr.getCurrentWorldId(), handles);
+    BOOST_CHECK(handles.empty());
+    worldMgr.populateWorldEntities(handles);
+
+    const EntityHandle worldBMerchant = findTrackedMerchant();
+    BOOST_REQUIRE(worldBMerchant.isValid());
+    const size_t worldBIdx = edm.getIndex(worldBMerchant);
+    const std::string_view className =
+        edm.getClassName(edm.getCharacterDataByIndex(worldBIdx).subtypeId);
+    const uint32_t worldBInv = edm.getNPCInventoryIndex(worldBMerchant);
+    if (className == "GeneralMerchant") {
+        BOOST_CHECK_EQUAL(inventoryQuantityById(worldBInv, "health_potion"), 5);
+    } else {
+        BOOST_CHECK_GT(inventoryQuantityById(worldBInv, "health_potion") +
+                inventoryQuantityById(worldBInv, "bread"),
+            0);
+    }
+
+    Player restoredPlayer;
+    restoredPlayer.initializeInventory();
+    restorePlayerInventory(loadedInventories, worldMgr.getCurrentWorldId(),
+        restoredPlayer.getInventoryIndex());
+    BOOST_CHECK_EQUAL(restoredPlayer.getGold(), 100);
+    BOOST_CHECK_EQUAL(
+        edm.getInventoryQuantity(restoredPlayer.getInventoryIndex(), potion), 3);
+}
+
+BOOST_AUTO_TEST_CASE(TestAnonymousHerdDoesNotSaveInventory) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    Player player;
+    player.initializeInventory();
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    InventorySaveBlob inventories;
+    captureInventories(worldMgr.getCurrentWorldId(), player.getInventoryIndex(), inventories);
+
+    for (const InventoryActorSaveRecord& record : inventories.records) {
+        const size_t idx = findLiveActorIndex(record.actorId);
+        BOOST_REQUIRE_NE(idx, SIZE_MAX);
+        BOOST_CHECK(edm.hasActorIdentity(idx));
+    }
+    BOOST_REQUIRE(saves.save("slice28_herd.dat", player, discovery, standing, actors, world,
+        inventories));
+
+    worldMgr.unloadWorld();
+    BOOST_REQUIRE(worldMgr.loadWorld(world.config));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    BOOST_REQUIRE(saves.load("slice28_herd.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories));
+    std::vector<EntityHandle> handles;
+    matchingWorldRestore(loadedWorld, loadedActors, loadedInventories, handles);
+
+    const EntityHandle deer = findAnonymousDeer();
+    BOOST_REQUIRE(deer.isValid());
+    const size_t deerIdx = edm.getIndex(deer);
+    BOOST_REQUIRE_NE(deerIdx, SIZE_MAX);
+    BOOST_CHECK(!edm.hasActorIdentity(deerIdx));
+    const uint32_t deerInv = edm.getCharacterDataByIndex(deerIdx).inventoryIndex;
+    BOOST_REQUIRE_NE(deerInv, INVALID_INVENTORY_INDEX);
+    std::array<InventorySlotData, 20> deerSlots{};
+    const size_t copied = edm.getInventorySlots(deerInv, deerSlots);
+    BOOST_REQUIRE_EQUAL(copied, 20u);
+    for (size_t i = 0; i < copied; ++i) {
+        BOOST_CHECK(deerSlots[i].isEmpty());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TestTrackedInventoryRestoreDoesNotDuplicateStartingStock) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(55555)));
+
+    const EntityHandle merchant = findTrackedMerchant();
+    BOOST_REQUIRE(merchant.isValid());
+    const uint32_t merchantId =
+        edm.getActorIdentity(edm.getIndex(merchant))->id;
+    const uint32_t merchantInv = edm.getNPCInventoryIndex(merchant);
+    const auto potion = ResourceTemplateManager::Instance().getHandleById("health_potion");
+    BOOST_REQUIRE(potion.isValid());
+    const int savedQuantity = edm.getInventoryQuantity(merchantInv, potion);
+
+    Player player;
+    player.initializeInventory();
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    standing.worldId = worldMgr.getCurrentWorldId();
+    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    InventorySaveBlob inventories;
+    captureInventories(worldMgr.getCurrentWorldId(), player.getInventoryIndex(), inventories);
+    BOOST_REQUIRE(saves.save("slice28_stock.dat", player, discovery, standing, actors, world,
+        inventories));
+
+    worldMgr.unloadWorld();
+    BOOST_REQUIRE(worldMgr.loadWorld(world.config));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    BOOST_REQUIRE(saves.load("slice28_stock.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories));
+    std::vector<EntityHandle> handles;
+    matchingWorldRestore(loadedWorld, loadedActors, loadedInventories, handles);
+
+    const size_t restoredIdx = findLiveActorIndex(merchantId);
+    BOOST_REQUIRE_NE(restoredIdx, SIZE_MAX);
+    const uint32_t restoredInv =
+        edm.getCharacterDataByIndex(restoredIdx).inventoryIndex;
+    BOOST_CHECK_EQUAL(edm.getInventoryQuantity(restoredInv, potion), savedQuantity);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

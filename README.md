@@ -50,7 +50,7 @@ The template ships with the systems a game needs already working together (GPU r
 
 - **Fast, Safe Serialization**
   
-    Header-only binary serialization with smart pointer memory management. It is the foundation for SaveGameManager's versioned, cross-platform save files. Version-6 slots store discovery, faction standing, tracked actors, and a world tail with generation config, harvestable depletion, scarce cells, and anonymous herds. A killed tracked id is not restored. A matching load restores those herds and skips a second anonymous generation. An older slot still generates anonymous wildlife. Full GamePlayState save/load wiring is still in progress.
+    Header-only binary serialization with smart pointer memory management. It is the foundation for SaveGameManager's versioned, cross-platform save files. Version-7 slots store discovery, faction standing, tracked actors, a world tail with generation config, harvestable depletion, scarce cells, and anonymous herds, and an inventory tail keyed by player and Slice 13 id. Slot order is the saved physical order. A killed tracked id is not restored. A matching load restores those herds and skips a second anonymous generation. An older slot still generates anonymous wildlife. A version-6 slot still loads and seeds starting inventories. Full GamePlayState save/load wiring is still in progress.
 
 - **Testing & Analysis**
 
