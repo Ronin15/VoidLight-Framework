@@ -1774,7 +1774,7 @@ Acceptance checks:
 - [x] Slice reviewed (`game-systems-architect`) before commit
 - [ ] Interactive confirmation in `VoidLight_Template`
 
-Status: Not started
+Status: Complete. Pause Save and Pause/Main Menu Load restore slot 1 through the Slice 27 world path. Committed as `f2b407ba`.
 
 ## Slice 31: Weather shelter
 
