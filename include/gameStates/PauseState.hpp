@@ -25,8 +25,10 @@ public:
         SDL_GPURenderPass* swapchainPass) override;
 
 private:
-    static constexpr std::array<std::string_view, 3> kNavOrder{
+    static constexpr std::array<std::string_view, 5> kNavOrder{
         "pause_resume_btn",
+        "pause_save_btn",
+        "pause_load_btn",
         "pause_settings_btn",
         "pause_mainmenu_btn",
     };
@@ -38,11 +40,20 @@ private:
         "pause_confirm_yes_btn",
     };
 
+    static constexpr std::array<std::string_view, 2> kLoadConfirmNavOrder{
+        "pause_load_confirm_cancel_btn",
+        "pause_load_confirm_yes_btn",
+    };
+
     size_t m_selectedIndex{0};
     bool m_confirmDialogOpen{false};
+    bool m_loadConfirmDialogOpen{false};
 
     void openMainMenuConfirm();
     void closeMainMenuConfirm();
+    void openLoadConfirm();
+    void closeLoadConfirm();
+    void setPauseButtonsVisible(bool visible);
 };
 
 #endif // PAUSE_STATE_HPP

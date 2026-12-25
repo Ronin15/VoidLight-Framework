@@ -364,6 +364,7 @@ void setGameHour(float hour);                   // 0-23.999
 void setGameDay(int day);                       // Updates calendar state
 void setTotalGameTimeSeconds(float total);      // Finite, >= 0; otherwise no-op
 void restoreSessionClock(float hour, int day, float totalGameSeconds);
+void captureSessionClock(SessionSaveBlob& out) const;
 void setDaylightHours(float sunrise, float sunset);
 ```
 
@@ -371,7 +372,8 @@ void setDaylightHours(float sunrise, float sunset);
 then hour through `setGameHour`, then the saved total seconds, then stamps
 `m_lastWeatherCheckHour` to the restored hour. Invalid hour, day, or total
 is a no-op. Season on disk is a recorded fact; restore derives season from
-the restored day.
+the restored day. `captureSessionClock` writes hour, day, total seconds, and
+season into the caller blob. The caller writes `worldId` and weather.
 
 ### Calendar Methods
 

@@ -13,6 +13,16 @@
 
 namespace VoidLight {
 
+namespace {
+
+[[nodiscard]] bool canGenerateWorldDimensions(int width, int height) noexcept {
+    return width > 0 && height > 0 &&
+        width <= WorldGenerator::MAX_GENERATED_WORLD_DIMENSION &&
+        height <= WorldGenerator::MAX_GENERATED_WORLD_DIMENSION;
+}
+
+} // namespace
+
 // ============================================================================
 // WORLD GENERATION SPAWN CONFIGURATION
 // ============================================================================
@@ -240,6 +250,13 @@ WorldGenerator::generateWorld(const WorldGenerationConfig& config,
     WORLD_MANAGER_INFO(std::format("Generating world: {}x{} with seed {}",
         config.width, config.height, config.seed));
 
+    if (!canGenerateWorldDimensions(config.width, config.height)) {
+        WORLD_MANAGER_ERROR(std::format(
+            "World dimensions {}x{} cannot be generated (must be 1-{})",
+            config.width, config.height, MAX_GENERATED_WORLD_DIMENSION));
+        return nullptr;
+    }
+
     // Report initial progress
     if (progressCallback) {
         progressCallback(0.0f, "Initializing world generation...");
@@ -247,6 +264,10 @@ WorldGenerator::generateWorld(const WorldGenerationConfig& config,
 
     std::vector<std::vector<float>> elevationMap, humidityMap;
     auto world = generateNoiseMaps(config, elevationMap, humidityMap);
+    if (!world) {
+        WORLD_MANAGER_ERROR("Failed to allocate world generation maps");
+        return nullptr;
+    }
     world->generationConfig = config;
 
     // Progress: Noise maps complete (30%)
@@ -297,6 +318,10 @@ std::unique_ptr<WorldData> WorldGenerator::generateNoiseMaps(
     const WorldGenerationConfig& config,
     std::vector<std::vector<float>>& elevationMap,
     std::vector<std::vector<float>>& humidityMap) {
+    if (!canGenerateWorldDimensions(config.width, config.height)) {
+        return nullptr;
+    }
+
     auto world = std::make_unique<WorldData>();
     world->worldId = std::format("generated_{}", config.seed);
     world->grid.resize(config.height, std::vector<Tile>(config.width));

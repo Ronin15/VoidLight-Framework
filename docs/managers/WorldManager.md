@@ -89,7 +89,9 @@ slot uses `populateWorldEntities(restoredHandles)` with the default
   skips population entirely: no populate registry entry, no NPCs. Tiles,
   settlement records, and harvestables are still generated. AIDemo and
   EventDemo set it `false` (they spawn their own NPCs), as do test fixtures
-  that need an empty NPC set. `GamePlayState` keeps the default.
+  that need an empty NPC set. A new game keeps the default. A saved load
+  uses `loadWorld`, which forces `populate = false`. An older slot uses
+  `loadNewWorld` with `populate = false`.
 
 - Per overworld settlement: 1 merchant, 2 guards, 4 villagers. Empty
   `behaviorOverride` keeps `classes.json` suggestedBehavior (Idle/Guard/Wander).
@@ -139,10 +141,15 @@ Do not dump later-slice policy into WorldManager (environment/stance/forage/
 decision → AI/EDM; discovery → WorldData + SaveGameManager + HUD; background
 tick → BSM).
 
-Do not populate from `GamePlayState`. `WorldData` keeps the
-`WorldGenerationConfig` used to generate it. `WorldGenerator::generateWorld`
+A new game does not populate from `GamePlayState`. A saved load generates
+with populate off, then `GamePlayState::enter()` calls
+`populateWorldEntities(handles, matching)` after restore. `WorldData` keeps
+the `WorldGenerationConfig` used to generate it. `WorldGenerator::generateWorld`
 copies that config onto the new world. `copyGenerationConfig` returns it
-under the world lock.
+under the world lock. `WorldGenerator::generateWorld` returns null when
+width or height is outside 1–1024
+(`WorldGenerator::MAX_GENERATED_WORLD_DIMENSION`). `loadGeneratedWorld`
+treats that null as failure.
 
 `loadWorld(config)` regenerates from the saved config, forces
 `populate = false`, does not call `clearDeadTrackedActors()`, and does not
@@ -153,8 +160,9 @@ harvest, tracked actors, and herds stays on the main thread after
 `loadWorld`. Matching restore then calls
 `populateWorldEntities(handles, true)`. An older slot without a world
 block uses `populateWorldEntities(handles)` with the default
-`matchingWorldRestore = false`. Production `LoadingState` still calls
-`loadNewWorld`.
+`matchingWorldRestore = false`. Production `LoadingState` calls
+`loadWorld` for `SavedWorld`, `loadNewWorld` with `populate = false` for
+`OlderSlot`, and `loadNewWorld` for `NewWorld`.
 
 ## Rendering Notes
 

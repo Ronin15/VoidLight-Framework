@@ -6,6 +6,7 @@
 #include "managers/GameTimeManager.hpp"
 #include "events/TimeEvent.hpp"
 #include "managers/EventManager.hpp"
+#include "managers/SaveGameManager.hpp"
 #include <cmath>
 #include <format>
 #include <numeric>
@@ -393,6 +394,14 @@ void GameTimeManager::setTotalGameTimeSeconds(float totalGameSeconds) {
         return;
     }
     m_totalGameSeconds = totalGameSeconds;
+}
+
+void GameTimeManager::captureSessionClock(SessionSaveBlob& out) const {
+    out.blockVersion = 1;
+    out.hour = getGameHour();
+    out.day = getGameDay();
+    out.totalGameSeconds = getTotalGameTimeSeconds();
+    out.season = static_cast<uint8_t>(getSeason());
 }
 
 void GameTimeManager::restoreSessionClock(float hour, int day, float totalGameSeconds) {

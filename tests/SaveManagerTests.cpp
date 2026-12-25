@@ -2210,3 +2210,7 @@ BOOST_AUTO_TEST_CASE(TestVersion8BadWeatherFailsLoad) {
     BOOST_CHECK_CLOSE(loaded.getPosition().getX(), 4.0f, 0.001f);
     BOOST_CHECK_CLOSE(loaded.getPosition().getY(), 5.0f, 0.001f);
 }
+
+BOOST_AUTO_TEST_CASE(TestCurrentPlaySlotIsOne) {
+    BOOST_CHECK_EQUAL(SaveGameManager::kCurrentPlaySlot, 1);
+}

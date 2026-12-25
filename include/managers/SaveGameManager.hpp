@@ -191,6 +191,8 @@ struct SaveGameData {
  */
 class SaveGameManager {
 public:
+    static constexpr int kCurrentPlaySlot{1};
+
     ~SaveGameManager() {
         if (!m_isShutdown) {
             clean();

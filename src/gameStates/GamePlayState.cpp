@@ -34,6 +34,7 @@
 #include "managers/PathfinderManager.hpp"
 #include "managers/UIConstants.hpp"
 #include "managers/UIManager.hpp"
+#include "managers/SaveGameManager.hpp"
 #include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include "managers/ProjectileManager.hpp"
@@ -41,11 +42,15 @@
 #include "managers/SoundManager.hpp"
 #include "core/WorkerBudget.hpp"
 #include "utils/Camera.hpp"
+#include "world/HarvestRespawn.hpp"
 #include "world/NpcSpawn.hpp"
 #include "world/WorldData.hpp"
+#include "world/WorldPopulation.hpp"
 #include <array>
 #include <cmath>
+#include <ctime>
 #include <format>
+#include <span>
 #include <string_view>
 
 #include "gpu/GPURenderer.hpp"
@@ -64,6 +69,7 @@ bool GamePlayState::enter() {
     // Reset transition flag when entering state
     m_transitioningToLoading = false;
     m_transitioningToGameOver = false;
+    m_needsMainMenu = false;
 
     // Check if world needs to be loaded
     if (!m_worldLoaded) {
@@ -74,11 +80,48 @@ bool GamePlayState::enter() {
         return true; // Will transition to loading screen in update()
     }
 
+    auto& worldMgr = WorldManager::Instance();
+    const bool savedLoad = m_savedLoadReady;
+    if (savedLoad && !worldMgr.hasActiveWorld()) {
+        GAMEPLAY_INFO("Saved load has no world - will return to Main Menu on "
+                      "first update");
+        m_savedLoadReady = false;
+        m_savedLoadRequested = false;
+        m_worldLoaded = false;
+        m_needsMainMenu = true;
+        return true;
+    }
+
     // Resume after Loading (or menu) now that this state owns the exclusive window.
     gameEngine.setGlobalPause(false);
 
     // World is loaded - proceed with normal initialization
     GAMEPLAY_INFO("World already loaded - initializing gameplay");
+
+    const std::string liveWorldId = worldMgr.getCurrentWorldId();
+    if (savedLoad) {
+        worldMgr.restoreDiscovery(m_savedDiscovery.worldId,
+            static_cast<int>(m_savedDiscovery.chunksX),
+            static_cast<int>(m_savedDiscovery.chunksY), m_savedDiscovery.bytes);
+        VoidLight::HarvestRespawn::restoreWorldHarvest(m_savedWorld, liveWorldId);
+        VoidLight::restoreTrackedActors(m_savedActors, liveWorldId, m_restoredHandles);
+        VoidLight::restoreTrackedHealth(m_savedHealth, liveWorldId);
+        VoidLight::restoreTrackedInventories(m_savedInventories, liveWorldId);
+        VoidLight::restoreAnonymousHerds(m_savedWorld, liveWorldId, m_restoredHandles);
+        const bool matchingWorldRestore =
+            !m_savedWorld.worldId.empty() && m_savedWorld.worldId == liveWorldId;
+        worldMgr.populateWorldEntities(m_restoredHandles, matchingWorldRestore);
+
+        if (!m_savedSession.worldId.empty() && m_savedSession.worldId == liveWorldId) {
+            GameTimeManager::Instance().restoreSessionClock(m_savedSession.hour,
+                m_savedSession.day, m_savedSession.totalGameSeconds);
+            AIManager::Instance().setCurrentWeather(
+                static_cast<WeatherType>(m_savedSession.weather));
+        }
+        if (!m_savedStance.worldId.empty() && m_savedStance.worldId == liveWorldId) {
+            AIManager::Instance().restoreFactionStances(m_savedStance, liveWorldId);
+        }
+    }
 
     try {
         // Local references for init-only managers (not cached as members)
@@ -101,10 +144,23 @@ bool GamePlayState::enter() {
                 (static_cast<float>(home.centerTileY) + 0.5f) * VoidLight::TILE_SIZE);
         }
         mp_Player->setPosition(spawnPos);
+        if (savedLoad) {
+            VoidLight::restorePlayerInventory(m_savedInventories, liveWorldId,
+                mp_Player->getInventoryIndex());
+            mp_Player->setPosition(m_savedPlayerPosition);
+            if (!m_savedPlayerStateName.empty()) {
+                mp_Player->changeState(m_savedPlayerStateName);
+            }
+        }
         spawnStarterGearChest();
 
         // Set player handle in AIManager for collision culling reference point
         AIManager::Instance().setPlayerHandle(mp_Player->getHandle());
+        if (savedLoad) {
+            VoidLight::restorePlayerHealth(m_savedHealth, mp_Player->getHandle());
+            AIManager::Instance().restorePlayerFactionStanding(mp_Player->getHandle(),
+                m_savedStanding.worldId, m_savedStanding.scores, liveWorldId);
+        }
 
         // Initialize camera (world already loaded)
         initializeCamera();
@@ -210,6 +266,22 @@ bool GamePlayState::enter() {
 
         registerEventHandlers();
 
+        if (savedLoad && !m_savedSession.worldId.empty() &&
+            m_savedSession.worldId == liveWorldId) {
+            if (auto* weatherCtrl = m_controllers.get<WeatherController>()) {
+                weatherCtrl->setCurrentWeather(
+                    static_cast<WeatherType>(m_savedSession.weather));
+                EventManager::Instance().changeWeather(
+                    std::string(weatherCtrl->getCurrentWeatherString()));
+                m_statusBarDirty = true;
+            }
+        }
+
+        if (savedLoad) {
+            m_savedLoadReady = false;
+            m_savedLoadRequested = false;
+        }
+
         // Start open-world background music loop. Use the default per-track
         // volume (1.0) so the audible level always equals SoundManager's music
         // volume alone — SoundManager::setMusicVolume() overwrites an active
@@ -238,6 +310,13 @@ void GamePlayState::update(float deltaTime) {
     GameTimeManager& gameTimeMgr = GameTimeManager::Instance();
     auto& ui = UIManager::Instance();
 
+    if (m_needsMainMenu) {
+        m_needsMainMenu = false;
+        GAMEPLAY_INFO("Returning to Main Menu after a failed saved load");
+        mp_stateManager->changeState(GameStateId::MAIN_MENU);
+        return;
+    }
+
     // Check if we need to transition to loading screen (do this in update, not
     // enter)
     if (m_needsLoading) {
@@ -245,21 +324,56 @@ void GamePlayState::update(float deltaTime) {
 
         GAMEPLAY_INFO("Transitioning to LoadingState for world generation");
 
-        // Create world configuration for gameplay
         VoidLight::WorldGenerationConfig config;
-        config.width = 200; // Standard gameplay world
-        config.height = 200;
-        config.seed = static_cast<int>(std::time(nullptr));
-        config.elevationFrequency = 0.018f; // Lower frequency = larger biome regions
-        config.humidityFrequency = 0.012f;
-        config.waterLevel = 0.28f;
-        config.mountainLevel = 0.72f;
+        LoadingState::WorldLoadKind loadKind = LoadingState::WorldLoadKind::NewWorld;
+        if (m_savedLoadRequested) {
+            Player reader;
+            const bool loaded = SaveGameManager::Instance().loadFromSlot(
+                SaveGameManager::kCurrentPlaySlot, reader, m_savedDiscovery,
+                m_savedStanding, m_savedActors, m_savedWorld, m_savedInventories,
+                m_savedSession, m_savedHealth, m_savedStance);
+            if (!loaded) {
+                reader.clean();
+                requestNewGame();
+                m_worldLoaded = false;
+                mp_stateManager->changeState(GameStateId::MAIN_MENU);
+                return;
+            }
+            m_savedPlayerPosition = reader.getPosition();
+            m_savedPlayerStateName = reader.getCurrentStateName();
+            reader.clean();
+            m_savedLoadReady = true;
+
+            if (!m_savedWorld.worldId.empty()) {
+                config = m_savedWorld.config;
+                loadKind = LoadingState::WorldLoadKind::SavedWorld;
+            } else {
+                config.width = 200;
+                config.height = 200;
+                config.seed = static_cast<int>(std::time(nullptr));
+                config.elevationFrequency = 0.018f;
+                config.humidityFrequency = 0.012f;
+                config.waterLevel = 0.28f;
+                config.mountainLevel = 0.72f;
+                config.populate = false;
+                loadKind = LoadingState::WorldLoadKind::OlderSlot;
+            }
+        } else {
+            // Create world configuration for gameplay
+            config.width = 200; // Standard gameplay world
+            config.height = 200;
+            config.seed = static_cast<int>(std::time(nullptr));
+            config.elevationFrequency = 0.018f; // Lower frequency = larger biome regions
+            config.humidityFrequency = 0.012f;
+            config.waterLevel = 0.28f;
+            config.mountainLevel = 0.72f;
+        }
 
         // Configure LoadingState and transition to it
         auto* loadingState = dynamic_cast<LoadingState*>(
             mp_stateManager->getState(GameStateId::LOADING).get());
         if (loadingState) {
-            loadingState->configure(GameStateId::GAME_PLAY, config);
+            loadingState->configure(GameStateId::GAME_PLAY, config, loadKind);
             // Set flag before transitioning to preserve m_worldLoaded in exit()
             m_transitioningToLoading = true;
             // Use changeState (called from update) to properly exit and re-enter
@@ -347,6 +461,53 @@ void GamePlayState::update(float deltaTime) {
     }
 
     // Inventory display is refreshed by InventoryController on resource changes.
+}
+
+bool GamePlayState::saveCurrentSlot() {
+    if (!mp_Player || !WorldManager::Instance().hasActiveWorld()) {
+        return false;
+    }
+
+    auto& worldMgr = WorldManager::Instance();
+    const std::string worldId = worldMgr.getCurrentWorldId();
+
+    int chunksX = 0;
+    int chunksY = 0;
+    std::string discoveryWorldId;
+    if (!worldMgr.copyDiscovery(discoveryWorldId, chunksX, chunksY, m_savedDiscovery.bytes)) {
+        return false;
+    }
+    m_savedDiscovery.worldId = discoveryWorldId;
+    m_savedDiscovery.chunksX = static_cast<uint16_t>(chunksX);
+    m_savedDiscovery.chunksY = static_cast<uint16_t>(chunksY);
+
+    AIManager::Instance().capturePlayerStanding(mp_Player->getHandle(), worldId,
+        m_savedStanding);
+    VoidLight::captureTrackedActors(worldId, m_savedActors);
+    VoidLight::captureWorldSave(worldId, m_savedWorld);
+    VoidLight::captureInventories(worldId, mp_Player->getInventoryIndex(),
+        m_savedInventories);
+    GameTimeManager::Instance().captureSessionClock(m_savedSession);
+    m_savedSession.worldId = worldId;
+    m_savedSession.weather =
+        static_cast<uint8_t>(AIManager::Instance().getCurrentWeather());
+    VoidLight::captureHealth(worldId, m_savedHealth);
+    AIManager::Instance().captureFactionStances(worldId, m_savedStance);
+
+    return SaveGameManager::Instance().saveToSlot(SaveGameManager::kCurrentPlaySlot,
+        *mp_Player, m_savedDiscovery, m_savedStanding, m_savedActors, m_savedWorld,
+        m_savedInventories, m_savedSession, m_savedHealth, m_savedStance);
+}
+
+void GamePlayState::requestSavedLoad() {
+    m_savedLoadRequested = true;
+    m_savedLoadReady = false;
+}
+
+void GamePlayState::requestNewGame() {
+    m_savedLoadRequested = false;
+    m_savedLoadReady = false;
+    m_needsMainMenu = false;
 }
 
 bool GamePlayState::exit() {
@@ -467,11 +628,11 @@ bool GamePlayState::exit() {
     // world-unload handlers and WRM reverse lookups are still available.
     if (worldMgr.isInitialized() && worldMgr.hasActiveWorld()) {
         worldMgr.unloadWorld();
-        // CRITICAL: Only reset m_worldLoaded when actually unloading a world
-        // This prevents infinite loop when transitioning to LoadingState (no world
-        // yet)
-        m_worldLoaded = false;
     }
+    // Full exit leaves play. The next Start Game must generate even when this
+    // visit never held a world (failed slot read, missing world after generate).
+    m_worldLoaded = false;
+    m_needsMainMenu = false;
 
     if (wrm.isInitialized()) {
         wrm.prepareForStateTransition();

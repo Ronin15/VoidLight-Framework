@@ -10,12 +10,17 @@
 #include "core/ThreadSystem.hpp"
 #include "core/WorkerBudget.hpp"
 #include "entities/Entity.hpp"
+#include "entities/Player.hpp"
+#include "events/WeatherEvent.hpp"
 #include "gameStates/GamePlayState.hpp"
+#include "gameStates/LoadingState.hpp"
+#include "gameStates/MainMenuState.hpp"
 #include "gameStates/PauseState.hpp"
 #include "managers/AIManager.hpp"
 #include "managers/BackgroundSimulationManager.hpp"
 #include "managers/CollisionManager.hpp"
 #include "managers/EntityDataManager.hpp"
+#include "managers/EntityDataTypes.hpp"
 #include "managers/EventManager.hpp"
 #include "managers/GameStateManager.hpp"
 #include "managers/GameTimeManager.hpp"
@@ -23,15 +28,22 @@
 #include "managers/PathfinderManager.hpp"
 #include "managers/ProjectileManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
+#include "managers/SaveGameManager.hpp"
 #include "managers/UIManager.hpp"
 #include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include "world/WorldData.hpp"
 
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -219,6 +231,448 @@ BOOST_AUTO_TEST_CASE(TestPauseSkipsGamePlayStateDiscoveryMark) {
     m_stateManager.popState();
     m_stateManager.update(kPlayDeltaTime);
     checkPlayerNeighborhoodMarked();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+namespace {
+
+EntityHandle livePlayerHandle() {
+    auto& edm = EntityDataManager::Instance();
+    const auto playerIndices = edm.getIndicesByKind(EntityKind::Player);
+    BOOST_REQUIRE_EQUAL(playerIndices.size(), 1u);
+    return edm.getHandle(playerIndices.front());
+}
+
+Vector2D settlementSpawnOrCenter() {
+    const auto settlements = WorldManager::Instance().getSettlements();
+    if (!settlements.empty()) {
+        const auto& home = settlements.front();
+        return Vector2D(
+            (static_cast<float>(home.centerTileX) + 1.5f) * VoidLight::TILE_SIZE,
+            (static_cast<float>(home.centerTileY) + 0.5f) * VoidLight::TILE_SIZE);
+    }
+    return Vector2D(kWindowWidth / 2.0f, kWindowHeight / 2.0f);
+}
+
+EntityHandle findTrackedMerchant() {
+    auto& edm = EntityDataManager::Instance();
+    for (const size_t idx : edm.getIndicesByKind(EntityKind::NPC)) {
+        const EntityHandle handle = edm.getHandle(idx);
+        if (edm.isTrackedActor(idx) && edm.isNPCMerchant(handle)) {
+            return handle;
+        }
+    }
+    return {};
+}
+
+EntityHandle findTrackedActorById(uint32_t id) {
+    auto& edm = EntityDataManager::Instance();
+    for (const size_t idx : edm.getIndicesByKind(EntityKind::NPC)) {
+        const ActorIdentity* identity = edm.getActorIdentity(idx);
+        if (identity && identity->id == id) {
+            return edm.getHandle(idx);
+        }
+    }
+    return {};
+}
+
+void rewriteCurrentSlotWorldWidth(int width) {
+    Player loaded;
+    DiscoverySaveBlob discovery;
+    PlayerStandingSaveBlob standing;
+    TrackedActorSaveBlob actors;
+    WorldSaveBlob world;
+    InventorySaveBlob inventories;
+    SessionSaveBlob session;
+    HealthSaveBlob health;
+    StanceSaveBlob stance;
+    BOOST_REQUIRE(SaveGameManager::Instance().loadFromSlot(SaveGameManager::kCurrentPlaySlot,
+        loaded, discovery, standing, actors, world, inventories, session, health, stance));
+    // Save and load reject non-positive dimensions. A huge positive width
+    // still loads, then saved generate fails and Loading hands off with no world.
+    world.config.width = width;
+    BOOST_REQUIRE(SaveGameManager::Instance().saveToSlot(SaveGameManager::kCurrentPlaySlot,
+        loaded, discovery, standing, actors, world, inventories, session, health, stance));
+    loaded.clean();
+}
+
+void corruptCurrentSlotFile() {
+    std::ofstream file("tests/test_data/game_saves/save_slot_1.dat",
+        std::ios::binary | std::ios::trunc);
+    BOOST_REQUIRE(file.is_open());
+    file << "not-a-save";
+    BOOST_REQUIRE(file.good());
+}
+
+class GamePlaySaveLoadFixture {
+public:
+    GamePlaySaveLoadFixture() {
+        GameEngine::Instance().setSizeInPixels(kWindowWidth, kWindowHeight);
+        GameEngine::Instance().setGlobalPause(false);
+
+        static bool threadSystemStarted = false;
+        if (!threadSystemStarted) {
+            BOOST_REQUIRE(VoidLight::ThreadSystem::Instance().init());
+            threadSystemStarted = true;
+        }
+        BOOST_REQUIRE(EventManager::Instance().init());
+        BOOST_REQUIRE(GameTimeManager::Instance().init());
+        BOOST_REQUIRE(UIManager::Instance().init());
+        UIManager::Instance().onWindowResize(kWindowWidth, kWindowHeight);
+        BOOST_REQUIRE(ResourceTemplateManager::Instance().init());
+        BOOST_REQUIRE(EntityDataManager::Instance().init());
+        BOOST_REQUIRE(WorldResourceManager::Instance().init());
+        BOOST_REQUIRE(CollisionManager::Instance().init());
+        BOOST_REQUIRE(PathfinderManager::Instance().init());
+        BOOST_REQUIRE(AIManager::Instance().init());
+        BOOST_REQUIRE(ParticleManager::Instance().init());
+        BOOST_REQUIRE(BackgroundSimulationManager::Instance().init());
+        BOOST_REQUIRE(ProjectileManager::Instance().init());
+        BOOST_REQUIRE(WorldManager::Instance().init());
+
+        std::error_code ec;
+        std::filesystem::create_directories("tests/test_data", ec);
+        BOOST_REQUIRE(!ec);
+        SaveGameManager::Instance().setSaveDirectory("tests/test_data");
+        BOOST_REQUIRE(SaveGameManager::Instance().init());
+        std::filesystem::remove("tests/test_data/game_saves/save_slot_1.dat", ec);
+
+        auto playState = std::make_unique<GamePlayState>();
+        mp_playState = playState.get();
+        m_stateManager.addState(std::move(playState));
+        m_stateManager.addState(std::make_unique<PauseState>());
+        m_stateManager.addState(std::make_unique<LoadingState>());
+        m_stateManager.addState(std::make_unique<MainMenuState>());
+    }
+
+    ~GamePlaySaveLoadFixture() {
+        m_stateManager.clearAllStates();
+        mp_playState = nullptr;
+
+        std::error_code ec;
+        std::filesystem::remove("tests/test_data/game_saves/save_slot_1.dat", ec);
+
+        WorldManager::Instance().clean();
+        ProjectileManager::Instance().clean();
+        BackgroundSimulationManager::Instance().clean();
+        ParticleManager::Instance().clean();
+        AIManager::Instance().clean();
+        PathfinderManager::Instance().clean();
+        CollisionManager::Instance().clean();
+        WorldResourceManager::Instance().clean();
+        EntityDataManager::Instance().clean();
+        ResourceTemplateManager::Instance().clean();
+        UIManager::Instance().prepareForStateTransition();
+        EventManager::Instance().clean();
+        GameEngine::Instance().setGlobalPause(false);
+        VoidLight::WorkerBudgetManager::Instance().prepareForStateTransition();
+    }
+
+protected:
+    void pumpUntilPlayReady() {
+        for (int i = 0; i < 800; ++i) {
+            m_stateManager.update(kPlayDeltaTime);
+            EventManager::Instance().update();
+            if (WorldManager::Instance().hasActiveWorld() &&
+                EntityDataManager::Instance().getEntityCount(EntityKind::Player) == 1u &&
+                PathfinderManager::Instance().isGridReady()) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        BOOST_FAIL("Timed out waiting for GamePlayState to become world-ready");
+    }
+
+    void startNewGame() {
+        BOOST_REQUIRE(mp_playState != nullptr);
+        mp_playState->requestNewGame();
+        m_stateManager.changeState(GameStateId::GAME_PLAY);
+        pumpUntilPlayReady();
+    }
+
+    void pumpUntilMainMenu() {
+        for (int i = 0; i < 800; ++i) {
+            m_stateManager.update(kPlayDeltaTime);
+            EventManager::Instance().update();
+            if (UIManager::Instance().hasComponent("mainmenu_start_game_btn") &&
+                EntityDataManager::Instance().getEntityCount(EntityKind::Player) == 0u &&
+                !WorldManager::Instance().hasActiveWorld()) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        BOOST_FAIL("Timed out waiting for Main Menu after a failed saved load");
+    }
+
+    void leaveToMainMenu() {
+        m_stateManager.changeStateClearingStack(GameStateId::MAIN_MENU);
+        BOOST_REQUIRE(UIManager::Instance().hasComponent("mainmenu_start_game_btn"));
+    }
+
+    void loadFromMainMenu() {
+        BOOST_REQUIRE(mp_playState != nullptr);
+        mp_playState->requestSavedLoad();
+        m_stateManager.changeState(GameStateId::GAME_PLAY);
+    }
+
+    GameStateManager m_stateManager;
+    GamePlayState* mp_playState{nullptr};
+};
+
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(GamePlayStateSaveLoadTests, GamePlaySaveLoadFixture)
+
+BOOST_AUTO_TEST_CASE(TestSaveCurrentSlotWritesVersion8Tails) {
+    startNewGame();
+
+    auto& edm = EntityDataManager::Instance();
+    const EntityHandle player = livePlayerHandle();
+    const Vector2D savedPlace(180.0f, 220.0f);
+    edm.getTransform(player).position = savedPlace;
+    edm.getTransform(player).previousPosition = savedPlace;
+    edm.setCharacterHealth(player, 42.0f);
+
+    BOOST_REQUIRE(mp_playState->saveCurrentSlot());
+
+    Player loaded;
+    DiscoverySaveBlob discovery;
+    PlayerStandingSaveBlob standing;
+    TrackedActorSaveBlob actors;
+    WorldSaveBlob world;
+    InventorySaveBlob inventories;
+    SessionSaveBlob session;
+    HealthSaveBlob health;
+    StanceSaveBlob stance;
+    BOOST_REQUIRE(SaveGameManager::Instance().loadFromSlot(SaveGameManager::kCurrentPlaySlot,
+        loaded, discovery, standing, actors, world, inventories, session, health, stance));
+    BOOST_CHECK_CLOSE(loaded.getPosition().getX(), savedPlace.getX(), 0.001f);
+    BOOST_CHECK_CLOSE(loaded.getPosition().getY(), savedPlace.getY(), 0.001f);
+    BOOST_CHECK(!world.worldId.empty());
+    BOOST_CHECK_EQUAL(session.worldId, world.worldId);
+    BOOST_CHECK_EQUAL(health.hasPlayer, 1);
+    BOOST_CHECK_EQUAL(stance.worldId, world.worldId);
+    loaded.clean();
+}
+
+BOOST_AUTO_TEST_CASE(TestSavedLoadRestoresPlaySession) {
+    startNewGame();
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    auto& time = GameTimeManager::Instance();
+    const EntityHandle player = livePlayerHandle();
+    const Vector2D savedPlace(196.0f, 244.0f);
+    edm.getTransform(player).position = savedPlace;
+    edm.getTransform(player).previousPosition = savedPlace;
+    edm.setCharacterHealth(player, 42.0f);
+
+    const auto gold = ResourceTemplateManager::Instance().getHandleById("gold_coins");
+    BOOST_REQUIRE(gold.isValid());
+    const uint32_t inventory = edm.getCharacterData(player).inventoryIndex;
+    std::array<InventorySlotData, 1> slots{};
+    slots[0].resourceHandle = gold;
+    slots[0].quantity = 17;
+    BOOST_REQUIRE(edm.replaceInventorySlots(inventory, slots));
+
+    ai.adjustPlayerStanding(player, 1, 8);
+    const int8_t savedStanding = ai.getPlayerStanding(player, 1);
+    BOOST_REQUIRE_EQUAL(savedStanding, 8);
+
+    const EntityHandle merchant = findTrackedMerchant();
+    BOOST_REQUIRE(merchant.isValid());
+    const size_t merchantIndex = edm.getIndex(merchant);
+    BOOST_REQUIRE_NE(merchantIndex, SIZE_MAX);
+    const ActorIdentity* merchantIdentity = edm.getActorIdentity(merchantIndex);
+    BOOST_REQUIRE(merchantIdentity != nullptr);
+    const uint32_t savedMerchantId = merchantIdentity->id;
+    const Vector2D savedMerchantPlace(212.0f, 188.0f);
+    edm.getTransform(merchant).position = savedMerchantPlace;
+    edm.getTransform(merchant).previousPosition = savedMerchantPlace;
+    const uint32_t merchantInventory = edm.getNPCInventoryIndex(merchant);
+    BOOST_REQUIRE_NE(merchantInventory, INVALID_INVENTORY_INDEX);
+    std::array<InventorySlotData, 1> merchantSlots{};
+    merchantSlots[0].resourceHandle = gold;
+    merchantSlots[0].quantity = 23;
+    BOOST_REQUIRE(edm.replaceInventorySlots(merchantInventory, merchantSlots));
+
+    ai.setCurrentWeather(WeatherType::Rainy);
+    time.setGameDay(5);
+    time.setGameHour(17.25f);
+    const float savedHour = time.getGameHour();
+    const int savedDay = time.getGameDay();
+    const std::string savedWorldId = WorldManager::Instance().getCurrentWorldId();
+
+    m_stateManager.pushState(GameStateId::PAUSE);
+    BOOST_REQUIRE(mp_playState->saveCurrentSlot());
+    mp_playState->requestSavedLoad();
+    m_stateManager.changeStateClearingStack(GameStateId::GAME_PLAY);
+    pumpUntilPlayReady();
+
+    const EntityHandle restored = livePlayerHandle();
+    const Vector2D restoredPlace = edm.getTransform(restored).position;
+    BOOST_CHECK_CLOSE(restoredPlace.getX(), savedPlace.getX(), 0.001f);
+    BOOST_CHECK_CLOSE(restoredPlace.getY(), savedPlace.getY(), 0.001f);
+    BOOST_CHECK_CLOSE(edm.getCharacterData(restored).health, 42.0f, 0.001f);
+    BOOST_CHECK_EQUAL(
+        edm.getInventoryQuantity(edm.getCharacterData(restored).inventoryIndex, gold), 17);
+    BOOST_CHECK_EQUAL(ai.getPlayerStanding(restored, 1), savedStanding);
+    BOOST_CHECK(ai.getCurrentWeather() == WeatherType::Rainy);
+    BOOST_CHECK_CLOSE(time.getGameHour(), savedHour, 0.001f);
+    BOOST_CHECK_EQUAL(time.getGameDay(), savedDay);
+    BOOST_CHECK_EQUAL(WorldManager::Instance().getCurrentWorldId(), savedWorldId);
+
+    const EntityHandle restoredMerchant = findTrackedActorById(savedMerchantId);
+    BOOST_REQUIRE(restoredMerchant.isValid());
+    const Vector2D restoredMerchantPlace = edm.getTransform(restoredMerchant).position;
+    BOOST_CHECK_CLOSE(restoredMerchantPlace.getX(), savedMerchantPlace.getX(), 0.001f);
+    BOOST_CHECK_CLOSE(restoredMerchantPlace.getY(), savedMerchantPlace.getY(), 0.001f);
+    BOOST_CHECK_EQUAL(
+        edm.getInventoryQuantity(edm.getNPCInventoryIndex(restoredMerchant), gold), 23);
+
+    m_stateManager.update(kPlayDeltaTime);
+    EventManager::Instance().update();
+    const std::string status = UIManager::Instance().getText("time_label");
+    BOOST_CHECK(status.find("Rainy") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(TestSaveLeaveMainMenuLoadRestoresPlaySession) {
+    startNewGame();
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const EntityHandle player = livePlayerHandle();
+    const Vector2D savedPlace(204.0f, 236.0f);
+    edm.getTransform(player).position = savedPlace;
+    edm.getTransform(player).previousPosition = savedPlace;
+    edm.setCharacterHealth(player, 37.0f);
+
+    const auto gold = ResourceTemplateManager::Instance().getHandleById("gold_coins");
+    BOOST_REQUIRE(gold.isValid());
+    const uint32_t inventory = edm.getCharacterData(player).inventoryIndex;
+    std::array<InventorySlotData, 1> slots{};
+    slots[0].resourceHandle = gold;
+    slots[0].quantity = 19;
+    BOOST_REQUIRE(edm.replaceInventorySlots(inventory, slots));
+
+    ai.adjustPlayerStanding(player, 1, 6);
+    const int8_t savedStanding = ai.getPlayerStanding(player, 1);
+    BOOST_REQUIRE_EQUAL(savedStanding, 6);
+    ai.setCurrentWeather(WeatherType::Rainy);
+
+    m_stateManager.pushState(GameStateId::PAUSE);
+    BOOST_REQUIRE(mp_playState->saveCurrentSlot());
+    leaveToMainMenu();
+    loadFromMainMenu();
+    pumpUntilPlayReady();
+
+    const EntityHandle restored = livePlayerHandle();
+    const Vector2D restoredPlace = edm.getTransform(restored).position;
+    BOOST_CHECK_CLOSE(restoredPlace.getX(), savedPlace.getX(), 0.001f);
+    BOOST_CHECK_CLOSE(restoredPlace.getY(), savedPlace.getY(), 0.001f);
+    BOOST_CHECK_CLOSE(edm.getCharacterData(restored).health, 37.0f, 0.001f);
+    BOOST_CHECK_EQUAL(
+        edm.getInventoryQuantity(edm.getCharacterData(restored).inventoryIndex, gold), 19);
+    BOOST_CHECK_EQUAL(ai.getPlayerStanding(restored, 1), savedStanding);
+    BOOST_CHECK(ai.getCurrentWeather() == WeatherType::Rainy);
+
+    m_stateManager.update(kPlayDeltaTime);
+    EventManager::Instance().update();
+    const std::string status = UIManager::Instance().getText("time_label");
+    BOOST_CHECK(status.find("Rainy") != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(TestFailedSlotReadReturnsToMenuAndNewGameGenerates) {
+    startNewGame();
+    BOOST_REQUIRE(mp_playState->saveCurrentSlot());
+    leaveToMainMenu();
+    corruptCurrentSlotFile();
+
+    loadFromMainMenu();
+    pumpUntilMainMenu();
+    BOOST_CHECK(!UIManager::Instance().hasComponent("time_label"));
+    BOOST_CHECK_EQUAL(EntityDataManager::Instance().getEntityCount(EntityKind::Player), 0u);
+    BOOST_CHECK(!WorldManager::Instance().hasActiveWorld());
+
+    startNewGame();
+    BOOST_REQUIRE(WorldManager::Instance().hasActiveWorld());
+    const EntityHandle player = livePlayerHandle();
+    const Vector2D spawn = settlementSpawnOrCenter();
+    const Vector2D place = EntityDataManager::Instance().getTransform(player).position;
+    BOOST_CHECK_CLOSE(place.getX(), spawn.getX(), 0.001f);
+    BOOST_CHECK_CLOSE(place.getY(), spawn.getY(), 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(TestMissingWorldAfterSavedGenerateReturnsToMenuAndNewGameGenerates) {
+    startNewGame();
+    BOOST_REQUIRE(mp_playState->saveCurrentSlot());
+    rewriteCurrentSlotWorldWidth(1'000'000'000);
+    leaveToMainMenu();
+
+    loadFromMainMenu();
+    pumpUntilMainMenu();
+    BOOST_CHECK(!UIManager::Instance().hasComponent("time_label"));
+    BOOST_CHECK_EQUAL(EntityDataManager::Instance().getEntityCount(EntityKind::Player), 0u);
+    BOOST_CHECK(!WorldManager::Instance().hasActiveWorld());
+
+    startNewGame();
+    BOOST_REQUIRE(WorldManager::Instance().hasActiveWorld());
+    const EntityHandle player = livePlayerHandle();
+    const Vector2D spawn = settlementSpawnOrCenter();
+    const Vector2D place = EntityDataManager::Instance().getTransform(player).position;
+    BOOST_CHECK_CLOSE(place.getX(), spawn.getX(), 0.001f);
+    BOOST_CHECK_CLOSE(place.getY(), spawn.getY(), 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(TestRequestNewGameGeneratesSettlementSpawn) {
+    startNewGame();
+
+    const EntityHandle player = livePlayerHandle();
+    const Vector2D spawn = settlementSpawnOrCenter();
+    const Vector2D place = EntityDataManager::Instance().getTransform(player).position;
+    BOOST_CHECK_CLOSE(place.getX(), spawn.getX(), 0.001f);
+    BOOST_CHECK_CLOSE(place.getY(), spawn.getY(), 0.001f);
+
+    const auto gold = ResourceTemplateManager::Instance().getHandleById("gold_coins");
+    BOOST_REQUIRE(gold.isValid());
+    const uint32_t inventory =
+        EntityDataManager::Instance().getCharacterData(player).inventoryIndex;
+    BOOST_CHECK_EQUAL(
+        EntityDataManager::Instance().getInventoryQuantity(inventory, gold), 100);
+}
+
+BOOST_AUTO_TEST_CASE(TestOlderSlotAppliesPrefixPlaceAndKeepsStarterPack) {
+    startNewGame();
+
+    auto& edm = EntityDataManager::Instance();
+    const EntityHandle player = livePlayerHandle();
+    const Vector2D savedPlace(150.0f, 175.0f);
+    edm.getTransform(player).position = savedPlace;
+    edm.getTransform(player).previousPosition = savedPlace;
+
+    m_stateManager.changeState(GameStateId::MAIN_MENU);
+
+    Player writer;
+    writer.setPosition(savedPlace);
+    BOOST_REQUIRE(SaveGameManager::Instance().saveToSlot(
+        SaveGameManager::kCurrentPlaySlot, writer));
+    writer.clean();
+
+    mp_playState->requestSavedLoad();
+    m_stateManager.changeState(GameStateId::GAME_PLAY);
+    pumpUntilPlayReady();
+
+    const EntityHandle restored = livePlayerHandle();
+    const Vector2D restoredPlace = edm.getTransform(restored).position;
+    BOOST_CHECK_CLOSE(restoredPlace.getX(), savedPlace.getX(), 0.001f);
+    BOOST_CHECK_CLOSE(restoredPlace.getY(), savedPlace.getY(), 0.001f);
+
+    const auto gold = ResourceTemplateManager::Instance().getHandleById("gold_coins");
+    BOOST_REQUIRE(gold.isValid());
+    BOOST_CHECK_EQUAL(edm.getInventoryQuantity(
+                          edm.getCharacterData(restored).inventoryIndex, gold),
+        100);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

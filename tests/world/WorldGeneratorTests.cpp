@@ -14,6 +14,20 @@ using namespace VoidLight;
 
 BOOST_AUTO_TEST_SUITE(WorldGeneratorTestSuite)
 
+BOOST_AUTO_TEST_CASE(TestOversizedWorldDimensionsReturnNull) {
+    WorldGenerationConfig config;
+    config.width = 1'000'000'000;
+    config.height = 200;
+    config.seed = 12345;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.15f;
+    config.waterLevel = 0.3f;
+    config.mountainLevel = 0.7f;
+
+    auto world = WorldGenerator::generateWorld(config);
+    BOOST_CHECK(world == nullptr);
+}
+
 BOOST_AUTO_TEST_CASE(TestBasicWorldGeneration) {
     WorldGenerationConfig config;
     config.width = 50;

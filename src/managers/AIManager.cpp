@@ -1890,6 +1890,14 @@ FactionStance AIManager::getPlayerCreatureRelation(size_t edmIndex) const {
     return relationFromStanding(getPlayerCreatureScore(edmIndex));
 }
 
+void AIManager::capturePlayerStanding(EntityHandle player, const std::string& worldId,
+    PlayerStandingSaveBlob& out) const {
+    out.worldId = worldId;
+    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+        out.scores[faction] = getPlayerStanding(player, faction);
+    }
+}
+
 int8_t AIManager::getPlayerStanding(EntityHandle playerHandle, uint8_t faction) const {
     if (!playerHandle.isValid() || faction >= MAX_FACTIONS) {
         return 0;

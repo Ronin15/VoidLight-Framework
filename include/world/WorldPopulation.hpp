@@ -27,8 +27,8 @@ struct WorldPopulation {
 };
 
 // Main thread. Walks live tracked ActorIdentity owners and destroyed tracked
-// dead-id snapshots, and fills a save blob.
-[[nodiscard]] TrackedActorSaveBlob captureTrackedActors(const std::string& worldId);
+// dead-id snapshots. Clears records and keeps capacity.
+void captureTrackedActors(const std::string& worldId, TrackedActorSaveBlob& out);
 
 // Main thread, once, before populate. Clears then fills outHandles.
 // Empty blob.worldId or a mismatch with currentWorldId restores nothing.
@@ -36,8 +36,12 @@ void restoreTrackedActors(const TrackedActorSaveBlob& blob,
     const std::string& currentWorldId,
     std::vector<EntityHandle>& outHandles);
 
-// Main thread. Walks live anonymous animals and fills herd records.
-[[nodiscard]] WorldSaveBlob captureAnonymousHerds(const std::string& worldId);
+// Main thread. Walks live anonymous animals. Clears herds and keeps capacity.
+void captureAnonymousHerds(const std::string& worldId, WorldSaveBlob& out);
+
+// Main thread. Fills worldId, versions, config, harvest records, scarce cells,
+// and herds into the caller blob.
+void captureWorldSave(const std::string& worldId, WorldSaveBlob& out);
 
 // Main thread, after restoreTrackedActors. Appends to inOutHandles.
 // Empty blob.worldId or a mismatch with currentWorldId restores nothing.

@@ -990,7 +990,8 @@ BOOST_AUTO_TEST_CASE(TestRestoreTrackedWolfAndVillagerThenPopulate) {
     PlayerStandingSaveBlob standing;
     fillStandingBlob(standing, playerHandle);
     const int8_t savedVillagerStanding = standing.scores[villagerFaction];
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     BOOST_REQUIRE(saves.save("slice20_restore.dat", player, discovery, standing, actors));
 
     const EntityHandle firstDeer = [&]() {
@@ -1122,7 +1123,8 @@ BOOST_AUTO_TEST_CASE(TestAnonymousDeerDoesNotKeepHandleAcrossReload) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     BOOST_REQUIRE(saves.save("slice20_deer.dat", player, discovery, standing, actors));
 
     worldMgr.unloadWorld();
@@ -1184,7 +1186,8 @@ BOOST_AUTO_TEST_CASE(TestWorldIdMismatchDropsActorsAndPopulatesFresh) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     BOOST_REQUIRE(saves.save("slice20_mismatch.dat", player, discovery, standing, actors));
 
     worldMgr.unloadWorld();
@@ -1304,7 +1307,8 @@ BOOST_AUTO_TEST_CASE(TestPopulateSkipDoesNotDuplicateRestoredId) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     BOOST_REQUIRE(saves.save("slice20_dup.dat", player, discovery, standing, actors));
 
     worldMgr.unloadWorld();
@@ -1375,7 +1379,8 @@ BOOST_AUTO_TEST_CASE(TestRestoreTrackedPupRecomputesFollowLeader) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     fillStandingBlob(standing, player.getHandle());
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     BOOST_REQUIRE_GE(actors.records.size(), 3u);
     bool sawPup = false;
     bool sawAdult = false;
@@ -1579,7 +1584,8 @@ BOOST_AUTO_TEST_CASE(TestDeadTrackedWolfDoesNotRestore) {
     BOOST_REQUIRE(deerHit->wasLethal());
     edm.processDestructionQueue();
 
-    const TrackedActorSaveBlob captured = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob captured;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), captured);
     bool sawDeadWolf = false;
     bool sawAnonymousDeer = false;
     for (const TrackedActorSaveRecord& record : captured.records) {
@@ -1652,7 +1658,8 @@ BOOST_AUTO_TEST_CASE(TestLivingSaveThenDeathDoesNotRestoreWolf) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     fillStandingBlob(standing, playerHandle);
-    const TrackedActorSaveBlob livingActors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob livingActors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), livingActors);
     bool livingWolfDeadBit = true;
     for (const TrackedActorSaveRecord& record : livingActors.records) {
         if (record.id == savedWolfId) {
@@ -1691,21 +1698,7 @@ BOOST_AUTO_TEST_CASE(TestLivingSaveThenDeathDoesNotRestoreWolf) {
 }
 
 void fillWorldSaveBlob(WorldSaveBlob& blob) {
-    auto& worldMgr = WorldManager::Instance();
-    blob = captureAnonymousHerds(worldMgr.getCurrentWorldId());
-    BOOST_REQUIRE(worldMgr.copyGenerationConfig(blob.config));
-    VoidLight::HarvestRespawn::copyDepletedSaveRecords(blob.harvestables);
-    std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> scarce;
-    VoidLight::HarvestRespawn::copyScarceAreas(scarce);
-    blob.scarceCells.reserve(scarce.size());
-    for (const auto& cell : scarce) {
-        ScarceCellSaveRecord record{};
-        record.cellX = cell.cellX;
-        record.cellY = cell.cellY;
-        record.centerX = cell.center.getX();
-        record.centerY = cell.center.getY();
-        blob.scarceCells.push_back(record);
-    }
+    captureWorldSave(WorldManager::Instance().getCurrentWorldId(), blob);
 }
 
 [[nodiscard]] EntityHandle findAnonymousDeer() {
@@ -1969,7 +1962,8 @@ BOOST_AUTO_TEST_CASE(TestMatchingWorldRestoreReturnsAnonymousDeerWithoutDuplicat
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     WorldSaveBlob world;
     fillWorldSaveBlob(world);
     const size_t savedHerdCount = world.herds.size();
@@ -2047,7 +2041,8 @@ BOOST_AUTO_TEST_CASE(TestDeadHerdAnimalStaysGone) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     WorldSaveBlob world;
     fillWorldSaveBlob(world);
     const size_t savedLiveCount = world.herds.size();
@@ -2091,7 +2086,8 @@ BOOST_AUTO_TEST_CASE(TestOlderSlotWithoutWorldBlockStillGeneratesAnonymousAnimal
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     BOOST_REQUIRE(saves.save("slice27_older.dat", player, discovery, standing, actors));
 
     worldMgr.unloadWorld();
@@ -2138,7 +2134,8 @@ BOOST_AUTO_TEST_CASE(TestWorldIdMismatchDropsWorldBlockAndGeneratesHerds) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     WorldSaveBlob world;
     fillWorldSaveBlob(world);
     BOOST_REQUIRE(saves.save("slice27_mismatch.dat", player, discovery, standing, actors, world));
@@ -2207,7 +2204,8 @@ BOOST_AUTO_TEST_CASE(TestLoadWorldDoesNotClearSlice25DeadTrackedIds) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     WorldSaveBlob world;
     fillWorldSaveBlob(world);
     BOOST_REQUIRE(saves.save("slice27_deadwolf.dat", player, discovery, standing, actors, world));
@@ -2260,7 +2258,8 @@ BOOST_AUTO_TEST_CASE(TestMatchingLoadWithAllTrackedDeadDoesNotRepopulateTracked)
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     WorldSaveBlob world;
     fillWorldSaveBlob(world);
     BOOST_REQUIRE(saves.save("slice27_alldead.dat", player, discovery, standing, actors, world));
@@ -2344,7 +2343,8 @@ BOOST_AUTO_TEST_CASE(TestTradeAwayMerchantStackSaveLoadKeepsStackGone) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     WorldSaveBlob world;
     fillWorldSaveBlob(world);
     InventorySaveBlob inventories;
@@ -2404,7 +2404,8 @@ BOOST_AUTO_TEST_CASE(TestPlayerPackReturnsSavedSlots) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     WorldSaveBlob world;
     fillWorldSaveBlob(world);
     InventorySaveBlob inventories;
@@ -2459,7 +2460,8 @@ BOOST_AUTO_TEST_CASE(TestOlderSlotWithoutInventoryTailSeedsStartingItems) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     WorldSaveBlob world;
     fillWorldSaveBlob(world);
     writeVersion6WorldSlot("slice28_older.dat", player, discovery, standing, actors, world);
@@ -2540,7 +2542,8 @@ BOOST_AUTO_TEST_CASE(TestWorldIdMismatchDropsInventoriesAndSeedsFresh) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     WorldSaveBlob world;
     fillWorldSaveBlob(world);
     InventorySaveBlob inventories;
@@ -2600,7 +2603,8 @@ BOOST_AUTO_TEST_CASE(TestAnonymousHerdDoesNotSaveInventory) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     WorldSaveBlob world;
     fillWorldSaveBlob(world);
     InventorySaveBlob inventories;
@@ -2664,7 +2668,8 @@ BOOST_AUTO_TEST_CASE(TestTrackedInventoryRestoreDoesNotDuplicateStartingStock) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     WorldSaveBlob world;
     fillWorldSaveBlob(world);
     InventorySaveBlob inventories;
@@ -2731,7 +2736,8 @@ BOOST_AUTO_TEST_CASE(TestRestoreTrackedWolfHalfHealth) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     WorldSaveBlob world;
     fillWorldSaveBlob(world);
     InventorySaveBlob inventories;
@@ -2798,7 +2804,8 @@ BOOST_AUTO_TEST_CASE(TestOlderSlotWithoutHealthTailLeavesFactoryWolfHealth) {
     fillDiscoveryBlob(discovery);
     PlayerStandingSaveBlob standing;
     standing.worldId = worldMgr.getCurrentWorldId();
-    const TrackedActorSaveBlob actors = captureTrackedActors(worldMgr.getCurrentWorldId());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
     WorldSaveBlob world;
     fillWorldSaveBlob(world);
     writeVersion6WorldSlot("slice29_older.dat", player, discovery, standing, actors, world);
@@ -2826,6 +2833,87 @@ BOOST_AUTO_TEST_CASE(TestOlderSlotWithoutHealthTailLeavesFactoryWolfHealth) {
     const size_t restoredIdx = findLiveActorIndex(savedWolfId);
     BOOST_REQUIRE_NE(restoredIdx, SIZE_MAX);
     BOOST_CHECK_CLOSE(edm.getCharacterDataByIndex(restoredIdx).health, 60.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(TestCaptureTrackedActorsFillsCallerBlob) {
+    auto& worldMgr = WorldManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(60606)));
+
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
+    BOOST_CHECK_EQUAL(actors.worldId, worldMgr.getCurrentWorldId());
+    BOOST_REQUIRE(!actors.records.empty());
+
+    bool sawLive = false;
+    for (const TrackedActorSaveRecord& record : actors.records) {
+        if (record.dead == 0) {
+            sawLive = true;
+            break;
+        }
+    }
+    BOOST_CHECK(sawLive);
+
+    const EntityHandle wolf = findTrackedWolf();
+    BOOST_REQUIRE(wolf.isValid());
+    auto& edm = EntityDataManager::Instance();
+    const size_t wolfIdx = edm.getIndex(wolf);
+    BOOST_REQUIRE_NE(wolfIdx, SIZE_MAX);
+    const uint32_t savedWolfId = edm.getActorIdentity(wolfIdx)->id;
+    Player player;
+    auto wolfHit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, player.getHandle(), wolf, 10000.0f);
+    EventManager::Instance().dispatchEvent(wolfHit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(wolfHit->wasLethal());
+    edm.processDestructionQueue();
+
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
+    bool sawDead = false;
+    for (const TrackedActorSaveRecord& record : actors.records) {
+        if (record.id == savedWolfId) {
+            sawDead = true;
+            BOOST_CHECK_EQUAL(record.dead, 1);
+        }
+    }
+    BOOST_CHECK(sawDead);
+}
+
+BOOST_AUTO_TEST_CASE(TestCaptureWorldSaveFillsLiveWorldTail) {
+    auto& worldMgr = WorldManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(61616)));
+
+    WorldSaveBlob world;
+    captureWorldSave(worldMgr.getCurrentWorldId(), world);
+    BOOST_CHECK_EQUAL(world.worldId, worldMgr.getCurrentWorldId());
+
+    WorldGenerationConfig copied{};
+    BOOST_REQUIRE(worldMgr.copyGenerationConfig(copied));
+    BOOST_CHECK_EQUAL(world.config.width, copied.width);
+    BOOST_CHECK_EQUAL(world.config.height, copied.height);
+    BOOST_CHECK_EQUAL(world.config.seed, copied.seed);
+
+    WorldSaveBlob herds;
+    captureAnonymousHerds(worldMgr.getCurrentWorldId(), herds);
+    BOOST_CHECK_EQUAL(world.herds.size(), herds.herds.size());
+
+    std::vector<HarvestableDepletionSaveRecord> harvest;
+    VoidLight::HarvestRespawn::copyDepletedSaveRecords(harvest);
+    BOOST_CHECK_EQUAL(world.harvestables.size(), harvest.size());
+
+    std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> scarce;
+    VoidLight::HarvestRespawn::copyScarceAreas(scarce);
+    BOOST_CHECK_EQUAL(world.scarceCells.size(), scarce.size());
+}
+
+BOOST_AUTO_TEST_CASE(TestRestorePlayerHealthWritesSavedValue) {
+    auto& worldMgr = WorldManager::Instance();
+    BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(62626)));
+
+    Player player;
+    HealthSaveBlob health;
+    health.hasPlayer = 1;
+    health.playerHealth = 50.0f;
+    restorePlayerHealth(health, player.getHandle());
+    BOOST_CHECK_CLOSE(player.getHealth(), 50.0f, 0.001f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

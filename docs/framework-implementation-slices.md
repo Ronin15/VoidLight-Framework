@@ -1718,7 +1718,7 @@ Checklist:
 
 - [x] Design: session tail, player health, tracked health field, weather restore, and stance tail
 - [x] Time, weather, season, and total game seconds return
-- [ ] After enter, the `WeatherController` view matches the saved weather. Tests write the view after constructing `WeatherController`. `GamePlayState::enter()` still starts that view at Clear.
+- [x] After enter, the `WeatherController` view matches the saved weather. Tests write the view after constructing `WeatherController`. `GamePlayState::enter()` still starts that view at Clear.
 - [x] A wounded player returns with the saved health
 - [x] A wounded tracked actor returns with the saved health
 - [x] A Hostile stance cell and its quiet timer return
@@ -1757,21 +1757,21 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: pause actions and the production restore order, including `populate = false`, populate after restore, and the post-enter restore of player pack, place, health, standing, and weather
-- [ ] Pause can save the live slot
-- [ ] Load restores the same world, actors, inventories, clocks, and player health
-- [ ] Load does not leave the player at the first-settlement spawn or with the fresh starter pack
-- [ ] Load restores faction standing and weather after `GamePlayState::enter()`
-- [ ] A new game still generates
-- [ ] Owning docs updated (`docs/gameStates/PauseState.md`, `docs/gameStates/LoadingState.md`, `docs/gameStates/GamePlayState.md`, `docs/world/WorldPopulation.md`)
-- [ ] Tests updated in the same change
+- [x] Design: pause actions and the production restore order, including `populate = false`, populate after restore, and the post-enter restore of player pack, place, health, standing, and weather
+- [x] Pause can save the live slot
+- [x] Load restores the same world, actors, inventories, clocks, and player health
+- [x] Load does not leave the player at the first-settlement spawn or with the fresh starter pack
+- [x] Load restores faction standing and weather after `GamePlayState::enter()`
+- [x] A new game still generates
+- [x] Owning docs updated (`docs/gameStates/PauseState.md`, `docs/gameStates/LoadingState.md`, `docs/gameStates/GamePlayState.md`, `docs/world/WorldPopulation.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Save from pause, leave, load: the player returns to the saved place, saved health, saved pack, saved standing, and saved weather on the saved map
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `save_manager_tests`, `loading_state_tests`, `world_population_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Save from pause, leave, load: the player returns to the saved place, saved health, saved pack, saved standing, and saved weather on the saved map
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `save_manager_tests`, `loading_state_tests`, `world_population_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 - [ ] Interactive confirmation in `VoidLight_Template`
 
 Status: Not started

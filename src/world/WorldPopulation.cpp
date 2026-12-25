@@ -10,6 +10,8 @@
 #include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
+#include "managers/WorldManager.hpp"
+#include "world/HarvestRespawn.hpp"
 #include "world/NpcSpawn.hpp"
 #include "world/WorldData.hpp"
 
@@ -405,15 +407,15 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
         outHandles.size(), wildernessSpawned, animalsSpawned, monstersSpawned, world.worldId));
 }
 
-TrackedActorSaveBlob captureTrackedActors(const std::string& worldId) {
-    TrackedActorSaveBlob blob;
-    blob.worldId = worldId;
+void captureTrackedActors(const std::string& worldId, TrackedActorSaveBlob& out) {
+    out.worldId = worldId;
+    out.records.clear();
 
     auto& edm = EntityDataManager::Instance();
     auto& ai = AIManager::Instance();
     const auto identities = edm.actorIdentitySidecar().dense();
     const auto owners = edm.actorIdentitySidecar().owners();
-    blob.records.reserve(identities.size());
+    out.records.reserve(identities.size());
 
     const EntityHandle player = ai.getPlayerHandle();
     const bool playerLive = player.isValid() && edm.getIndex(player) != SIZE_MAX;
@@ -453,11 +455,11 @@ TrackedActorSaveBlob captureTrackedActors(const std::string& worldId) {
             record.relationScore = ai.getPlayerStanding(player, character.faction);
         }
         record.dead = edm.getHotDataByIndex(edmIndex).isAlive() ? 0 : 1;
-        blob.records.push_back(record);
+        out.records.push_back(record);
     }
 
-    auto idAlreadyCaptured = [&blob](uint32_t id) {
-        for (const TrackedActorSaveRecord& record : blob.records) {
+    auto idAlreadyCaptured = [&out](uint32_t id) {
+        for (const TrackedActorSaveRecord& record : out.records) {
             if (record.id == id) {
                 return true;
             }
@@ -480,9 +482,8 @@ TrackedActorSaveBlob captureTrackedActors(const std::string& worldId) {
         record.posX = dead.posX;
         record.posY = dead.posY;
         record.dead = 1;
-        blob.records.push_back(record);
+        out.records.push_back(record);
     }
-    return blob;
 }
 
 void restoreTrackedActors(const TrackedActorSaveBlob& blob,
@@ -593,18 +594,18 @@ void restoreTrackedActors(const TrackedActorSaveBlob& blob,
     }
 }
 
-WorldSaveBlob captureAnonymousHerds(const std::string& worldId) {
-    WorldSaveBlob blob;
-    blob.worldId = worldId;
-    blob.herdRecordVersion = 1;
+void captureAnonymousHerds(const std::string& worldId, WorldSaveBlob& out) {
+    out.worldId = worldId;
+    out.herdRecordVersion = 1;
+    out.herds.clear();
 
     auto& edm = EntityDataManager::Instance();
     auto& ai = AIManager::Instance();
     const auto npcSpan = edm.getIndicesByKind(EntityKind::NPC);
-    blob.herds.reserve(std::min(npcSpan.size(), static_cast<size_t>(256)));
+    out.herds.reserve(std::min(npcSpan.size(), static_cast<size_t>(256)));
 
     for (size_t idx : npcSpan) {
-        if (blob.herds.size() >= 256) {
+        if (out.herds.size() >= 256) {
             break;
         }
         const EntityHandle handle = edm.getHandle(idx);
@@ -626,9 +627,29 @@ WorldSaveBlob captureAnonymousHerds(const std::string& worldId) {
         record.posX = position.getX();
         record.posY = position.getY();
         record.relationScore = ai.getPlayerCreatureScore(idx);
-        blob.herds.push_back(record);
+        out.herds.push_back(record);
     }
-    return blob;
+}
+
+void captureWorldSave(const std::string& worldId, WorldSaveBlob& out) {
+    out.worldId = worldId;
+    out.blockVersion = 1;
+    out.harvestables.clear();
+    out.scarceCells.clear();
+    captureAnonymousHerds(worldId, out);
+    WorldManager::Instance().copyGenerationConfig(out.config);
+    HarvestRespawn::copyDepletedSaveRecords(out.harvestables);
+    std::vector<HarvestRespawn::ScarceAreaRecord> scarce;
+    HarvestRespawn::copyScarceAreas(scarce);
+    out.scarceCells.reserve(scarce.size());
+    for (const HarvestRespawn::ScarceAreaRecord& cell : scarce) {
+        ScarceCellSaveRecord record{};
+        record.cellX = cell.cellX;
+        record.cellY = cell.cellY;
+        record.centerX = cell.center.getX();
+        record.centerY = cell.center.getY();
+        out.scarceCells.push_back(record);
+    }
 }
 
 void restoreAnonymousHerds(const WorldSaveBlob& blob,

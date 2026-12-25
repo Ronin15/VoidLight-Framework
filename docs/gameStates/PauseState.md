@@ -5,8 +5,9 @@
 ## Overview
 
 `PauseState` is a stack-pushed overlay state above gameplay. It globally pauses
-gameplay managers, displays a dimmed overlay and menu buttons, and resumes or
-returns to the main menu through typed `GameStateId` calls.
+gameplay managers, displays a dimmed overlay and menu buttons, and resumes,
+saves, loads, or returns to the main menu through typed `GameStateId` calls.
+Save and Load invoke `GamePlayState`. They do not copy restore rules.
 
 Resume is the same `GamePlayState` instance: `pushState(PAUSE)` pauses GamePlay
 and enters Pause; `popState()` exits Pause and resumes that GamePlay (world
@@ -29,7 +30,12 @@ UI is preserved underneath the pause overlay.
 ## Transitions
 
 - Resume: `mp_stateManager->popState()`
-- Main Menu: `mp_stateManager->changeStateClearingStack(GameStateId::MAIN_MENU)`
+- Save: `GamePlayState::saveCurrentSlot()` writes slot
+  `SaveGameManager::kCurrentPlaySlot` (1) and stays paused
+- Load: confirm, then `GamePlayState::requestSavedLoad()` and
+  `changeStateClearingStack(GAME_PLAY)`. Load is disabled when slot 1 is empty
+- Main Menu: confirm text is `Progress since the last save will be lost.`,
+  then `mp_stateManager->changeStateClearingStack(GameStateId::MAIN_MENU)`
 
 ## Related Docs
 

@@ -46,6 +46,7 @@
 class PathfinderManager;
 enum class WeatherType;
 struct StanceSaveBlob;
+struct PlayerStandingSaveBlob;
 
 // BehaviorType enum is defined in EntityDataManager.hpp
 
@@ -317,6 +318,12 @@ public:
    */
     void adjustPlayerStanding(EntityHandle playerHandle, uint8_t towardFaction, int8_t delta);
     [[nodiscard]] int8_t getPlayerStanding(EntityHandle playerHandle, uint8_t faction) const;
+    /**
+     * @brief Copy worldId and the 16 player standing scores into a save blob.
+     *        Reuses the caller blob. Main thread.
+     */
+    void capturePlayerStanding(EntityHandle player, const std::string& worldId,
+        PlayerStandingSaveBlob& out) const;
     /**
      * @brief Replace player faction standing from a saved blob. Main thread only.
      * @details No-op unless player is a live EntityKind::Player and scores.size()

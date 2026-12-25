@@ -74,8 +74,9 @@ void setCurrentWeather(WeatherType weather);
 
 Write the weather view. `WeatherType::Custom` leaves the view unchanged.
 This setter does not emit Weather. Live view updates otherwise come from
-WeatherCheck. Tests call this after constructing the view. `GamePlayState`
-stays unwired.
+WeatherCheck. Tests call this after constructing the view. A saved
+`GamePlayState::enter()` constructs the view at Clear, then writes the saved
+weather here after `registerEventHandlers` and re-emits Weather.
 
 ### getCurrentWeatherString()
 

@@ -4,8 +4,10 @@
 */
 
 #include "gameStates/PauseState.hpp"
+#include "gameStates/GamePlayState.hpp"
 #include "gameStates/SettingsMenuState.hpp"
 #include "managers/InputManager.hpp"
+#include "managers/SaveGameManager.hpp"
 #include "managers/UIManager.hpp"
 #include "managers/UIConstants.hpp"
 #include "managers/GameStateManager.hpp"
@@ -41,16 +43,34 @@ bool PauseState::enter() {
     // Create centered buttons for pause menu
     int buttonWidth = 200;
     int buttonHeight = 40;
-    int buttonSpacing = 60;
-    int firstButtonY = 50; // Offset from center
+    int buttonSpacing = 52;
+    int firstButtonY = -70; // Offset from center so five buttons still fit
 
     ui.createCenteredButton("pause_resume_btn", firstButtonY, buttonWidth, buttonHeight, "Resume Game");
-    ui.createCenteredButton("pause_settings_btn", firstButtonY + buttonSpacing, buttonWidth, buttonHeight, "Settings");
-    ui.createCenteredButton("pause_mainmenu_btn", firstButtonY + 2 * buttonSpacing, buttonWidth, buttonHeight, "Main Menu");
+    ui.createCenteredButton("pause_save_btn", firstButtonY + buttonSpacing, buttonWidth, buttonHeight, "Save");
+    ui.createCenteredButton("pause_load_btn", firstButtonY + 2 * buttonSpacing, buttonWidth, buttonHeight, "Load");
+    ui.createCenteredButton("pause_settings_btn", firstButtonY + 3 * buttonSpacing, buttonWidth, buttonHeight, "Settings");
+    ui.createCenteredButton("pause_mainmenu_btn", firstButtonY + 4 * buttonSpacing, buttonWidth, buttonHeight, "Main Menu");
+
+    ui.setComponentEnabled("pause_load_btn",
+        SaveGameManager::Instance().slotExists(SaveGameManager::kCurrentPlaySlot));
 
     // Set button callbacks - capture mp_stateManager for proper architecture
     ui.setOnClick("pause_resume_btn", [this]() {
         mp_stateManager->popState();
+    });
+
+    ui.setOnClick("pause_save_btn", [this]() {
+        if (auto* playState = dynamic_cast<GamePlayState*>(
+                mp_stateManager->getState(GameStateId::GAME_PLAY).get())) {
+            playState->saveCurrentSlot();
+        }
+        UIManager::Instance().setComponentEnabled("pause_load_btn",
+            SaveGameManager::Instance().slotExists(SaveGameManager::kCurrentPlaySlot));
+    });
+
+    ui.setOnClick("pause_load_btn", [this]() {
+        openLoadConfirm();
     });
 
     ui.setOnClick("pause_settings_btn", [this]() {
@@ -87,7 +107,7 @@ bool PauseState::enter() {
 
     ui.createLabel("pause_confirm_text",
         {dialogX + 20, dialogY + 60, 360, 40},
-        "Unsaved progress will be lost.",
+        "Progress since the last save will be lost.",
         "pause_confirm_panel");
     ui.setComponentPositioning("pause_confirm_text",
         {UIPositionMode::CENTERED_BOTH, 0, -20, 360, 40});
@@ -116,7 +136,52 @@ bool PauseState::enter() {
     // linked children (title/text/buttons) via their parentId.
     ui.setComponentVisible("pause_confirm_panel", false);
 
+    ui.createPanel("pause_load_confirm_panel", {dialogX, dialogY, dialogWidth, dialogHeight});
+    ui.setComponentPositioning("pause_load_confirm_panel",
+        {UIPositionMode::CENTERED_BOTH, 0, 0, dialogWidth, dialogHeight});
+
+    ui.createLabel("pause_load_confirm_title",
+        {dialogX + 20, dialogY + 20, 360, 30},
+        "Load Game?",
+        "pause_load_confirm_panel");
+    ui.setComponentPositioning("pause_load_confirm_title",
+        {UIPositionMode::CENTERED_BOTH, 0, -65, 360, 30});
+
+    ui.createLabel("pause_load_confirm_text",
+        {dialogX + 20, dialogY + 60, 360, 40},
+        "Progress since the last save will be lost.",
+        "pause_load_confirm_panel");
+    ui.setComponentPositioning("pause_load_confirm_text",
+        {UIPositionMode::CENTERED_BOTH, 0, -20, 360, 40});
+
+    ui.createButtonDanger("pause_load_confirm_yes_btn",
+        {dialogX + 25, dialogY + 120, 150, 40},
+        "Load",
+        "pause_load_confirm_panel");
+    ui.setComponentPositioning("pause_load_confirm_yes_btn",
+        {UIPositionMode::CENTERED_BOTH, 100, 40, 150, 40});
+    ui.setOnClick("pause_load_confirm_yes_btn", [this]() {
+        if (auto* playState = dynamic_cast<GamePlayState*>(
+                mp_stateManager->getState(GameStateId::GAME_PLAY).get())) {
+            playState->requestSavedLoad();
+        }
+        mp_stateManager->changeStateClearingStack(GameStateId::GAME_PLAY);
+    });
+
+    ui.createButtonWarning("pause_load_confirm_cancel_btn",
+        {dialogX + 225, dialogY + 120, 150, 40},
+        "Cancel",
+        "pause_load_confirm_panel");
+    ui.setComponentPositioning("pause_load_confirm_cancel_btn",
+        {UIPositionMode::CENTERED_BOTH, -100, 40, 150, 40});
+    ui.setOnClick("pause_load_confirm_cancel_btn", [this]() {
+        closeLoadConfirm();
+    });
+
+    ui.setComponentVisible("pause_load_confirm_panel", false);
+
     m_confirmDialogOpen = false;
+    m_loadConfirmDialogOpen = false;
     m_selectedIndex = 0;
     VoidLight::MenuNavigation::applySelection(kNavOrder, m_selectedIndex);
 
@@ -129,7 +194,9 @@ void PauseState::update(float) {
     if (!ui.isShutdown()) {
         ui.update(0.0f);
     }
-    if (m_confirmDialogOpen) {
+    if (m_loadConfirmDialogOpen) {
+        VoidLight::MenuNavigation::applySelection(kLoadConfirmNavOrder, m_selectedIndex);
+    } else if (m_confirmDialogOpen) {
         VoidLight::MenuNavigation::applySelection(kConfirmNavOrder, m_selectedIndex);
     } else {
         VoidLight::MenuNavigation::applySelection(kNavOrder, m_selectedIndex);
@@ -148,9 +215,12 @@ bool PauseState::exit() {
     ui.clearKeyboardSelection();
     ui.removeComponent("pause_title");
     ui.removeComponent("pause_resume_btn");
+    ui.removeComponent("pause_save_btn");
+    ui.removeComponent("pause_load_btn");
     ui.removeComponent("pause_settings_btn");
     ui.removeComponent("pause_mainmenu_btn");
     ui.removeComponent("pause_confirm_panel"); // cascades to its linked children
+    ui.removeComponent("pause_load_confirm_panel");
     // Overlay is shared; resume() removes it when returning to GamePlay. Full
     // stack teardown clears it via GameStateManager's full-screen UI clear.
 
@@ -163,6 +233,14 @@ void PauseState::handleInput() {
 
     // Confirm dialog is modal — it consumes all input so Pause/R cannot
     // resume or fall through to the pause menu behind it.
+    if (m_loadConfirmDialogOpen) {
+        VoidLight::MenuNavigation::readInputs(kLoadConfirmNavOrder, m_selectedIndex);
+        if (VoidLight::MenuNavigation::cancelPressed()) {
+            closeLoadConfirm();
+        }
+        return;
+    }
+
     if (m_confirmDialogOpen) {
         VoidLight::MenuNavigation::readInputs(kConfirmNavOrder, m_selectedIndex);
         if (VoidLight::MenuNavigation::cancelPressed()) {
@@ -186,13 +264,20 @@ void PauseState::handleInput() {
     }
 }
 
+void PauseState::setPauseButtonsVisible(bool visible) {
+    auto& ui = UIManager::Instance();
+    ui.setComponentVisible("pause_resume_btn", visible);
+    ui.setComponentVisible("pause_save_btn", visible);
+    ui.setComponentVisible("pause_load_btn", visible);
+    ui.setComponentVisible("pause_settings_btn", visible);
+    ui.setComponentVisible("pause_mainmenu_btn", visible);
+}
+
 void PauseState::openMainMenuConfirm() {
     m_confirmDialogOpen = true;
     auto& ui = UIManager::Instance();
 
-    ui.setComponentVisible("pause_resume_btn", false);
-    ui.setComponentVisible("pause_settings_btn", false);
-    ui.setComponentVisible("pause_mainmenu_btn", false);
+    setPauseButtonsVisible(false);
     ui.setComponentVisible("pause_confirm_panel", true);
 
     // Default focus: Cancel (index 0 in kConfirmNavOrder)
@@ -205,12 +290,32 @@ void PauseState::closeMainMenuConfirm() {
     auto& ui = UIManager::Instance();
 
     ui.setComponentVisible("pause_confirm_panel", false);
-    ui.setComponentVisible("pause_resume_btn", true);
-    ui.setComponentVisible("pause_settings_btn", true);
-    ui.setComponentVisible("pause_mainmenu_btn", true);
+    setPauseButtonsVisible(true);
 
     // Return focus to the Main Menu button (last item in kNavOrder)
     m_selectedIndex = kNavOrder.size() - 1;
+    VoidLight::MenuNavigation::reset();
+}
+
+void PauseState::openLoadConfirm() {
+    m_loadConfirmDialogOpen = true;
+    auto& ui = UIManager::Instance();
+
+    setPauseButtonsVisible(false);
+    ui.setComponentVisible("pause_load_confirm_panel", true);
+
+    m_selectedIndex = 0;
+    VoidLight::MenuNavigation::reset();
+}
+
+void PauseState::closeLoadConfirm() {
+    m_loadConfirmDialogOpen = false;
+    auto& ui = UIManager::Instance();
+
+    ui.setComponentVisible("pause_load_confirm_panel", false);
+    setPauseButtonsVisible(true);
+
+    m_selectedIndex = 2;
     VoidLight::MenuNavigation::reset();
 }
 

@@ -28,6 +28,7 @@
 
 // Forward declaration
 enum class WeatherType;
+struct SessionSaveBlob;
 
 /**
  * @brief Weather probability configuration for a season
@@ -211,6 +212,12 @@ public:
      *        day. Stamps the weather-check hour to the restored hour.
      */
     void restoreSessionClock(float hour, int day, float totalGameSeconds);
+
+    /**
+     * @brief Copy hour, day, total seconds, and season into a session blob.
+     *        Caller writes worldId and weather. Reuses the caller blob.
+     */
+    void captureSessionClock(SessionSaveBlob& out) const;
 
     /**
      * @brief Set sunrise and sunset hours

@@ -13,8 +13,8 @@ registry plus current-world settlement queries. Spawn algorithm lives in
 
 `loadNewWorld` populates only when `WorldGenerationConfig::populate` is
 `true` (the default). `false` loads the world (tiles, settlements,
-harvestables) with no populated NPCs and no registry entry; AIDemo, EventDemo,
-and NPC-free test fixtures use it.
+harvestables) with no populated NPCs and no registry entry. AIDemo, EventDemo,
+NPC-free test fixtures, saved load (`loadWorld`), and older-slot load use it.
 
 `WorldHarvestInit` is the sibling harvest spawn helper. Do not put
 environment, stance, forage, decision, discovery, or background-tick policy
@@ -25,24 +25,24 @@ on WorldManager.
 `WorldPopulation::populate` fills in this order: settlements, wilderness
 Warriors, animals, then monsters. Every `trySpawn*` refuses once
 `outHandles` reaches `MAX_POPULATED_NPCS_PER_WORLD` (256)
-(`src/world/WorldPopulation.cpp:102`, `:124`, `:145`). Settlements take the
-shared cap first (`:211-264`). Wilderness Warriors then take
+(`src/world/WorldPopulation.cpp:104`, `:126`, `:148`). Settlements take the
+shared cap first (`:214-265`). Wilderness Warriors then take
 `MAX_WILDERNESS_NPCS_PER_WORLD` (32) (`include/world/WorldPopulation.hpp:21`).
 Wildlife uses whatever remains of the 256, with its own caps:
 `MAX_WILDERNESS_ANIMALS_PER_WORLD` (32) and
 `MAX_WILDERNESS_MONSTERS_PER_WORLD` (16) (`:22-23`).
 
 Wildlife walks the same 64-tile blocks as Warriors (`WILDERNESS_BLOCK_TILES`,
-`:24`), reuses `isWalkable` (`src/world/WorldPopulation.cpp:43-45`), skips
-used tiles and `isInsideAnySettlement` (`:35-37`, `:47-50`), and places one spawn per
+`:24`), reuses `isWalkable` (`src/world/WorldPopulation.cpp:45-47`), skips
+used tiles and `isInsideAnySettlement` (`:37-39`, `:49-52`), and places one spawn per
 block per category. Animals spawn on `PLAINS`, `FOREST`, and `SWAMP`
-(`:159-161`). Monsters spawn on `FOREST` and `HAUNTED` (`:163-165`). No
+(`:161-163`). Monsters spawn on `FOREST` and `HAUNTED` (`:165-167`). No
 wildlife on `OCEAN`, `MOUNTAIN`, `DESERT`, or `CELESTIAL`.
 
 Animal kinds come from `getSpeciesIds()`, round-robin, role `"Adult"` only
-(`:301`, `:332-349`). Populate does not spawn Pups. Monster kinds come from `getMonsterTypeIds()` with
-`"Dragon"` and `"Boss"` dropped (`:169-171`, `:301-309`), round-robin, variant
-`"Scout"` (`:387`). Scout already keeps the Boss variant out. Empty
+(`:303`, `:335-351`). Populate does not spawn Pups. Monster kinds come from `getMonsterTypeIds()` with
+`"Dragon"` and `"Boss"` dropped (`:171-173`, `:303-310`), round-robin, variant
+`"Scout"` (`:389`). Scout already keeps the Boss variant out. Empty
 registry skips that category. Populate does not override behavior, so
 factory JSON `suggestedBehavior` stays: Adult Wander, Scout Chase. Kin-follow
 does not change that Adult-only spawn set.
@@ -111,9 +111,9 @@ populate registry), and `NPCSpawnEvent::execute`.
 deferred MerchantSpawn.
 
 `WorldGenerator` writes `SettlementRecord::faction` 0
-(`src/world/WorldGenerator.cpp:903`). Populate forwards `settlement.faction`
-for merchants, guards, and villagers (`src/world/WorldPopulation.cpp:228`,
-`:247`, `:261`). Wilderness Warriors pass faction 1 (`:286`). Generated
+(`src/world/WorldGenerator.cpp:928`). Populate forwards `settlement.faction`
+for merchants, guards, and villagers (`src/world/WorldPopulation.cpp:230`,
+`:248`, `:263`). Wilderness Warriors pass faction 1 (`:288`). Generated
 humanoid populated NPCs are therefore faction 0 or 1. Populated monsters keep
 `kMonsterFactionId` (14) and populated animals keep `kAnimalFactionId` (15)
 unless a caller overrides. After `resetFactionStances()`, `getStance(14, 0)`
@@ -167,9 +167,9 @@ rabbit stay 0 Hz. A later caller may still pass an identity into
 
 ## Capture and restore
 
-`VoidLight::captureTrackedActors(worldId)` walks live `ActorIdentity`
-owners on the main thread and fills a `TrackedActorSaveBlob`
-(`src/world/WorldPopulation.cpp:408-486`). For each live tracked actor it
+`VoidLight::captureTrackedActors(worldId, out)` walks live `ActorIdentity`
+owners on the main thread, clears `out.records` while keeping capacity, and
+fills a `TrackedActorSaveBlob` (`src/world/WorldPopulation.cpp:410-487`). For each live tracked actor it
 copies id, name, category, type ids, faction, and position. `hasNeed` is 1
 and `needPressure` is the need sidecar when an entry exists; otherwise
 `hasNeed` is 0. Wildlife (`Monster` / `Animal`) store
@@ -185,7 +185,7 @@ captured on the actor record. `TrackedActorSaveRecord` has no Follow target
 field. Living tracked health is captured on the version-8 health tail.
 
 `VoidLight::restoreTrackedActors(blob, currentWorldId, outHandles)` runs on
-the main thread, once, before populate (`:488-594`). `outHandles` is
+the main thread, once, before populate (`:489-595`). `outHandles` is
 cleared, then filled. Empty `blob.worldId`, or a mismatch with
 `currentWorldId`, restores nothing. A record whose Slice 13 id is already
 live is skipped. Restore also skips `record.dead == 1`,
@@ -212,12 +212,16 @@ leader id is not in the blob. A restored villager does not gain a Follow
 the live period bias. Restore recreates a living saved record that is not
 skipped by the dead bit, the session dead-id fact, or a live death record.
 
-`captureAnonymousHerds` walks live `EntityKind::NPC` animals with no
-`ActorIdentity` and fills the herd list of a `WorldSaveBlob` keyed by
-`worldId` (`src/world/WorldPopulation.cpp:596-632`). Dead animals are
+`captureAnonymousHerds(worldId, out)` walks live `EntityKind::NPC` animals with no
+`ActorIdentity`, clears `out.herds` while keeping capacity, and fills the herd
+list of a `WorldSaveBlob` keyed by `worldId`
+(`src/world/WorldPopulation.cpp:597-632`). `captureWorldSave(worldId, out)`
+composes that herd capture with `WorldManager::copyGenerationConfig`,
+`HarvestRespawn::copyDepletedSaveRecords`, and `copyScarceAreas`
+(`src/world/WorldPopulation.cpp:634-653`). Dead animals are
 absent. The record stores `typeId`, `subtypeId`, position, Slice 15
 score, and 16 reserved zero bytes. `restoreAnonymousHerds` appends to
-the caller handle buffer (`:634-665`), recreates with `createAnimal`
+the caller handle buffer (`:655-687`), recreates with `createAnimal`
 and no identity spec, then writes the saved score through
 `AIManager::restorePlayerCreatureScore`. An empty or mismatched
 `worldId` restores nothing. Anonymous herds still save no inventory.
@@ -225,7 +229,7 @@ and no identity spec, then writes the saved score through
 `captureInventories` runs on the main thread, reuses the caller
 `InventorySaveBlob`, writes `worldId` and `blockVersion` 1, and copies
 the player pack plus each living tracked inventory as ordered JSON-id
-slots (`src/world/WorldPopulation.cpp:748-795`). Slot order is physical
+slots (`src/world/WorldPopulation.cpp:769-816`). Slot order is physical
 order, including empty holes. Capture reads `getInventorySlots`, resolves
 each occupied handle through `ResourceTemplateManager::getResourceTemplate`,
 and stores `Resource::getId()`. A missing template writes that slot empty.
@@ -237,7 +241,7 @@ pack as a record. Anonymous creatures, dead tracked records, and
 container inventories are omitted.
 
 `restoreTrackedInventories` runs on the main thread after
-`restoreTrackedActors` (`:797-824`). Empty `blob.worldId` or a mismatch
+`restoreTrackedActors` (`:818-844`). Empty `blob.worldId` or a mismatch
 with `currentWorldId` restores nothing. A missing or dead tracked id is
 skipped. Occupied ids resolve through `getHandleById`; an unknown id
 leaves that slot empty. Restore writes the slot span through
@@ -245,7 +249,7 @@ leaves that slot empty. Restore writes the slot span through
 `CharacterData::inventoryIndex`.
 
 `restorePlayerInventory` runs on the main thread after
-`Player::initializeInventory` (`:826-842`). Empty `worldId`, a mismatch,
+`Player::initializeInventory` (`:847-862`). Empty `worldId`, a mismatch,
 or `hasPlayer == 0` leaves the starter seed of 100 `gold_coins` and 3
 `health_potion` (`src/entities/Player.cpp:454-477`). Otherwise restore
 replaces the player pack. The player inventory index comes from
@@ -256,50 +260,51 @@ returns an empty blob, so factory `startingItems` and the player starter
 seed stay.
 
 `VoidLight::captureHealth(worldId, out)` reuses the caller blob
-(`src/world/WorldPopulation.cpp:844-889`). It writes player health from
+(`src/world/WorldPopulation.cpp:865-911`). It writes player health from
 `AIManager::getPlayerHandle()` when that handle is live and health is
 greater than 0, then copies living tracked actors. Dead tracked records
 and anonymous herds are omitted. `restoreTrackedHealth` runs after
-`restoreTrackedActors` (`:892-908`) and writes
+`restoreTrackedActors` (`:913-929`) and writes
 `EntityDataManager::setCharacterHealth` for matching `worldId`. Empty
 `worldId` or a mismatch restores nothing. Missing or dead ids are
-skipped. `restorePlayerHealth` runs after `Player` construct (`:911-915`),
+skipped. `restorePlayerHealth` runs after `Player` construct (`:932-937`),
 writes when `hasPlayer == 1`, and still applies on a `worldId` mismatch.
 
-Matching world restore in `world_population_tests`
-(`tests/world/WorldPopulationTests.cpp:1784-1793`, wolf restore
-`:2745-2760`):
+Matching world restore in production `GamePlayState::enter` after a saved
+load, and in `world_population_tests`
+(`tests/world/WorldPopulationTests.cpp:1777-1787`, wolf restore
+`:2766-2771`):
 
-1. `SaveGameManager::load` (10-arg) returns blobs.
+1. `SaveGameManager::loadFromSlot` (10-arg) returns blobs on the main
+   thread. The load worker does not apply them.
 2. `WorldManager::loadWorld(savedConfig)` regenerates with
-   `populate = false` and keeps dead tracked ids.
+   `populate = false` and keeps dead tracked ids. An older slot with an
+   empty world `worldId` uses `loadNewWorld` with `populate = false`.
 3. If the world blob `worldId` is empty or does not match, skip world
    restore. Empty or mismatched inventory or health `worldId` skips that
    restore.
-4. `HarvestRespawn::restoreWorldHarvest`.
-5. `restoreTrackedActors` (clears then fills handles).
-6. `restoreTrackedHealth` (after those actors exist; matching `worldId`).
-7. `restoreTrackedInventories` (after those actors exist).
-8. `restoreAnonymousHerds` (appends).
-9. `populateWorldEntities(handles, true)` when the world block matches.
+4. `WorldManager::restoreDiscovery`.
+5. `HarvestRespawn::restoreWorldHarvest`.
+6. `restoreTrackedActors` (clears then fills handles).
+7. `restoreTrackedHealth` (after those actors exist; matching `worldId`).
+8. `restoreTrackedInventories` (after those actors exist).
+9. `restoreAnonymousHerds` (appends).
+10. `populateWorldEntities(handles, matching)` where matching is true only
+    when the world blob `worldId` equals the live `worldId`.
 
-Discovery restore stays `WorldManager::restoreDiscovery` on callers that
-saved a discovery blob.
+Clock restore is `GameTimeManager::restoreSessionClock` when the session
+`worldId` matches. Weather fact restore is `AIManager::setCurrentWeather`.
+Stance restore is `AIManager::restoreFactionStances` after play exit.
+`GamePlayState::enter` then creates the player, calls
+`initializeInventory`, restores the player pack, applies the saved place
+and state, spawns the starter chest, `setPlayerHandle`, restores player
+health and standing, then writes `WeatherController::setCurrentWeather`
+and re-emits Weather after `registerEventHandlers`.
 
-Clock restore is `GameTimeManager::restoreSessionClock`. Weather fact
-restore is `AIManager::setCurrentWeather` plus `EventManager::changeWeather`.
-Player health restore is `restorePlayerHealth`. Stance restore is
-`AIManager::restoreFactionStances`. The weather view write is
-`WeatherController::setCurrentWeather`. Those writes are proven in
-`game_time_manager_tests`, `ai_manager_edm_integration_tests`, and
-`weather_controller_tests`. `GamePlayState` stays unwired. Slice 30 is
-the production caller.
-
-An older slot with no world block still uses `loadNewWorld` with
-`populate = false` or `loadWorld` of a caller config, then
-`populateWorldEntities(handles)` with `matchingWorldRestore = false`.
-Anonymous animals generate.
+An older slot with no world block still uses `matchingWorldRestore = false`.
+Anonymous animals generate. Prefix place still applies. A mismatched
+inventory `worldId` leaves the starter pack.
 
 `loadNewWorld` with the default `populate=true` then restore would
 duplicate. New game keeps that default and does not restore actors.
-`GamePlayState` and `LoadingState` stay unwired.
+`GamePlayState` is the production caller. `LoadingState` generates only.

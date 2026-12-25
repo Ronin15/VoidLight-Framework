@@ -37,13 +37,22 @@ public:
      */
     LoadingState() = default;
 
+    enum class WorldLoadKind {
+        NewWorld,
+        SavedWorld,
+        OlderSlot
+    };
+
     /**
      * @brief Configure the loading state before pushing it
      * @param targetStateName State to transition to after loading completes
      * @param worldConfig World generation configuration
+     * @param kind NewWorld keeps loadNewWorld. SavedWorld calls loadWorld.
+     *        OlderSlot calls loadNewWorld with populate false.
      */
     void configure(GameStateId targetStateId,
-        const VoidLight::WorldGenerationConfig& worldConfig);
+        const VoidLight::WorldGenerationConfig& worldConfig,
+        WorldLoadKind kind = WorldLoadKind::NewWorld);
 
     bool enter() override;
     void update(float deltaTime) override;
@@ -73,6 +82,7 @@ private:
 
     // World generation configuration
     VoidLight::WorldGenerationConfig m_worldConfig{};
+    WorldLoadKind m_loadKind{WorldLoadKind::NewWorld};
 
     // Async loading state (thread-safe atomics)
     std::atomic<float> m_progress{0.0f};

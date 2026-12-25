@@ -4,7 +4,9 @@
 */
 
 #include "gameStates/MainMenuState.hpp"
+#include "gameStates/GamePlayState.hpp"
 #include "gameStates/SettingsMenuState.hpp"
+#include "managers/SaveGameManager.hpp"
 #include "managers/UIManager.hpp"
 #include "managers/InputManager.hpp"
 #include "managers/FontManager.hpp"
@@ -69,25 +71,41 @@ bool MainMenuState::enter() {
     int buttonHeight = 50;
     int buttonSpacing = 20;
 
-    // Five buttons: Start Game, AI Demo (load test), Event Demo (power bench),
-    // Settings, Exit. Not a five-demo showcase.
-    // Total height: 5 buttons * 50px + 4 gaps * 20px = 330px
-    // Center the group by starting at -165 from center
+    // Six buttons: Start Game, Load Game, AI Demo (load test), Event Demo
+    // (power bench), Settings, Exit.
+    // Total height: 6 buttons * 50px + 5 gaps * 20px = 400px
+    // Center the group by starting at -200 from center
     int buttonStep = buttonHeight + buttonSpacing; // 70px between each button
-    int firstButtonOffset = -165; // Top of centered button group
+    int firstButtonOffset = -200; // Top of centered button group
 
     // Use createCenteredButton helper for streamlined button creation
     ui.createCenteredButton("mainmenu_start_game_btn", firstButtonOffset, buttonWidth, buttonHeight, "Start Game");
-    ui.createCenteredButton("mainmenu_ai_demo_btn", firstButtonOffset + buttonStep, buttonWidth, buttonHeight, "AI Demo");
-    ui.createCenteredButton("mainmenu_event_demo_btn", firstButtonOffset + 2 * buttonStep, buttonWidth, buttonHeight, "Event Demo");
-    ui.createCenteredButton("mainmenu_settings_btn", firstButtonOffset + 3 * buttonStep, buttonWidth, buttonHeight, "Settings");
+    ui.createCenteredButton("mainmenu_load_game_btn", firstButtonOffset + buttonStep, buttonWidth, buttonHeight, "Load Game");
+    ui.createCenteredButton("mainmenu_ai_demo_btn", firstButtonOffset + 2 * buttonStep, buttonWidth, buttonHeight, "AI Demo");
+    ui.createCenteredButton("mainmenu_event_demo_btn", firstButtonOffset + 3 * buttonStep, buttonWidth, buttonHeight, "Event Demo");
+    ui.createCenteredButton("mainmenu_settings_btn", firstButtonOffset + 4 * buttonStep, buttonWidth, buttonHeight, "Settings");
+
+    ui.setComponentEnabled("mainmenu_load_game_btn",
+        SaveGameManager::Instance().slotExists(SaveGameManager::kCurrentPlaySlot));
 
     // Exit button uses danger style (manual creation + positioning)
-    ui.createButtonDanger("mainmenu_exit_btn", {ui.getWidthInPixels() / 2 - buttonWidth / 2, ui.getHeightInPixels() / 2 + firstButtonOffset + 4 * buttonStep, buttonWidth, buttonHeight}, "Exit");
-    ui.setComponentPositioning("mainmenu_exit_btn", {UIPositionMode::CENTERED_BOTH, 0, firstButtonOffset + 4 * buttonStep, buttonWidth, buttonHeight});
+    ui.createButtonDanger("mainmenu_exit_btn", {ui.getWidthInPixels() / 2 - buttonWidth / 2, ui.getHeightInPixels() / 2 + firstButtonOffset + 5 * buttonStep, buttonWidth, buttonHeight}, "Exit");
+    ui.setComponentPositioning("mainmenu_exit_btn", {UIPositionMode::CENTERED_BOTH, 0, firstButtonOffset + 5 * buttonStep, buttonWidth, buttonHeight});
 
     // Set up button callbacks - capture mp_stateManager for proper architecture
     ui.setOnClick("mainmenu_start_game_btn", [this]() {
+        if (auto* playState = dynamic_cast<GamePlayState*>(
+                mp_stateManager->getState(GameStateId::GAME_PLAY).get())) {
+            playState->requestNewGame();
+        }
+        mp_stateManager->changeState(GameStateId::GAME_PLAY);
+    });
+
+    ui.setOnClick("mainmenu_load_game_btn", [this]() {
+        if (auto* playState = dynamic_cast<GamePlayState*>(
+                mp_stateManager->getState(GameStateId::GAME_PLAY).get())) {
+            playState->requestSavedLoad();
+        }
         mp_stateManager->changeState(GameStateId::GAME_PLAY);
     });
 
