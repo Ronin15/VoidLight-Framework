@@ -1849,7 +1849,7 @@ Acceptance checks:
 - [x] Debug benches meet the hot-path bar
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Slice-complete gate passed. Season moves Adult and Alpha herd home through SeasonHerd; pups keep following. Awaiting commit.
+Status: Complete. Season moves Adult and Alpha herd home through SeasonHerd; pups keep following. Committed as `84850234`.
 
 ## Slice 33: Season and regrowth
 
