@@ -6,7 +6,7 @@
 
 ## Overview
 
-`GameTimeManager` is the singleton that manages all time-related functionality in the game, including day/night cycles, a fantasy calendar system, seasons with environmental configurations, and automatic weather triggering. It provides event-driven notifications for time changes that controllers and game states can subscribe to. Season is a clock fact this manager owns. `AIManager` publishes that season on the main thread for herds ([SeasonHerd](../ai/SeasonHerd.md)). Workers do not call `GameTimeManager`.
+`GameTimeManager` is the singleton that manages all time-related functionality in the game, including day/night cycles, a fantasy calendar system, seasons with environmental configurations, and automatic weather triggering. It provides event-driven notifications for time changes that controllers and game states can subscribe to. Season is a clock fact this manager owns. Main-thread `HarvestRespawn` reads `getSeason()` for harvest refill scale ([WorldResourceManager](WorldResourceManager.md)). `AIManager` publishes that season on the main thread for herds ([SeasonHerd](../ai/SeasonHerd.md)). Workers do not call `GameTimeManager`.
 
 ## Table of Contents
 
@@ -430,7 +430,7 @@ See: `docs/controllers/README.md` for Controller pattern details.
 
 ### With AIManager (Season publish)
 
-`GameTimeManager` owns `getSeason()`. `AIManager::publishCoarseFrameCaches()` copies that season on the main thread beside `EnvironmentSnapshot` and published weather. Herd home and wander bias live in `Behaviors::` SeasonHerd. Workers read the published season. They do not call `GameTimeManager`. See [SeasonHerd](../ai/SeasonHerd.md) and [AIManager](../ai/AIManager.md#environment-snapshot).
+`GameTimeManager` owns `getSeason()`. Main-thread `HarvestRespawn` reads that live season for harvest refill scale ([WorldResourceManager](WorldResourceManager.md)). `AIManager::publishCoarseFrameCaches()` copies that season on the main thread beside `EnvironmentSnapshot` and published weather. Herd home and wander bias live in `Behaviors::` SeasonHerd. Workers read the published season. They do not call `GameTimeManager`. See [SeasonHerd](../ai/SeasonHerd.md) and [AIManager](../ai/AIManager.md#environment-snapshot).
 
 ### With WorldManager (Seasonal Textures)
 
@@ -592,6 +592,7 @@ void setupDebugTimeControls() {
 - **TimeEvents:** `docs/events/TimeEvents.md` - Time event type reference
 - **SeasonHerd:** `docs/ai/SeasonHerd.md` - Seasonal herd home published from this clock season
 - **AIManager:** `docs/ai/AIManager.md` - Main-thread season publish beside the environment snapshot
+- **WorldResourceManager:** `docs/managers/WorldResourceManager.md` - Main-thread harvest respawn reads this clock season
 
 ---
 

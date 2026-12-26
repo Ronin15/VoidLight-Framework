@@ -18,6 +18,7 @@
 
 #include "entities/EntityHandle.hpp"
 #include "managers/SaveGameManager.hpp"
+#include "managers/Season.hpp"
 #include "utils/Vector2D.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -33,6 +34,11 @@ struct ScarceAreaRecord {
 };
 
 void tick(float deltaTime);
+// Main thread. Rate multiplier from the authored season table; > 1 refills
+// sooner. Missing or invalid scale is 1. Slice 65 reads this. Does not refill
+// crop plots.
+[[nodiscard]] float seasonRespawnScale(Season season);
+[[nodiscard]] float seasonRespawnScale();
 void clear() noexcept;
 void trackDepleted(EntityHandle handle, size_t staticIndex);
 [[nodiscard]] bool tryEnterScarce(const Vector2D& position);

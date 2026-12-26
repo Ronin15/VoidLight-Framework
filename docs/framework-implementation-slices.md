@@ -1870,22 +1870,22 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: `HarvestRespawn` season scale and the missing-row default
-- [ ] A season row changes respawn time
-- [ ] A missing row keeps the current respawn
-- [ ] Scarcity clears when the scaled respawn refills the reserve
-- [ ] Owning docs updated (`docs/managers/WorldResourceManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: `HarvestRespawn` season scale and the missing-row default
+- [x] A season row changes respawn time
+- [x] A missing row keeps the current respawn
+- [x] Scarcity clears when the scaled respawn refills the reserve
+- [x] Owning docs updated (`docs/managers/WorldResourceManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] The same depleted node refills sooner in one season than in another when the rows differ
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `world_resource_manager_tests`
-- [ ] Debug benches meet the hot-path bar
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] The same depleted node refills sooner in one season than in another when the rows differ
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `world_resource_manager_tests`
+- [x] Debug benches meet the hot-path bar
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Slice-complete gate passed. HarvestRespawn scales refill by season; Summer refills sooner than Winter. Awaiting commit.
 
 ## Slice 39: Coarse forage shed
 

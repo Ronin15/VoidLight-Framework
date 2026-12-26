@@ -19,7 +19,9 @@
 #include "entities/Resource.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/EventManager.hpp"
+#include "managers/GameTimeManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
+#include "managers/Season.hpp"
 #include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include "world/HarvestCommit.hpp"
@@ -1249,6 +1251,225 @@ BOOST_AUTO_TEST_CASE(TestHarvestRestoreClearsDepletedObstacleTile) {
     WorldManager::Instance().unloadWorld();
     WorldManager::Instance().clean();
     EventManager::Instance().clean();
+}
+
+struct SeasonClockScope {
+    SeasonClockScope() {
+        BOOST_REQUIRE(GameTimeManager::Instance().init());
+        GameTimeManager::Instance().setGameDay(1);
+    }
+    ~SeasonClockScope() { GameTimeManager::Instance().setGameDay(1); }
+};
+
+HarvestableData& harvestableDataFor(EntityDataManager* entityDataManager,
+    EntityHandle node) {
+    const size_t index = entityDataManager->getIndex(node);
+    BOOST_REQUIRE(index != SIZE_MAX);
+    return entityDataManager->getHarvestableData(
+        entityDataManager->getStaticHotDataByIndex(index).typeLocalIndex);
+}
+
+BOOST_AUTO_TEST_CASE(MissingOrIdentitySeasonScaleKeepsCurrentRespawn) {
+    struct EventScope {
+        EventScope() { BOOST_REQUIRE(EventManager::Instance().init()); }
+        ~EventScope() { EventManager::Instance().clean(); }
+    } events;
+    SeasonClockScope clock;
+    VoidLight::HarvestRespawn::clear();
+
+    BOOST_CHECK_EQUAL(VoidLight::HarvestRespawn::seasonRespawnScale(), 1.0f);
+    BOOST_CHECK_EQUAL(
+        VoidLight::HarvestRespawn::seasonRespawnScale(static_cast<Season>(255)), 1.0f);
+
+    const std::string worldId = "season_identity_world";
+    BOOST_REQUIRE(worldManager->createWorld(worldId));
+    worldManager->setActiveWorld(worldId);
+    BOOST_REQUIRE(oreHandle.isValid());
+
+    const Vector2D pos(400.0f, 400.0f);
+    const EntityHandle node = entityDataManager->createHarvestable(
+        pos, oreHandle, 1, 1, 1.0f, worldId);
+    BOOST_REQUIRE(node.isValid());
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(node, EntityHandle{}, 0).has_value());
+
+    HarvestableData& data = harvestableDataFor(entityDataManager, node);
+    BOOST_CHECK(data.isDepleted);
+    BOOST_CHECK_EQUAL(data.currentRespawn, 1.0f);
+
+    worldManager->update(0.5f);
+    BOOST_CHECK(data.isDepleted);
+    BOOST_CHECK_EQUAL(data.currentRespawn, 0.5f);
+}
+
+BOOST_AUTO_TEST_CASE(SummerSeasonScaleRestoresSooner) {
+    struct EventScope {
+        EventScope() { BOOST_REQUIRE(EventManager::Instance().init()); }
+        ~EventScope() { EventManager::Instance().clean(); }
+    } events;
+    SeasonClockScope clock;
+    VoidLight::HarvestRespawn::clear();
+
+    GameTimeManager::Instance().setGameDay(31);
+    BOOST_CHECK_EQUAL(VoidLight::HarvestRespawn::seasonRespawnScale(), 2.0f);
+
+    const std::string worldId = "season_summer_world";
+    BOOST_REQUIRE(worldManager->createWorld(worldId));
+    worldManager->setActiveWorld(worldId);
+    BOOST_REQUIRE(oreHandle.isValid());
+
+    const Vector2D pos(400.0f, 400.0f);
+    const EntityHandle node = entityDataManager->createHarvestable(
+        pos, oreHandle, 1, 1, 1.0f, worldId);
+    BOOST_REQUIRE(node.isValid());
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(node, EntityHandle{}, 0).has_value());
+
+    HarvestableData& data = harvestableDataFor(entityDataManager, node);
+    BOOST_CHECK(data.isDepleted);
+
+    worldManager->update(0.5f);
+    BOOST_CHECK(!data.isDepleted);
+    BOOST_CHECK_EQUAL(data.currentRespawn, 0.0f);
+}
+
+BOOST_AUTO_TEST_CASE(WinterSeasonScaleLengthensWait) {
+    struct EventScope {
+        EventScope() { BOOST_REQUIRE(EventManager::Instance().init()); }
+        ~EventScope() { EventManager::Instance().clean(); }
+    } events;
+    SeasonClockScope clock;
+    VoidLight::HarvestRespawn::clear();
+
+    GameTimeManager::Instance().setGameDay(91);
+    BOOST_CHECK_EQUAL(VoidLight::HarvestRespawn::seasonRespawnScale(), 0.5f);
+
+    const std::string worldId = "season_winter_world";
+    BOOST_REQUIRE(worldManager->createWorld(worldId));
+    worldManager->setActiveWorld(worldId);
+    BOOST_REQUIRE(oreHandle.isValid());
+
+    const Vector2D pos(400.0f, 400.0f);
+    const EntityHandle node = entityDataManager->createHarvestable(
+        pos, oreHandle, 1, 1, 1.0f, worldId);
+    BOOST_REQUIRE(node.isValid());
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(node, EntityHandle{}, 0).has_value());
+
+    HarvestableData& data = harvestableDataFor(entityDataManager, node);
+    BOOST_CHECK(data.isDepleted);
+
+    worldManager->update(0.5f);
+    BOOST_CHECK(data.isDepleted);
+    BOOST_CHECK_CLOSE(data.currentRespawn, 0.75f, 0.001f);
+
+    worldManager->update(1.5f);
+    BOOST_CHECK(!data.isDepleted);
+    BOOST_CHECK_EQUAL(data.currentRespawn, 0.0f);
+}
+
+BOOST_AUTO_TEST_CASE(SameNodeRefillsSoonerInSummerThanWinter) {
+    struct EventScope {
+        EventScope() { BOOST_REQUIRE(EventManager::Instance().init()); }
+        ~EventScope() { EventManager::Instance().clean(); }
+    } events;
+    SeasonClockScope clock;
+    VoidLight::HarvestRespawn::clear();
+
+    const std::string worldId = "season_summer_winter_world";
+    BOOST_REQUIRE(worldManager->createWorld(worldId));
+    worldManager->setActiveWorld(worldId);
+    BOOST_REQUIRE(oreHandle.isValid());
+
+    const Vector2D pos(400.0f, 400.0f);
+    const EntityHandle node = entityDataManager->createHarvestable(
+        pos, oreHandle, 1, 1, 1.0f, worldId);
+    BOOST_REQUIRE(node.isValid());
+    HarvestableData& data = harvestableDataFor(entityDataManager, node);
+
+    GameTimeManager::Instance().setGameDay(91);
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(node, EntityHandle{}, 0).has_value());
+    worldManager->update(0.5f);
+    const bool winterStillDepleted = data.isDepleted;
+    BOOST_CHECK(winterStillDepleted);
+
+    worldManager->update(1.5f);
+    BOOST_REQUIRE(!data.isDepleted);
+
+    GameTimeManager::Instance().setGameDay(31);
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(node, EntityHandle{}, 0).has_value());
+    worldManager->update(0.5f);
+    BOOST_CHECK(!data.isDepleted);
+    BOOST_CHECK(winterStillDepleted);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonChangeMidTimerUsesLiveScale) {
+    struct EventScope {
+        EventScope() { BOOST_REQUIRE(EventManager::Instance().init()); }
+        ~EventScope() { EventManager::Instance().clean(); }
+    } events;
+    SeasonClockScope clock;
+    VoidLight::HarvestRespawn::clear();
+
+    const std::string worldId = "season_mid_timer_world";
+    BOOST_REQUIRE(worldManager->createWorld(worldId));
+    worldManager->setActiveWorld(worldId);
+    BOOST_REQUIRE(oreHandle.isValid());
+
+    const Vector2D pos(400.0f, 400.0f);
+    const EntityHandle node = entityDataManager->createHarvestable(
+        pos, oreHandle, 1, 1, 1.0f, worldId);
+    BOOST_REQUIRE(node.isValid());
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(node, EntityHandle{}, 0).has_value());
+
+    HarvestableData& data = harvestableDataFor(entityDataManager, node);
+    worldManager->update(0.25f);
+    BOOST_CHECK(data.isDepleted);
+    BOOST_CHECK_CLOSE(data.currentRespawn, 0.75f, 0.001f);
+
+    GameTimeManager::Instance().setGameDay(31);
+    worldManager->update(0.25f);
+    BOOST_CHECK(data.isDepleted);
+    BOOST_CHECK_CLOSE(data.currentRespawn, 0.25f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(ScaledRespawnClearsScarceRecord) {
+    struct EventScope {
+        EventScope() { BOOST_REQUIRE(EventManager::Instance().init()); }
+        ~EventScope() { EventManager::Instance().clean(); }
+    } events;
+    SeasonClockScope clock;
+    VoidLight::HarvestRespawn::clear();
+
+    GameTimeManager::Instance().setGameDay(31);
+    BOOST_CHECK_EQUAL(VoidLight::HarvestRespawn::seasonRespawnScale(), 2.0f);
+
+    const std::string worldId = "season_scarce_world";
+    BOOST_REQUIRE(worldManager->createWorld(worldId));
+    worldManager->setActiveWorld(worldId);
+    BOOST_REQUIRE(oreHandle.isValid());
+
+    const Vector2D firstPos(1000.0f, 1000.0f);
+    const Vector2D secondPos(960.0f, 1000.0f);
+    const EntityHandle first = entityDataManager->createHarvestable(
+        firstPos, oreHandle, 1, 1, 1.0f, worldId);
+    const EntityHandle second = entityDataManager->createHarvestable(
+        secondPos, oreHandle, 1, 1, 1.0f, worldId);
+    BOOST_REQUIRE(first.isValid());
+    BOOST_REQUIRE(second.isValid());
+
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(first, EntityHandle{}, 0).has_value());
+    BOOST_REQUIRE(VoidLight::HarvestCommit::commit(second, EntityHandle{}, 0).has_value());
+
+    std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> scarce;
+    VoidLight::HarvestRespawn::copyScarceAreas(scarce);
+    BOOST_REQUIRE_EQUAL(scarce.size(), 1u);
+
+    worldManager->update(0.5f);
+    BOOST_CHECK_GE(
+        worldManager->countAvailableHarvestablesInRadius(
+            firstPos, VoidLight::HarvestCommit::SCARCITY_RADIUS),
+        2u);
+
+    VoidLight::HarvestRespawn::copyScarceAreas(scarce);
+    BOOST_CHECK_EQUAL(scarce.size(), 0u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -6,12 +6,15 @@
 #include "world/HarvestRespawn.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/EventManager.hpp"
+#include "managers/GameTimeManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
+#include "managers/Season.hpp"
 #include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include "world/HarvestCommit.hpp"
 #include "world/WorldData.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -22,6 +25,21 @@ namespace {
 
 constexpr size_t DEPLETED_RESERVE = 256;
 constexpr size_t SCARCE_RESERVE = 64;
+// Indexed by Season: Spring, Summer, Fall, Winter. Rate multiplier; > 1
+// refills sooner. Missing or invalid scale is 1.
+constexpr std::array<float, 4> SEASON_RESPAWN_SCALE{1.0f, 2.0f, 1.0f, 0.5f};
+
+float lookupSeasonRespawnScale(Season season) {
+    const uint8_t index = static_cast<uint8_t>(season);
+    if (index >= SEASON_RESPAWN_SCALE.size()) {
+        return 1.0f;
+    }
+    const float scale = SEASON_RESPAWN_SCALE[index];
+    if (!std::isfinite(scale) || scale <= 0.0f) {
+        return 1.0f;
+    }
+    return scale;
+}
 
 struct DepletedNode {
     EntityHandle handle{};
@@ -62,11 +80,20 @@ void swapRemove(std::vector<T>& items, size_t index) {
 
 namespace VoidLight::HarvestRespawn {
 
+float seasonRespawnScale(Season season) {
+    return lookupSeasonRespawnScale(season);
+}
+
+float seasonRespawnScale() {
+    return seasonRespawnScale(GameTimeManager::Instance().getSeason());
+}
+
 void tick(float deltaTime) {
     if (deltaTime <= 0.0f || EventManager::Instance().isGloballyPaused()) {
         return;
     }
 
+    const float scale = seasonRespawnScale();
     auto& edm = EntityDataManager::Instance();
     auto& wrm = WorldResourceManager::Instance();
     bool restoredAny = false;
@@ -85,7 +112,7 @@ void tick(float deltaTime) {
             continue;
         }
 
-        const float remaining = data.currentRespawn - deltaTime;
+        const float remaining = data.currentRespawn - deltaTime * scale;
         if (remaining > 0.0f) {
             data.currentRespawn = remaining;
             ++i;
