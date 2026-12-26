@@ -32,6 +32,7 @@
 #include "ai/FactionStance.hpp"
 #include "managers/EntityDataTypes.hpp" // For TransformData, EntityHotData, CharacterData, KnockbackData, NPCMemoryData
 #include "managers/EventManager.hpp" // For EventManager::DeferredEvent
+#include "managers/Season.hpp"
 #include "managers/SparseSidecar.hpp" // For SparseSidecar<KnockbackData>, SparseSidecar<NpcNeedData>
 #include "world/HarvestCommit.hpp" // For HARVEST_RANGE (shared forage reach)
 #include "world/HarvestRespawn.hpp"
@@ -188,6 +189,10 @@ struct BehaviorContext {
     WeatherType publishedWeather{WeatherType::Clear};
     std::span<const Vector2D> shelterWalkables{};
 
+    // Live season published beside EnvironmentSnapshot. Defaulted so existing
+    // test constructors still compile. Workers must not call GameTimeManager.
+    Season publishedSeason{Season::Spring};
+
     BehaviorContext(TransformData& t, EntityHotData& h, EntityHandle::IDType id, size_t idx, float dt,
         EntityHandle pHandle, const Vector2D& pPos, const Vector2D& pVel, bool pValid,
         BehaviorData& bData, PathData* pData, NPCMemoryData& mData,
@@ -205,8 +210,9 @@ struct BehaviorContext {
         std::span<const ScarcitySettlementCenter> settlementView = {},
         std::span<const ScarcityCluster> clusterView = {},
         WeatherType weather = WeatherType::Clear,
-        std::span<const Vector2D> shelterView = {})
-        : transform(t), hotData(h), entityId(id), edmIndex(idx), deltaTime(dt), playerHandle(pHandle), playerPosition(pPos), playerVelocity(pVel), playerValid(pValid), sharedState(bData), pathData(pData), memoryData(mData), characterData(cData), worldMinX(wMinX), worldMinY(wMinY), worldMaxX(wMaxX), worldMaxY(wMaxY), worldBoundsValid(wBoundsValid), gameTime(gTime), factionStanceRow(stanceRow), hostileTowardPlayer(hostileTowardPlayerFlag), hasHostileInRow(hostileInRow), knockback(kbSidecar), needs(needSidecar), envSnapshot(env), harvestables(harvestableView), scarceAreas(scarceView), settlementCenters(settlementView), scarcityClusters(clusterView), publishedWeather(weather), shelterWalkables(shelterView) {
+        std::span<const Vector2D> shelterView = {},
+        Season season = Season::Spring)
+        : transform(t), hotData(h), entityId(id), edmIndex(idx), deltaTime(dt), playerHandle(pHandle), playerPosition(pPos), playerVelocity(pVel), playerValid(pValid), sharedState(bData), pathData(pData), memoryData(mData), characterData(cData), worldMinX(wMinX), worldMinY(wMinY), worldMaxX(wMaxX), worldMaxY(wMaxY), worldBoundsValid(wBoundsValid), gameTime(gTime), factionStanceRow(stanceRow), hostileTowardPlayer(hostileTowardPlayerFlag), hasHostileInRow(hostileInRow), knockback(kbSidecar), needs(needSidecar), envSnapshot(env), harvestables(harvestableView), scarceAreas(scarceView), settlementCenters(settlementView), scarcityClusters(clusterView), publishedWeather(weather), shelterWalkables(shelterView), publishedSeason(season) {
     }
 };
 

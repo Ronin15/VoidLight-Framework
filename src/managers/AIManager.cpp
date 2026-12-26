@@ -8,6 +8,7 @@
 #include "ai/BehaviorExecutors.hpp"
 #include "ai/KinFollow.hpp"
 #include "ai/RoleSchedule.hpp"
+#include "ai/SeasonHerd.hpp"
 #include "ai/internal/Crowd.hpp"
 #include "core/Logger.hpp"
 #include "core/ThreadSystem.hpp"
@@ -314,6 +315,7 @@ bool AIManager::init() {
         registerDefaultBehaviors();
         Behaviors::rebuildRoleScheduleTables();
         Behaviors::rebuildKinFollowRoleTables();
+        Behaviors::rebuildSeasonHerdRoleTables();
 
         AI_INFO("AIManager initialized successfully");
         return true;
@@ -553,6 +555,7 @@ void AIManager::update(float deltaTime) {
         const auto cachedScarcityClusters = getPublishedScarcityClusters();
         const WeatherType cachedPublishedWeather = getPublishedWeather();
         const auto cachedShelterWalkables = getPublishedShelterWalkables();
+        const Season cachedPublishedSeason = getPublishedSeason();
 
         // WorkerBudget manager — used per-type bucket below.
         auto& budgetMgr = VoidLight::WorkerBudgetManager::Instance();
@@ -600,7 +603,7 @@ void AIManager::update(float deltaTime) {
                 cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
                 cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
                 cachedScarcityClusters, cachedPublishedWeather, cachedShelterWalkables,
-                frameCounter,
+                cachedPublishedSeason, frameCounter,
                 m_singleBatchEvents,
                 m_singleBatchKnockbackClears,
                 m_singleBatchMessages);
@@ -654,14 +657,14 @@ void AIManager::update(float deltaTime) {
                         cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
                         cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
                         cachedScarcityClusters, cachedPublishedWeather, cachedShelterWalkables,
-                        frameCounter]() {
+                        cachedPublishedSeason, frameCounter]() {
                         processBatch(m_activeIndicesBuffer, bStart, bEnd, deltaTime,
                             worldWidth, worldHeight, cachedPlayerHandle,
                             cachedPlayerPosition, cachedPlayerVelocity,
                             cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
                             cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
                             cachedScarcityClusters, cachedPublishedWeather,
-                            cachedShelterWalkables, frameCounter,
+                            cachedShelterWalkables, cachedPublishedSeason, frameCounter,
                             m_batchEventBuffers[i],
                             m_batchKnockbackClears[i],
                             m_batchMessageBuffers[i]);
@@ -2157,6 +2160,7 @@ void AIManager::publishCoarseFrameCaches() {
         hourToTimePeriod(GameTimeManager::Instance().getGameHour()),
         static_cast<WeatherType>(m_lastWeatherType));
     m_publishedWeather = static_cast<WeatherType>(m_lastWeatherType);
+    m_publishedSeason = GameTimeManager::Instance().getSeason();
     refreshShelterPublish();
     const size_t rebuildsBefore = m_harvestableSnapshotRebuilds;
     refreshHarvestableSnapshot();
@@ -2822,6 +2826,7 @@ void AIManager::clearHarvestableSnapshot() {
     m_shelterWalkables.clear();
     m_shelterWalkableVersion = UINT64_MAX;
     m_publishedWeather = WeatherType::Clear;
+    m_publishedSeason = Season::Spring;
 }
 
 void AIManager::refreshShelterPublish() {
@@ -3141,6 +3146,7 @@ void AIManager::processBatch(
     std::span<const ScarcityCluster> scarcityClusters,
     WeatherType publishedWeather,
     std::span<const Vector2D> shelterWalkables,
+    Season publishedSeason,
     uint64_t frameCounter,
     std::vector<EventManager::DeferredEvent>& outEvents,
     std::vector<uint32_t>& outKnockbackClears,
@@ -3344,7 +3350,7 @@ void AIManager::processBatch(
             stanceRow, hostileTowardPlayer, hasHostileInRow,
             knockbackSidecar, needSidecar, envSnapshot, harvestables,
             scarceAreas, settlementCenters, scarcityClusters, publishedWeather,
-            shelterWalkables);
+            shelterWalkables, publishedSeason);
 
         Behaviors::tickSelectorCooldown(memoryData, deltaTime);
         if ((edmIdx % Behaviors::SELECTOR_STAGGER_MOD) ==

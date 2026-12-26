@@ -20,7 +20,13 @@
             "attackDamageMult": 1.0,
             "suggestedBehavior": "Wander",
             "basePriority": 4,
-            "defaultFaction": 15
+            "defaultFaction": 15,
+            "seasonHome": {
+                "Spring": { "x": 0, "y": 0 },
+                "Summer": { "x": 256, "y": 0 },
+                "Fall": { "x": 0, "y": 256 },
+                "Winter": { "x": -256, "y": 0 }
+            }
         },
         {
             "id": "Alpha",
@@ -31,7 +37,13 @@
             "attackDamageMult": 1.5,
             "suggestedBehavior": "Guard",
             "basePriority": 7,
-            "defaultFaction": 15
+            "defaultFaction": 15,
+            "seasonHome": {
+                "Spring": { "x": 0, "y": 0 },
+                "Summer": { "x": 256, "y": 0 },
+                "Fall": { "x": 0, "y": 256 },
+                "Winter": { "x": -256, "y": 0 }
+            }
         }
     ]
 }

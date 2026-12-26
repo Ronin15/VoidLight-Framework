@@ -35,7 +35,8 @@ When the world is ready, `enter()`:
   `populateWorldEntities(handles, matching)` where matching is true only
   when the world blob `worldId` equals the live `worldId`
 - restores the session clock, AI weather, and stance when those `worldId`s
-  match
+  match. After clock restore, calls `Behaviors::restoreSeasonHerdHome` with
+  the restored season for each restored handle ([SeasonHerd](../ai/SeasonHerd.md))
 - creates and initializes the player one tile east of the first settlement
   center (screen center if the world has no settlements)
 - on a saved load, restores the player pack, place, and state after

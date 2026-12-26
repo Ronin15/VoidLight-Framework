@@ -4,6 +4,7 @@
  */
 
 #include "ai/BehaviorExecutors.hpp"
+#include "ai/SeasonHerd.hpp"
 #include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/PathfinderManager.hpp"
@@ -131,9 +132,9 @@ Vector2D generateRoamTarget(const Vector2D& center, float radius) {
     return center + Vector2D(dist * std::cos(angle), dist * std::sin(angle));
 }
 
-Vector2D getNextPatrolWaypoint(const VoidLight::GuardStateData& guard) {
+Vector2D getNextPatrolWaypoint(const VoidLight::GuardStateData& guard, const Vector2D& liveHome) {
     if (guard.patrolWaypointCount == 0) {
-        return guard.assignedPosition;
+        return liveHome;
     }
     return guard.patrolWaypoints[guard.currentPatrolWaypointIndex];
 }
@@ -339,7 +340,7 @@ void initGuard(size_t edmIndex, const VoidLight::GuardBehaviorConfig&,
 
     auto& hotData = edm.getHotDataByIndex(edmIndex);
 
-    state.assignedPosition = hotData.transform.position;
+    state.assignedPosition = Behaviors::seasonHerdInitAnchor(edmIndex);
     state.currentMode = 0;
     state.currentAlertLevel = 0;
     state.onDuty = true;
@@ -539,19 +540,29 @@ void executeGuard(BehaviorContext& ctx, const VoidLight::GuardBehaviorConfig& co
             }
         }
     } else if (guard.returningToPost) {
-        if (!isAtPosition(ctx.transform.position, guard.assignedPosition)) {
-            moveToPosition(ctx, edm, guard.assignedPosition, shared.moveSpeed);
+        Vector2D liveHome = guard.assignedPosition;
+        Vector2D seasonHome{};
+        if (Behaviors::trySeasonHerdHome(ctx.edmIndex, ctx.publishedSeason, seasonHome)) {
+            liveHome = seasonHome;
+        }
+        if (!isAtPosition(ctx.transform.position, liveHome)) {
+            moveToPosition(ctx, edm, liveHome, shared.moveSpeed);
         } else {
             guard.returningToPost = false;
             guard.currentAlertLevel = 0;
         }
     } else {
         float modeSpeed = getModeSpeed(guard.currentMode, shared.moveSpeed, config);
+        Vector2D liveHome = guard.assignedPosition;
+        Vector2D seasonHome{};
+        if (Behaviors::trySeasonHerdHome(ctx.edmIndex, ctx.publishedSeason, seasonHome)) {
+            liveHome = seasonHome;
+        }
 
         switch (guard.currentMode) {
             case 0:
-                if (!isAtPosition(ctx.transform.position, guard.assignedPosition, 10.0f)) {
-                    moveToPosition(ctx, edm, guard.assignedPosition, modeSpeed);
+                if (!isAtPosition(ctx.transform.position, liveHome, 10.0f)) {
+                    moveToPosition(ctx, edm, liveHome, modeSpeed);
                 }
                 if (guard.positionCheckTimer > 2.0f) {
                     guard.currentHeading += 0.5f;
@@ -562,15 +573,15 @@ void executeGuard(BehaviorContext& ctx, const VoidLight::GuardBehaviorConfig& co
 
             case 1:
                 if (guard.patrolWaypointCount > 0) {
-                    Vector2D waypointTarget = getNextPatrolWaypoint(guard);
+                    Vector2D waypointTarget = getNextPatrolWaypoint(guard, liveHome);
                     if (isAtPosition(ctx.transform.position, waypointTarget)) {
                         advancePatrolWaypoint(guard);
-                        waypointTarget = getNextPatrolWaypoint(guard);
+                        waypointTarget = getNextPatrolWaypoint(guard, liveHome);
                     }
                     moveToPosition(ctx, edm, waypointTarget, modeSpeed);
                 } else {
                     if (guard.roamTimer <= 0.0f || isAtPosition(ctx.transform.position, guard.roamTarget)) {
-                        guard.roamTarget = generateRoamTarget(guard.assignedPosition, config.guardRadius);
+                        guard.roamTarget = generateRoamTarget(liveHome, config.guardRadius);
                         guard.roamTimer = DEFAULT_ROAM_INTERVAL;
                     }
                     moveToPosition(ctx, edm, guard.roamTarget, modeSpeed);
@@ -580,7 +591,7 @@ void executeGuard(BehaviorContext& ctx, const VoidLight::GuardBehaviorConfig& co
             case 2:
             case 3:
                 if (guard.roamTimer <= 0.0f || isAtPosition(ctx.transform.position, guard.roamTarget)) {
-                    guard.roamTarget = generateRoamTarget(guard.assignedPosition, config.guardRadius);
+                    guard.roamTarget = generateRoamTarget(liveHome, config.guardRadius);
                     guard.roamTimer = DEFAULT_ROAM_INTERVAL;
                 }
                 moveToPosition(ctx, edm, guard.roamTarget, modeSpeed);
@@ -592,7 +603,7 @@ void executeGuard(BehaviorContext& ctx, const VoidLight::GuardBehaviorConfig& co
                         moveToPosition(ctx, edm, guard.lastKnownThreatPosition, modeSpeed);
                     }
                 } else if (guard.roamTimer <= 0.0f || isAtPosition(ctx.transform.position, guard.roamTarget)) {
-                    guard.roamTarget = generateRoamTarget(guard.assignedPosition, config.guardRadius);
+                    guard.roamTarget = generateRoamTarget(liveHome, config.guardRadius);
                     guard.roamTimer = DEFAULT_ROAM_INTERVAL;
                     moveToPosition(ctx, edm, guard.roamTarget, modeSpeed);
                 }

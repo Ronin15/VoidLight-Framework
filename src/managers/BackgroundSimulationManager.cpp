@@ -9,6 +9,7 @@
 #include "ai/EnvironmentModifiers.hpp"
 #include "ai/KinFollow.hpp"
 #include "ai/RoleSchedule.hpp"
+#include "ai/SeasonHerd.hpp"
 #include "ai/FactionStance.hpp"
 #include "core/Logger.hpp"
 #include "core/ThreadSystem.hpp"
@@ -677,7 +678,7 @@ void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t inde
             ai.getEnvironmentSnapshot(), ai.getHarvestableSnapshotView(),
             ai.getPublishedScarceAreas(), ai.getPublishedSettlementCenters(),
             ai.getPublishedScarcityClusters(), ai.getPublishedWeather(),
-            ai.getPublishedShelterWalkables());
+            ai.getPublishedShelterWalkables(), ai.getPublishedSeason());
 
         Behaviors::tickSelectorCooldown(memoryData, deltaTime);
         (void)Behaviors::selectBehaviorIfNeeded(ctx);
@@ -782,7 +783,9 @@ void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t inde
                             aiReady ? AIManager::Instance().getPublishedWeather()
                                     : WeatherType::Clear,
                             aiReady ? AIManager::Instance().getPublishedShelterWalkables()
-                                    : std::span<const Vector2D>{});
+                                    : std::span<const Vector2D>{},
+                            aiReady ? AIManager::Instance().getPublishedSeason()
+                                    : Season::Spring);
                         Behaviors::advanceCoarseForage(ctx, edm.getForageConfig(configRef.index),
                             edm.getForageState(configRef.index));
                         if (transform.velocity.lengthSquared() > 0.0f) {
@@ -792,21 +795,37 @@ void BackgroundSimulationManager::simulateCoarseNPC(float deltaTime, size_t inde
                         break;
                     }
                     case BehaviorType::Guard: {
-                        const Vector2D goal = edm.getGuardState(configRef.index).assignedPosition;
-                        integrated = !integrateToward(transform, goal, speed, deltaTime, GUARD_ARRIVAL_RADIUS);
+                        Vector2D goal{};
+                        if (Behaviors::tryCoarseSeasonHerdGoal(index, goal)) {
+                            integrated = !integrateToward(transform, goal, speed, deltaTime,
+                                Behaviors::SEASON_HERD_ARRIVAL_RADIUS);
+                        } else {
+                            goal = edm.getGuardState(configRef.index).assignedPosition;
+                            integrated = !integrateToward(transform, goal, speed, deltaTime, GUARD_ARRIVAL_RADIUS);
+                        }
                         break;
                     }
                     case BehaviorType::Idle: {
-                        const VoidLight::IdleStateData& idle = edm.getIdleState(configRef.index);
-                        if (idle.initialized) {
-                            integrated = !integrateToward(transform, idle.originalPosition, speed, deltaTime, 0.001f);
+                        Vector2D seasonGoal{};
+                        if (Behaviors::tryCoarseSeasonHerdGoal(index, seasonGoal)) {
+                            integrated = !integrateToward(transform, seasonGoal, speed, deltaTime,
+                                Behaviors::SEASON_HERD_ARRIVAL_RADIUS);
                         } else {
-                            transform.velocity = Vector2D(0.0f, 0.0f);
+                            const VoidLight::IdleStateData& idle = edm.getIdleState(configRef.index);
+                            if (idle.initialized) {
+                                integrated = !integrateToward(transform, idle.originalPosition, speed, deltaTime, 0.001f);
+                            } else {
+                                transform.velocity = Vector2D(0.0f, 0.0f);
+                            }
                         }
                         break;
                     }
                     case BehaviorType::Wander: {
-                        if (Behaviors::coarseWanderUsesNeedHome(index)) {
+                        Vector2D seasonGoal{};
+                        if (Behaviors::tryCoarseSeasonHerdGoal(index, seasonGoal)) {
+                            integrated = !integrateToward(transform, seasonGoal, speed, deltaTime,
+                                Behaviors::SEASON_HERD_ARRIVAL_RADIUS);
+                        } else if (Behaviors::coarseWanderUsesNeedHome(index)) {
                             const NpcNeedData* need =
                                 edm.npcNeedSidecar().get(static_cast<uint32_t>(index));
                             integrated = !integrateToward(transform, need->home, speed, deltaTime, 0.001f);

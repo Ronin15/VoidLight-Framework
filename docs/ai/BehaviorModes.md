@@ -9,6 +9,7 @@ This page catalogs the behavior families and the configuration style. Modes are 
 - `Wander`
   - broad roaming presets such as small, large, and event-area wandering
   - movement speed uses `envSnapshot.moveSpeedScale`; direction-change interval uses `cautionScale`
+  - Adult herd home and wander bias live in `Behaviors::` (`include/ai/SeasonHerd.hpp`); see [Seasonal herds](#seasonal-herds)
 - `Chase`
   - pursuit settings for line-of-sight, catch radius, and path refresh
   - target order: explicitTarget (alive-only), then lastAttacker (retaliation only while `isUnderRecentAttack(..., RETALIATION_KEEP_SECONDS)`), then lastTarget (kept only while `shouldKeepCombatTarget`), then `tryEngageHostileInRange`
@@ -18,6 +19,7 @@ This page catalogs the behavior families and the configuration style. Modes are 
   - movement speed uses `moveSpeedScale`; waypoint dwell uses `cautionScale`
 - `Guard`
   - alert, suspicious, and defensive area control
+  - Alpha herd post uses the live seasonal home from SeasonHerd when that owner applies; `assignedPosition` stays the spawn post
   - player auto-detect reads the by-value `ctx.hostileTowardPlayer` (humanoid faction standing, or that Monster/Animal's creature score; the player has no faction and is never looked up in the stance row)
   - lastAttacker/lastTarget/memory threat classification goes through `Behaviors::isHostileTowardTarget`: the `AIManager` NPC-faction stance table (`Hostile`) for NPC targets, `ctx.hostileTowardPlayer` for the player; never `faction == 1`
   - help / alarm / all-clear scans use `scanAlliedInRadius` (Allied row, including same faction)
@@ -107,8 +109,8 @@ EDM stores `NpcNeedData` in a `SparseSidecar` (pressure, retry cooldown, leash h
 - **Goal storage:** `scarcityGoal`, `scarcityGoalActive`, and `scarcityGoalHeld` live on `NpcNeedData`. They are runtime only and are not saved. Save still stores `needPressure` only.
 - **Destination:** nearest published candidate whose point is not in a scarce area. A settlement center is `(centerTile + 0.5) * TILE_SIZE`. A stocked cluster is a harvestable-snapshot cell with at least `SCARCITY_THRESHOLD` available nodes, represented by that cell's centroid, and that centroid is not scarce. Distance is from the civilian's current position. On an exact distance tie, a settlement beats a cluster; among settlements the smaller id wins; among clusters the smaller index wins. If no candidate exists, the goal stays inactive unless arrival already set the hold.
 - **Refresh:** `Behaviors::refreshScarcityGoal` writes only the caller's own need entry. An empty published scarce list returns after recovery. `selectBehaviorIfNeeded` refreshes before scoring. Active Idle/Wander travel and the coarse travel helper refresh again.
-- **Motive order:** combat and flee, then hunger, then scarcity travel, then the scheduled home bias, then the assigned home role. Hunger wins when the civilian is already in Forage, or when `scoreNeedMotives` forage or hunt is live. Combat and flee win on Flee, Chase, Attack, live Hostile engage, or recent attack. Refresh may still write a goal while Forage owns the motive; travel helpers refuse to walk it. While `scarcityTravelOwns` is true, the selector does not switch onto the schedule bias. Shelter is that schedule bias and stays under scarcity, including the arrival hold (`Behaviors::scarcityOwnsMotive`).
-- **Active walk:** after the Idle/Wander combat and `shouldStartForage` preamble, `tryActiveScarcityTravel` paths toward `scarcityGoal` with `requestPathToEDM`, waypoint follow, and a direct fallback. Shelter travel runs only after that scarcity walk returns false. Guard and Patrol executors are unchanged.
+- **Motive order:** combat and flee, then hunger, then scarcity travel, then the scheduled home bias, then the assigned home role. Hunger wins when the civilian is already in Forage, or when `scoreNeedMotives` forage or hunt is live. Combat and flee win on Flee, Chase, Attack, live Hostile engage, or recent attack. Refresh may still write a goal while Forage owns the motive; travel helpers refuse to walk it. While `scarcityTravelOwns` is true, the selector does not switch onto the schedule bias. Shelter is that schedule bias and stays under scarcity, including the arrival hold (`Behaviors::scarcityOwnsMotive`). Seasonal herd bias sits on animal Idle/Wander/Guard home and wander, under combat and hunger ([Seasonal herds](#seasonal-herds)).
+- **Active walk:** after the Idle/Wander combat and `shouldStartForage` preamble, `tryActiveScarcityTravel` paths toward `scarcityGoal` with `requestPathToEDM`, waypoint follow, and a direct fallback. Shelter travel runs only after that scarcity walk returns false. Patrol is unchanged. Guard post, return-to-post, and roam use SeasonHerd live home when that owner applies ([Seasonal herds](#seasonal-herds)).
 - **Arrival:** within `SCARCITY_ARRIVAL_RADIUS` of an active goal, refresh clears `scarcityGoalActive`, sets `scarcityGoalHeld`, and re-anchors Idle `originalPosition` to the current position. While the hold is live and home stays scarce, the civilian stays at the destination. A failed re-pick after arrival keeps the hold so a merchant does not walk back into a still-scarce home. Travel helpers require `scarcityGoalActive`, so a kept hold does not walk a stale goal.
 - **Recovery:** when the scarce list is empty or home is no longer scarce, refresh clears the goal. If relocation was live (`scarcityGoalActive` or `scarcityGoalHeld`) and the civilian is on Idle or Wander, `restoreHomeRole` runs so a merchant re-anchors to post. At night that restore uses the scheduled bias.
 - **Coarse walk:** after hunt close, `tryCoarseScarcityTravel` walks the goal in a straight line. Shelter travel runs only after that scarcity walk returns false. `coarseWanderUsesNeedHome` is false while home is scarce, including after arrival.
@@ -153,6 +155,23 @@ EDM stores `NpcNeedData` in a `SparseSidecar` (pressure, retry cooldown, leash h
 - **Active Follow:** after the combat/fear preamble, `executeFollow` calls `bindKinFollow` when `lastTarget` is missing or dead, before the Follow `updateInterval` throttle. The near band then uses the existing Follow executor.
 - **Coarse Follow:** `tryCoarseKinFollowGoal` repairs the leader, then writes `leaderPos - normalize(leaderPos - pupPos) * followDistance` (Follow default 100). Inside `followDistance`, the goal is the pup’s current position. `BackgroundSimulationManager` `integrateToward` that point and does not request a path. No leader: velocity zero. A non-eligible Follow on the coarse step also returns false and holds velocity at zero.
 - **Save:** `lastTarget` is runtime memory. Capture omits Follow targets. Restore recreates the animal; factory `suggestedBehavior` Follow; spawn bind recomputes the leader. Populate still spawns Adult only.
+
+## Seasonal herds
+
+`Behaviors::` in `include/ai/SeasonHerd.hpp` / `src/ai/SeasonHerd.cpp` owns herd home and wander bias. EDM stores the authored `seasonHome` row on `AnimalRoleInfo`. Callers invoke that owner. They do not copy its eligibility, offsets, or arrival radius. There is no new behavior type. Full contract: [SeasonHerd](SeasonHerd.md).
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `SEASON_HERD_ARRIVAL_RADIUS` | `48 px` | Active wander and coarse arrival hold |
+
+- **Authored table:** Adult and Alpha ship `seasonHome` offsets Spring `(0,0)`, Summer `(256,0)`, Fall `(0,256)`, Winter `(-256,0)`. Pup ships no row. A missing row means no change. A present row whose current-season offset is `(0,0)` means no movement change. Fallback animal roles leave `hasSeasonRow` false.
+- **Eligibility:** Animal, a present table row, Idle/Wander/Guard, a non-zero offset for the published season, combat/flee clear, and hunger clear. Humanoids, monsters, and Pup never qualify. Hunt still outranks seasonal wander.
+- **Live home:** un-offset anchor plus `offset[publishedSeason]`. Guard uses `assignedPosition`, Idle uses `originalPosition`, Wander uses `homeAnchor`. Those anchors stay the spawn / zero-offset home. First Idle/Wander/Guard init records the live pose. Later inits for the same handle reuse that stored home.
+- **Active:** after scarcity and shelter, Wander writes direction toward live home while outside the arrival radius, then `keepActiveSeasonHerdHome` holds that leash every tick after movement starts. Idle burst origin is live home when SeasonHerd owns. Guard post, return-to-post, and roam center use live home. Investigation and threat movement stay on their current targets.
+- **Coarse:** after hunt close, scarcity, and shelter, Idle/Wander/Guard ask `tryCoarseSeasonHerdGoal`. On true the visit `integrateToward`s that goal and does not request a path. Follow stays KinFollow.
+- **Publish:** `AIManager` copies live season on `publishCoarseFrameCaches`, beside `EnvironmentSnapshot` and published weather. Workers read `ctx.publishedSeason` or `getPublishedSeason()`. They do not call `GameTimeManager`. `EnvironmentSnapshot` stays detection, speed, caution, and period.
+- **Pups:** KinFollow stays pup follow. Season moving Adult and Alpha is visible to pups through that existing bind. Active seasonal wander stays inside the arrival radius so pups keep following after the Adult arrives.
+- **Save:** capture stores live pose only. Restore recreates animals, then restores the clock, then `restoreSeasonHerdHome` subtracts `offset[season]`. No save tail. Slice 31 weather shelter stays.
 
 ## Messages and Transitions
 

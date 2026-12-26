@@ -30,6 +30,7 @@
 #include "managers/EntityDataManager.hpp"
 #include "events/WeatherEvent.hpp"
 #include "managers/EventManager.hpp"
+#include "managers/Season.hpp"
 #include "world/HarvestRespawn.hpp"
 #include "world/WorldData.hpp"
 #include <array>
@@ -513,6 +514,9 @@ public:
     [[nodiscard]] WeatherType getPublishedWeather() const noexcept {
         return m_publishedWeather;
     }
+    [[nodiscard]] Season getPublishedSeason() const noexcept {
+        return m_publishedSeason;
+    }
     [[nodiscard]] std::span<const Vector2D> getPublishedShelterWalkables() const {
         return m_shelterWalkables;
     }
@@ -710,6 +714,7 @@ private:
     bool m_weatherHandlerRegistered{false};
     uint8_t m_lastWeatherType{0};
     WeatherType m_publishedWeather{WeatherType::Clear};
+    Season m_publishedSeason{Season::Spring};
     EnvironmentSnapshot m_environmentSnapshot{};
 
     // Incrementally maintained behavior/faction indices for O(G)/O(F) radius scans.
@@ -817,6 +822,7 @@ private:
         std::span<const ScarcityCluster> scarcityClusters,
         WeatherType publishedWeather,
         std::span<const Vector2D> shelterWalkables,
+        Season publishedSeason,
         uint64_t frameCounter,
         std::vector<EventManager::DeferredEvent>& outEvents,
         std::vector<uint32_t>& outKnockbackClears,

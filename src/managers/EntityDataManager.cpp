@@ -109,6 +109,33 @@ void loadClassSchedule(const JsonValue& classJson, ClassInfo& info) {
     readWeather("Custom", 7);
 }
 
+void loadAnimalRoleSeasonHome(const JsonValue& roleJson, AnimalRoleInfo& info) {
+    if (!roleJson.hasKey("seasonHome") || !roleJson["seasonHome"].isObject()) {
+        return;
+    }
+    info.hasSeasonRow = true;
+    const JsonValue& seasonHome = roleJson["seasonHome"];
+    const auto readOffset = [&](const char* key, size_t index) {
+        if (!seasonHome.hasKey(key) || !seasonHome[key].isObject()) {
+            return;
+        }
+        const JsonValue& slot = seasonHome[key];
+        float x = 0.0f;
+        float y = 0.0f;
+        if (slot.hasKey("x") && slot["x"].isNumber()) {
+            x = static_cast<float>(slot["x"].asNumber());
+        }
+        if (slot.hasKey("y") && slot["y"].isNumber()) {
+            y = static_cast<float>(slot["y"].asNumber());
+        }
+        info.seasonHomeOffset[index] = Vector2D(x, y);
+    };
+    readOffset("Spring", 0);
+    readOffset("Summer", 1);
+    readOffset("Fall", 2);
+    readOffset("Winter", 3);
+}
+
 AtlasRegion lookupAtlasRegion(const std::string& regionId) {
     // Thread-safe: C++11 guarantees thread-safe static local initialization;
     // map is const (read-only) after initialization so concurrent reads are safe.
@@ -5573,6 +5600,7 @@ void EntityDataManager::initializeAnimalRoleRegistry() {
                 info.suggestedBehavior = r.hasKey("suggestedBehavior") ? r["suggestedBehavior"].asString() : "Wander";
                 info.basePriority = r.hasKey("basePriority") ? static_cast<uint8_t>(r["basePriority"].asInt()) : 5;
                 info.defaultFaction = r.hasKey("defaultFaction") ? static_cast<uint8_t>(r["defaultFaction"].asInt()) : kAnimalFactionId;
+                loadAnimalRoleSeasonHome(r, info);
 
                 uint8_t roleId = static_cast<uint8_t>(m_animalRoleIdToName.size());
                 m_animalRoleRegistry[id] = info;

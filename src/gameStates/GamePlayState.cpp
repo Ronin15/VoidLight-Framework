@@ -42,6 +42,7 @@
 #include "managers/SoundManager.hpp"
 #include "core/WorkerBudget.hpp"
 #include "utils/Camera.hpp"
+#include "ai/SeasonHerd.hpp"
 #include "world/HarvestRespawn.hpp"
 #include "world/NpcSpawn.hpp"
 #include "world/WorldData.hpp"
@@ -117,6 +118,20 @@ bool GamePlayState::enter() {
                 m_savedSession.day, m_savedSession.totalGameSeconds);
             AIManager::Instance().setCurrentWeather(
                 static_cast<WeatherType>(m_savedSession.weather));
+            // Animals restore at the saved live pose before the clock. Un-offset
+            // the herd home only after that clock season is live.
+            const Season restoredSeason = GameTimeManager::Instance().getSeason();
+            auto& edm = EntityDataManager::Instance();
+            for (const EntityHandle& handle : m_restoredHandles) {
+                if (!handle.isValid()) {
+                    continue;
+                }
+                const size_t edmIndex = edm.getIndex(handle);
+                if (edmIndex == SIZE_MAX) {
+                    continue;
+                }
+                Behaviors::restoreSeasonHerdHome(edmIndex, restoredSeason);
+            }
         }
         if (!m_savedStance.worldId.empty() && m_savedStance.worldId == liveWorldId) {
             AIManager::Instance().restoreFactionStances(m_savedStance, liveWorldId);

@@ -6,7 +6,7 @@
 
 ## Overview
 
-`GameTimeManager` is the singleton that manages all time-related functionality in the game, including day/night cycles, a fantasy calendar system, seasons with environmental configurations, and automatic weather triggering. It provides event-driven notifications for time changes that controllers and game states can subscribe to.
+`GameTimeManager` is the singleton that manages all time-related functionality in the game, including day/night cycles, a fantasy calendar system, seasons with environmental configurations, and automatic weather triggering. It provides event-driven notifications for time changes that controllers and game states can subscribe to. Season is a clock fact this manager owns. `AIManager` publishes that season on the main thread for herds ([SeasonHerd](../ai/SeasonHerd.md)). Workers do not call `GameTimeManager`.
 
 ## Table of Contents
 
@@ -374,6 +374,9 @@ then hour through `setGameHour`, then the saved total seconds, then stamps
 is a no-op. Season on disk is a recorded fact; restore derives season from
 the restored day. `captureSessionClock` writes hour, day, total seconds, and
 season into the caller blob. The caller writes `worldId` and weather.
+After that clock restore, `GamePlayState::enter` calls
+`Behaviors::restoreSeasonHerdHome` with the restored season so herd homes
+un-offset from the saved live pose ([SeasonHerd](../ai/SeasonHerd.md)).
 
 ### Calendar Methods
 
@@ -424,6 +427,10 @@ m_controllers.clear();
 ```
 
 See: `docs/controllers/README.md` for Controller pattern details.
+
+### With AIManager (Season publish)
+
+`GameTimeManager` owns `getSeason()`. `AIManager::publishCoarseFrameCaches()` copies that season on the main thread beside `EnvironmentSnapshot` and published weather. Herd home and wander bias live in `Behaviors::` SeasonHerd. Workers read the published season. They do not call `GameTimeManager`. See [SeasonHerd](../ai/SeasonHerd.md) and [AIManager](../ai/AIManager.md#environment-snapshot).
 
 ### With WorldManager (Seasonal Textures)
 
@@ -583,6 +590,8 @@ void setupDebugTimeControls() {
 - **DayNightController:** `docs/controllers/DayNightController.md` - Visual time periods
 - **EventManager:** `docs/events/EventManager.md` - Event system reference
 - **TimeEvents:** `docs/events/TimeEvents.md` - Time event type reference
+- **SeasonHerd:** `docs/ai/SeasonHerd.md` - Seasonal herd home published from this clock season
+- **AIManager:** `docs/ai/AIManager.md` - Main-thread season publish beside the environment snapshot
 
 ---
 

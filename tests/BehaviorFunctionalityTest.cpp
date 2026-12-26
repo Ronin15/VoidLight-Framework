@@ -22,6 +22,8 @@
 #include "ai/KinFollow.hpp"
 #include "ai/CreatureNeed.hpp"
 #include "ai/RoleSchedule.hpp"
+#include "ai/SeasonHerd.hpp"
+#include "managers/Season.hpp"
 #include "core/ThreadSystem.hpp"
 #include "controllers/world/HarvestController.hpp"
 #include "entities/Player.hpp"
@@ -8237,6 +8239,412 @@ BOOST_AUTO_TEST_CASE(KinFollowAnonymousHibernatedPupStaysPut) {
     BOOST_CHECK(edm.getHotDataByIndex(indexOf(pup)).tier == SimulationTier::Hibernated);
     BOOST_CHECK_CLOSE(positionOf(pup).getX(), start.getX(), 0.01f);
     BOOST_CHECK_CLOSE(positionOf(pup).getY(), start.getY(), 0.01f);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// Slice 32: seasonal herds. Adult and Alpha shift home; Pup keeps following.
+struct SeasonHerdFixture : RoleScheduleFixture {
+    SeasonHerdFixture() {
+        playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+        AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+        GameTimeManager::Instance().setGameDay(1);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+
+    ~SeasonHerdFixture() {
+        GameTimeManager::Instance().setGameDay(1);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+
+    static void setDayAndPublish(int day) {
+        GameTimeManager::Instance().setGameDay(day);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+
+    static Vector2D wanderHomeAnchor(EntityHandle handle) {
+        auto& edm = EntityDataManager::Instance();
+        const auto ref = edm.getBehaviorConfigRef(indexOf(handle));
+        BOOST_REQUIRE(ref.type == BehaviorType::Wander);
+        return edm.getWanderState(ref.index).homeAnchor;
+    }
+
+    static Vector2D guardAssignedPosition(EntityHandle handle) {
+        auto& edm = EntityDataManager::Instance();
+        const auto ref = edm.getBehaviorConfigRef(indexOf(handle));
+        BOOST_REQUIRE(ref.type == BehaviorType::Guard);
+        return edm.getGuardState(ref.index).assignedPosition;
+    }
+
+    static EntityHandle lastTargetOf(EntityHandle handle) {
+        return EntityDataManager::Instance().getMemoryData(indexOf(handle)).lastTarget;
+    }
+
+    static void pinStill(EntityHandle handle) {
+        auto& edm = EntityDataManager::Instance();
+        const size_t index = indexOf(handle);
+        edm.getCharacterDataByIndex(index).moveSpeed = 0.0f;
+        if (edm.hasBehaviorData(index)) {
+            edm.getBehaviorData(index).moveSpeed = 0.0f;
+        }
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(SeasonHerdTests, SeasonHerdFixture)
+
+BOOST_AUTO_TEST_CASE(SeasonHerdPublishCopiesClockSeason) {
+    auto& ai = AIManager::Instance();
+    GameTimeManager::Instance().setGameDay(31);
+    ai.publishCoarseFrameCaches();
+    BOOST_CHECK(ai.getPublishedSeason() == Season::Summer);
+
+    const EnvironmentSnapshot& snap = ai.getEnvironmentSnapshot();
+    BOOST_CHECK_GT(snap.detectionScale, 0.0f);
+    BOOST_CHECK_GT(snap.moveSpeedScale, 0.0f);
+    BOOST_CHECK_GT(snap.cautionScale, 0.0f);
+    (void)snap.period;
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdAdultRowLoaded) {
+    const AnimalRoleInfo* adult = EntityDataManager::Instance().getAnimalRoleInfo("Adult");
+    BOOST_REQUIRE(adult != nullptr);
+    BOOST_CHECK(adult->hasSeasonRow);
+    BOOST_CHECK_CLOSE(adult->seasonHomeOffset[static_cast<size_t>(Season::Summer)].getX(), 256.0f,
+        0.01f);
+    BOOST_CHECK_CLOSE(adult->seasonHomeOffset[static_cast<size_t>(Season::Summer)].getY(), 0.0f,
+        0.01f);
+    BOOST_CHECK_CLOSE(adult->seasonHomeOffset[static_cast<size_t>(Season::Winter)].getX(), -256.0f,
+        0.01f);
+    BOOST_CHECK_CLOSE(adult->seasonHomeOffset[static_cast<size_t>(Season::Winter)].getY(), 0.0f,
+        0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdPupHasNoRow) {
+    const AnimalRoleInfo* pup = EntityDataManager::Instance().getAnimalRoleInfo("Pup");
+    BOOST_REQUIRE(pup != nullptr);
+    BOOST_CHECK(!pup->hasSeasonRow);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdSpringLeavesAdultWander) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D spawn(600.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(spawn, "Deer", "Adult");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(behaviorOf(adult) == BehaviorType::Wander);
+
+    setDayAndPublish(1);
+    for (int i = 0; i < 16; ++i) {
+        step(spawn);
+    }
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(adult), Season::Spring));
+    BOOST_CHECK(behaviorOf(adult) == BehaviorType::Wander);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdSummerMovesAdultWander) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D spawn(600.0f, 600.0f);
+    const Vector2D summerHome(856.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(spawn, "Deer", "Adult");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(behaviorOf(adult) == BehaviorType::Wander);
+
+    setDayAndPublish(31);
+    const float startDistance = Vector2D::distance(positionOf(adult), summerHome);
+    BOOST_CHECK_CLOSE(startDistance, 256.0f, 0.1f);
+
+    bool closed = false;
+    for (int i = 0; i < 200 && !closed; ++i) {
+        step(spawn);
+        closed = Vector2D::distance(positionOf(adult), summerHome) < startDistance;
+    }
+    BOOST_CHECK(closed);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getY(), spawn.getY(), 0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdSummerMovesAlphaGuardHome) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D spawn(600.0f, 600.0f);
+    const Vector2D summerHome(856.0f, 600.0f);
+    const EntityHandle alpha = edm.createAnimal(spawn, "Deer", "Alpha");
+    BOOST_REQUIRE(alpha.isValid());
+    BOOST_REQUIRE(behaviorOf(alpha) == BehaviorType::Guard);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getY(), spawn.getY(), 0.01f);
+
+    setDayAndPublish(31);
+    const float startDistance = Vector2D::distance(positionOf(alpha), summerHome);
+
+    bool closed = false;
+    for (int i = 0; i < 200 && !closed; ++i) {
+        step(spawn);
+        closed = Vector2D::distance(positionOf(alpha), summerHome) < startDistance;
+    }
+    BOOST_CHECK(closed);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getY(), spawn.getY(), 0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdPupNoRowDoesNotTakeAdultOffset) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D adultSpawn(600.0f, 600.0f);
+    const Vector2D pupSpawn(600.0f, 1200.0f);
+    const Vector2D adultSummerHome(856.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(adultSpawn, "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(pupSpawn, "Deer", "Pup");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    BOOST_CHECK_GT(Vector2D::distance(pupSpawn, adultSpawn), Behaviors::KIN_FOLLOW_BIND_RADIUS);
+
+    setDayAndPublish(31);
+    bool pupWandered = false;
+    for (int i = 0; i < 24; ++i) {
+        step(adultSpawn);
+        if (behaviorOf(pup) == BehaviorType::Wander) {
+            pupWandered = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(pupWandered);
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(pup), Season::Summer));
+
+    const float adultStart = Vector2D::distance(positionOf(adult), adultSummerHome);
+    bool adultClosed = false;
+    for (int i = 0; i < 200 && !adultClosed; ++i) {
+        step(adultSpawn);
+        adultClosed = Vector2D::distance(positionOf(adult), adultSummerHome) < adultStart;
+    }
+    BOOST_CHECK(adultClosed);
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(pup), Season::Summer));
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdPupStillFollowsMovedAdult) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D adultSpawn(600.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(adultSpawn, "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(adultSpawn + Vector2D(40.0f, 0.0f), "Deer", "Pup");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+
+    setDayAndPublish(31);
+    step(adultSpawn);
+    BOOST_REQUIRE(behaviorOf(pup) == BehaviorType::Follow);
+    BOOST_REQUIRE(lastTargetOf(pup) == adult);
+
+    const Vector2D summerHome(856.0f, 600.0f);
+    bool adultArrived = false;
+    int postArrivalSteps = 0;
+    for (int i = 0; i < 400; ++i) {
+        step(adultSpawn);
+        BOOST_CHECK(behaviorOf(pup) == BehaviorType::Follow);
+        BOOST_CHECK(lastTargetOf(pup) == adult);
+        BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+        BOOST_CHECK_LE(Vector2D::distance(positionOf(pup), positionOf(adult)),
+            Behaviors::KIN_FOLLOW_BIND_RADIUS);
+        if (Vector2D::distance(positionOf(adult), summerHome) <=
+            Behaviors::SEASON_HERD_ARRIVAL_RADIUS) {
+            adultArrived = true;
+        }
+        if (adultArrived) {
+            ++postArrivalSteps;
+            if (postArrivalSteps >= 80) {
+                break;
+            }
+        }
+    }
+    BOOST_CHECK(adultArrived);
+    BOOST_CHECK_GE(postArrivalSteps, 80);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdHumanoidWanderUnchanged) {
+    const Vector2D spawn(600.0f, 600.0f);
+    const EntityHandle villager = createCivilian(spawn, "Villager");
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Wander);
+    EntityDataManager::Instance().setNpcNeedPressure(indexOf(villager), 0.0f);
+
+    setDayAndPublish(31);
+    step(spawn);
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(villager), Season::Summer));
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdHuntStillOutranks) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D wolfSpawn(600.0f, 600.0f);
+    const Vector2D deerSpawn(520.0f, 600.0f);
+    const Vector2D wolfSummerHome(856.0f, 600.0f);
+    const EntityHandle wolf = edm.createAnimal(wolfSpawn, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerSpawn, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    BOOST_REQUIRE(edm.hasNpcNeed(indexOf(wolf)));
+    pinStill(deer);
+    edm.setNpcNeedPressure(indexOf(wolf), 1.0f);
+
+    setDayAndPublish(31);
+    const float startDeer = Vector2D::distance(positionOf(wolf), positionOf(deer));
+    BOOST_REQUIRE_LE(startDeer, Behaviors::HOSTILE_ENGAGE_RANGE);
+
+    bool closedOnDeer = false;
+    for (int i = 0; i < 80 && !closedOnDeer; ++i) {
+        step(wolfSpawn);
+        closedOnDeer = Vector2D::distance(positionOf(wolf), positionOf(deer)) < startDeer;
+    }
+    BOOST_CHECK(closedOnDeer);
+    BOOST_CHECK_GT(Vector2D::distance(positionOf(wolf), wolfSummerHome),
+        Vector2D::distance(wolfSpawn, wolfSummerHome) - 1.0f);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdCoarseAdultMovesWithoutPath) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D spawn(600.0f, 600.0f);
+    const Vector2D summerHome(856.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(spawn, "Deer", "Adult");
+    BOOST_REQUIRE(adult.isValid());
+
+    setDayAndPublish(31);
+    const Vector2D coarseRef(600.0f, 2400.0f);
+    step(coarseRef);
+    BOOST_CHECK(edm.getHotDataByIndex(indexOf(adult)).tier == SimulationTier::Background);
+
+    const float startDistance = Vector2D::distance(positionOf(adult), summerHome);
+    bool closed = false;
+    for (int i = 0; i < 80 && !closed; ++i) {
+        step(coarseRef);
+        const PathData& path = edm.getPathData(indexOf(adult));
+        BOOST_CHECK(!path.hasPath || path.pathLength == 0);
+        BOOST_CHECK_EQUAL(path.pathRequestPending.load(), 0);
+        closed = Vector2D::distance(positionOf(adult), summerHome) < startDistance;
+    }
+    BOOST_CHECK(closed);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdCoarseMissingRowCoasts) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D pupSpawn(600.0f, 600.0f);
+    const EntityHandle pup = edm.createAnimal(pupSpawn, "Deer", "Pup");
+    BOOST_REQUIRE(pup.isValid());
+
+    setDayAndPublish(31);
+    const Vector2D coarseRef(600.0f, 2400.0f);
+    bool wandered = false;
+    for (int i = 0; i < 24; ++i) {
+        step(coarseRef);
+        if (behaviorOf(pup) == BehaviorType::Wander) {
+            wandered = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(wandered);
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(pup), Season::Summer));
+    const PathData& path = edm.getPathData(indexOf(pup));
+    BOOST_CHECK(!path.hasPath || path.pathLength == 0);
+    BOOST_CHECK_EQUAL(path.pathRequestPending.load(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdSummerRestoreKeepsUnoffsetHome) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D spawn(600.0f, 600.0f);
+    const Vector2D summerHome(856.0f, 600.0f);
+
+    // Live restore recreates the animal at the saved pose while the clock is
+    // still the pre-restore season, then restores the clock.
+    const EntityHandle restored = edm.createAnimal(summerHome, "Deer", "Adult");
+    BOOST_REQUIRE(restored.isValid());
+    BOOST_REQUIRE(behaviorOf(restored) == BehaviorType::Wander);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(restored).getX(), summerHome.getX(), 0.01f);
+
+    setDayAndPublish(31);
+    Behaviors::restoreSeasonHerdHome(indexOf(restored), Season::Summer);
+
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(restored).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(restored).getY(), spawn.getY(), 0.01f);
+
+    Vector2D liveHome{};
+    BOOST_REQUIRE(Behaviors::trySeasonHerdHome(indexOf(restored), Season::Summer, liveHome));
+    BOOST_CHECK_CLOSE(liveHome.getX(), summerHome.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(liveHome.getY(), summerHome.getY(), 0.01f);
+
+    const Vector2D doubledHome(1112.0f, 600.0f);
+    for (int i = 0; i < 24; ++i) {
+        step(summerHome);
+        BOOST_CHECK_LT(Vector2D::distance(positionOf(restored), summerHome),
+            Vector2D::distance(positionOf(restored), doubledHome));
+    }
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(restored).getX(), spawn.getX(), 0.01f);
+
+    setDayAndPublish(1);
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(restored), Season::Spring));
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(restored).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(restored).getY(), spawn.getY(), 0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdSummerHomeRoleReinitKeepsAnchor) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D spawn(600.0f, 600.0f);
+    const Vector2D summerHome(856.0f, 600.0f);
+    const Vector2D fled(980.0f, 720.0f);
+    const EntityHandle adult = edm.createAnimal(spawn, "Deer", "Adult");
+    const EntityHandle alpha = edm.createAnimal(spawn + Vector2D(0.0f, 80.0f), "Deer", "Alpha");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(alpha.isValid());
+    BOOST_REQUIRE(behaviorOf(adult) == BehaviorType::Wander);
+    BOOST_REQUIRE(behaviorOf(alpha) == BehaviorType::Guard);
+
+    setDayAndPublish(31);
+    setPosition(adult, fled);
+    setPosition(alpha, fled + Vector2D(0.0f, 40.0f));
+
+    Behaviors::switchBehavior(indexOf(adult), BehaviorType::Flee);
+    Behaviors::switchBehavior(indexOf(alpha), BehaviorType::Flee);
+    step(spawn);
+    BOOST_REQUIRE(behaviorOf(adult) == BehaviorType::Flee);
+    BOOST_REQUIRE(behaviorOf(alpha) == BehaviorType::Flee);
+
+    Behaviors::restoreHomeRole(indexOf(adult));
+    Behaviors::restoreHomeRole(indexOf(alpha));
+    step(spawn);
+    BOOST_REQUIRE(behaviorOf(adult) == BehaviorType::Wander);
+    BOOST_REQUIRE(behaviorOf(alpha) == BehaviorType::Guard);
+
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getY(), spawn.getY(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getY(), spawn.getY() + 80.0f, 0.01f);
+
+    Vector2D adultHome{};
+    Vector2D alphaHome{};
+    BOOST_REQUIRE(Behaviors::trySeasonHerdHome(indexOf(adult), Season::Summer, adultHome));
+    BOOST_REQUIRE(Behaviors::trySeasonHerdHome(indexOf(alpha), Season::Summer, alphaHome));
+    BOOST_CHECK_CLOSE(adultHome.getX(), summerHome.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(adultHome.getY(), summerHome.getY(), 0.01f);
+    BOOST_CHECK_CLOSE(alphaHome.getX(), summerHome.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(alphaHome.getY(), summerHome.getY() + 80.0f, 0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdSpringReturnRestoresSpawnHome) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D adultSpawn(600.0f, 600.0f);
+    const Vector2D alphaSpawn(600.0f, 680.0f);
+    const EntityHandle adult = edm.createAnimal(adultSpawn, "Deer", "Adult");
+    const EntityHandle alpha = edm.createAnimal(alphaSpawn, "Deer", "Alpha");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(alpha.isValid());
+
+    setDayAndPublish(31);
+    for (int i = 0; i < 40; ++i) {
+        step(adultSpawn);
+    }
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getX(), adultSpawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getX(), alphaSpawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getY(), alphaSpawn.getY(), 0.01f);
+
+    setDayAndPublish(1);
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(adult), Season::Spring));
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(alpha), Season::Spring));
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getX(), adultSpawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getY(), adultSpawn.getY(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getX(), alphaSpawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getY(), alphaSpawn.getY(), 0.01f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

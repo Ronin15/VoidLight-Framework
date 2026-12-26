@@ -1834,22 +1834,22 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: `SeasonHerd`, the animal-role season row, and the publish that workers read
-- [ ] A herd with a season row changes home or wander when the season changes
-- [ ] A kind with no row does not change
-- [ ] Pups still follow
-- [ ] Owning docs updated (`docs/ai/SeasonHerd.md`, `docs/ai/BehaviorModes.md`, `docs/managers/GameTimeManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: `SeasonHerd`, the animal-role season row, and the publish that workers read
+- [x] A herd with a season row changes home or wander when the season changes
+- [x] A kind with no row does not change
+- [x] Pups still follow
+- [x] Owning docs updated (`docs/ai/SeasonHerd.md`, `docs/ai/BehaviorModes.md`, `docs/managers/GameTimeManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Changing season moves a herd that has a row
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `background_simulation_manager_tests`
-- [ ] Debug benches meet the hot-path bar
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Changing season moves a herd that has a row
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `behavior_functionality_tests`, `background_simulation_manager_tests`
+- [x] Debug benches meet the hot-path bar
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Slice-complete gate passed. Season moves Adult and Alpha herd home through SeasonHerd; pups keep following. Awaiting commit.
 
 ## Slice 33: Season and regrowth
 

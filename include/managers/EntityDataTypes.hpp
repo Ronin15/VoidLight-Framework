@@ -883,6 +883,11 @@ struct AnimalRoleInfo {
 
     // Default faction id (kAnimalFactionId).
     uint8_t defaultFaction{kAnimalFactionId};
+
+    // Authored seasonal herd-home offsets. Missing "seasonHome" leaves
+    // hasSeasonRow false. Spring=0 .. Winter=3. EDM stores the row only.
+    bool hasSeasonRow{false};
+    std::array<Vector2D, 4> seasonHomeOffset{};
 };
 
 // ============================================================================
