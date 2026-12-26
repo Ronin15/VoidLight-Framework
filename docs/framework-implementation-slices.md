@@ -1814,7 +1814,7 @@ Acceptance checks:
 - [x] Debug benches meet the hot-path bar
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Slice-complete gate passed. Stormy and Snowy send scheduled Idle/Wander NPCs toward cover; hunger and scarcity still outrank shelter. Awaiting commit.
+Status: Complete. Stormy and Snowy send scheduled Idle/Wander NPCs toward cover; hunger and scarcity still outrank shelter. Committed as `35e1c4e1`.
 
 ## Slice 32: Seasonal herds
 
