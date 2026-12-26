@@ -183,6 +183,11 @@ struct BehaviorContext {
     std::span<const ScarcitySettlementCenter> settlementCenters{};
     std::span<const ScarcityCluster> scarcityClusters{};
 
+    // Live weather and shelter walkables published beside EnvironmentSnapshot.
+    // Defaulted so existing test constructors still compile.
+    WeatherType publishedWeather{WeatherType::Clear};
+    std::span<const Vector2D> shelterWalkables{};
+
     BehaviorContext(TransformData& t, EntityHotData& h, EntityHandle::IDType id, size_t idx, float dt,
         EntityHandle pHandle, const Vector2D& pPos, const Vector2D& pVel, bool pValid,
         BehaviorData& bData, PathData* pData, NPCMemoryData& mData,
@@ -198,8 +203,10 @@ struct BehaviorContext {
         const HarvestableSnapshotView& harvestableView = {},
         std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceView = {},
         std::span<const ScarcitySettlementCenter> settlementView = {},
-        std::span<const ScarcityCluster> clusterView = {})
-        : transform(t), hotData(h), entityId(id), edmIndex(idx), deltaTime(dt), playerHandle(pHandle), playerPosition(pPos), playerVelocity(pVel), playerValid(pValid), sharedState(bData), pathData(pData), memoryData(mData), characterData(cData), worldMinX(wMinX), worldMinY(wMinY), worldMaxX(wMaxX), worldMaxY(wMaxY), worldBoundsValid(wBoundsValid), gameTime(gTime), factionStanceRow(stanceRow), hostileTowardPlayer(hostileTowardPlayerFlag), hasHostileInRow(hostileInRow), knockback(kbSidecar), needs(needSidecar), envSnapshot(env), harvestables(harvestableView), scarceAreas(scarceView), settlementCenters(settlementView), scarcityClusters(clusterView) {
+        std::span<const ScarcityCluster> clusterView = {},
+        WeatherType weather = WeatherType::Clear,
+        std::span<const Vector2D> shelterView = {})
+        : transform(t), hotData(h), entityId(id), edmIndex(idx), deltaTime(dt), playerHandle(pHandle), playerPosition(pPos), playerVelocity(pVel), playerValid(pValid), sharedState(bData), pathData(pData), memoryData(mData), characterData(cData), worldMinX(wMinX), worldMinY(wMinY), worldMaxX(wMaxX), worldMaxY(wMaxY), worldBoundsValid(wBoundsValid), gameTime(gTime), factionStanceRow(stanceRow), hostileTowardPlayer(hostileTowardPlayerFlag), hasHostileInRow(hostileInRow), knockback(kbSidecar), needs(needSidecar), envSnapshot(env), harvestables(harvestableView), scarceAreas(scarceView), settlementCenters(settlementView), scarcityClusters(clusterView), publishedWeather(weather), shelterWalkables(shelterView) {
     }
 };
 

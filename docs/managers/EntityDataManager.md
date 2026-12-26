@@ -513,7 +513,7 @@ Storage only. `PlayerCreatureRelation` is one `int8_t score` (`include/managers/
 
 ### Class schedule storage (Slice 23)
 
-`ClassInfo` stores authored `hasSchedule` and `scheduleByPeriod[4]`. Missing table leaves `hasSchedule` false. The class JSON loader writes those slots. EDM does not pick a bias. Schedule policy lives in `Behaviors::` (`docs/ai/BehaviorModes.md`).
+`ClassInfo` stores authored `hasSchedule`, `scheduleByPeriod[4]`, `hasWeatherColumn`, and `scheduleByWeather[8]`. Missing table leaves `hasSchedule` false. Missing weather keys leave `hasWeatherColumn` false. The class JSON loader writes those slots. EDM does not pick a bias. Schedule and shelter policy live in `Behaviors::` (`docs/ai/BehaviorModes.md`).
 
 ### NPC Collision Grouping
 

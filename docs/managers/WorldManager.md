@@ -123,6 +123,16 @@ slot uses `populateWorldEntities(restoredHandles)` with the default
   the current world (same current-world rule as `getTileCopyAt`).
   `copySettlements` fills a caller buffer and clears it first.
   `AIManager` uses that copy when publishing settlement centers.
+  `copyBuildingShelterWalkables` is a main-thread world-tile copy under the
+  same lock. It clears the caller buffer first. For each `BUILDING` tile it
+  emits the pixel center of the first walkable 4-neighbor in order North,
+  East, South, West. Walkable means `!isWater && obstacleType == NONE &&
+  buildingId == 0`. If that first walkable neighbor was already emitted,
+  that `BUILDING` tile adds nothing. `WorldManager` does not own shelter
+  policy. Pathfinding still treats `BUILDING` as blocked. `AIManager`
+  copies these points on the main thread when `getWorldVersion()` changes.
+  A later tile change that bumps `m_worldVersion` is picked up on the next
+  publish.
 - Discovery bits live on `WorldData`, not in this manager. `loadNewWorld`
   allocates them in `WorldGenerator::generateNoiseMaps` immediately after the
   tile grid. `unloadWorldLocked` calls `clearDiscovery()` (zeroes the bytes,

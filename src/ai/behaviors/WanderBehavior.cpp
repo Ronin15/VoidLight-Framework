@@ -4,6 +4,7 @@
  */
 
 #include "ai/BehaviorExecutors.hpp"
+#include "ai/RoleSchedule.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/PathfinderManager.hpp"
 #include <algorithm>
@@ -349,6 +350,9 @@ void executeWander(BehaviorContext& ctx, const VoidLight::WanderBehaviorConfig& 
         return;
     }
     if (tryActiveScarcityTravel(ctx)) {
+        return;
+    }
+    if (tryActiveShelterTravel(ctx)) {
         return;
     }
 

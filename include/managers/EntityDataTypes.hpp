@@ -21,6 +21,7 @@
  */
 
 #include "ai/BehaviorConfig.hpp" // BehaviorType
+#include "ai/RoleSchedule.hpp" // ScheduleWeatherBias
 #include "collisions/CollisionBody.hpp" // CollisionLayer
 #include "collisions/TriggerTag.hpp" // TriggerType
 #include "entities/Entity.hpp" // EntityKind, SimulationTier, EntityHandle, AnimationConfig
@@ -757,6 +758,12 @@ struct ClassInfo {
     bool hasSchedule{false};
     std::array<BehaviorType, 4> scheduleByPeriod{
         BehaviorType::None, BehaviorType::None, BehaviorType::None, BehaviorType::None};
+
+    // Authored weather column beside the period table. EDM stores the slots;
+    // RoleSchedule owns the shelter bias. Missing weather keys leave
+    // hasWeatherColumn false.
+    bool hasWeatherColumn{false};
+    std::array<Behaviors::ScheduleWeatherBias, 8> scheduleByWeather{};
 };
 
 /**

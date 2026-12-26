@@ -28,6 +28,7 @@
 #include "core/Logger.hpp"
 #include "entities/EntityHandle.hpp"
 #include "managers/EntityDataManager.hpp"
+#include "events/WeatherEvent.hpp"
 #include "managers/EventManager.hpp"
 #include "world/HarvestRespawn.hpp"
 #include "world/WorldData.hpp"
@@ -44,7 +45,6 @@
 
 // PathfinderManager available for centralized pathfinding services
 class PathfinderManager;
-enum class WeatherType;
 struct StanceSaveBlob;
 struct PlayerStandingSaveBlob;
 
@@ -510,6 +510,12 @@ public:
     [[nodiscard]] std::span<const ScarcityCluster> getPublishedScarcityClusters() const {
         return m_scarcityClusters;
     }
+    [[nodiscard]] WeatherType getPublishedWeather() const noexcept {
+        return m_publishedWeather;
+    }
+    [[nodiscard]] std::span<const Vector2D> getPublishedShelterWalkables() const {
+        return m_shelterWalkables;
+    }
     [[nodiscard]] const std::array<FactionStance, MAX_FACTIONS>& getFactionStanceRow(
         uint8_t faction) const;
 
@@ -703,6 +709,7 @@ private:
     EventManager::HandlerToken m_weatherHandlerToken{};
     bool m_weatherHandlerRegistered{false};
     uint8_t m_lastWeatherType{0};
+    WeatherType m_publishedWeather{WeatherType::Clear};
     EnvironmentSnapshot m_environmentSnapshot{};
 
     // Incrementally maintained behavior/faction indices for O(G)/O(F) radius scans.
@@ -747,6 +754,10 @@ private:
     std::vector<ScarcitySettlementCenter> m_settlementCenters;
     std::vector<ScarcityCluster> m_scarcityClusters;
     std::vector<VoidLight::SettlementRecord> m_settlementScratch;
+    // Shelter walkables published from WorldManager. Rebuilds when world version
+    // changes. Workers read the span after publish.
+    std::vector<Vector2D> m_shelterWalkables;
+    uint64_t m_shelterWalkableVersion{UINT64_MAX};
 
     void addToIndices(size_t edmIndex, BehaviorType behaviorType);
     void removeFromIndices(size_t edmIndex, BehaviorType oldBehaviorType);
@@ -776,6 +787,7 @@ private:
     [[nodiscard]] HarvestableSnapshotView harvestableSnapshotView() const;
     void clearHarvestableSnapshot();
     void refreshScarcityPublish(bool snapshotRebuilt);
+    void refreshShelterPublish();
     void rebuildScarcityClusters();
     void syncNeedForRole(size_t edmIndex, BehaviorType behaviorType, bool defaultConfig);
     void rebuildNpcSpatialGrid();
@@ -803,6 +815,8 @@ private:
         std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceAreas,
         std::span<const ScarcitySettlementCenter> settlementCenters,
         std::span<const ScarcityCluster> scarcityClusters,
+        WeatherType publishedWeather,
+        std::span<const Vector2D> shelterWalkables,
         uint64_t frameCounter,
         std::vector<EventManager::DeferredEvent>& outEvents,
         std::vector<uint32_t>& outKnockbackClears,

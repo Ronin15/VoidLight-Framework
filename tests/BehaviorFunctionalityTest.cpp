@@ -20,6 +20,8 @@
 #include "ai/BehaviorExecutors.hpp"
 #include "ai/EnvironmentModifiers.hpp"
 #include "ai/KinFollow.hpp"
+#include "ai/CreatureNeed.hpp"
+#include "ai/RoleSchedule.hpp"
 #include "core/ThreadSystem.hpp"
 #include "controllers/world/HarvestController.hpp"
 #include "entities/Player.hpp"
@@ -41,6 +43,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <vector>
 #include <thread>
@@ -7281,6 +7284,38 @@ struct RoleScheduleFixture : ForageTestFixture {
         return static_cast<BehaviorType>(
             EntityDataManager::Instance().getCharacterDataByIndex(indexOf(handle)).homeRole);
     }
+
+    static void setWeatherAndPublish(WeatherType weather) {
+        AIManager::Instance().setCurrentWeather(weather);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+
+    static float nearestShelterDistance(const Vector2D& position) {
+        const auto walkables = AIManager::Instance().getPublishedShelterWalkables();
+        BOOST_REQUIRE(!walkables.empty());
+        float best = std::numeric_limits<float>::max();
+        for (const Vector2D& point : walkables) {
+            best = std::min(best, Vector2D::distance(position, point));
+        }
+        return best;
+    }
+
+    static Vector2D nearestSettlementCenter(const Vector2D& position) {
+        const auto centers = AIManager::Instance().getPublishedSettlementCenters();
+        BOOST_REQUIRE(!centers.empty());
+        Vector2D best = centers[0].center;
+        float bestDistSq = Vector2D::distanceSquared(position, best);
+        uint32_t bestId = centers[0].id;
+        for (size_t i = 1; i < centers.size(); ++i) {
+            const float distSq = Vector2D::distanceSquared(position, centers[i].center);
+            if (distSq < bestDistSq || (distSq == bestDistSq && centers[i].id < bestId)) {
+                bestDistSq = distSq;
+                bestId = centers[i].id;
+                best = centers[i].center;
+            }
+        }
+        return best;
+    }
 };
 
 BOOST_FIXTURE_TEST_SUITE(RoleScheduleTests, RoleScheduleFixture)
@@ -7508,6 +7543,12 @@ BOOST_AUTO_TEST_CASE(RoleScheduleMissingTableKeepsAssignedRole) {
     BOOST_CHECK(!guardClass->hasSchedule);
     BOOST_CHECK(!villagerClass->hasSchedule);
     BOOST_CHECK(merchantClass->hasSchedule);
+    BOOST_CHECK(!guardClass->hasWeatherColumn);
+    BOOST_CHECK(merchantClass->hasWeatherColumn);
+    BOOST_CHECK(merchantClass->scheduleByWeather[static_cast<size_t>(WeatherType::Stormy)] ==
+        Behaviors::ScheduleWeatherBias::Shelter);
+    BOOST_CHECK(merchantClass->scheduleByWeather[static_cast<size_t>(WeatherType::Snowy)] ==
+        Behaviors::ScheduleWeatherBias::Shelter);
 
     const Vector2D home(600.0f, 600.0f);
     const EntityHandle villager = createCivilian(home, "Villager");
@@ -7520,6 +7561,221 @@ BOOST_AUTO_TEST_CASE(RoleScheduleMissingTableKeepsAssignedRole) {
     }
     BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
     BOOST_CHECK(behaviorOf(guard) == BehaviorType::Guard);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleStormMovesScheduledMerchant) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "GeneralMerchant");
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Clear);
+    step(home);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    const Vector2D start = positionOf(merchant);
+    const float startShelter = nearestShelterDistance(start);
+
+    setWeatherAndPublish(WeatherType::Stormy);
+    bool moved = false;
+    bool closed = false;
+    for (int i = 0; i < 200; ++i) {
+        step(home);
+        if (Vector2D::distance(positionOf(merchant), start) > 0.5f) {
+            moved = true;
+        }
+        if (nearestShelterDistance(positionOf(merchant)) < startShelter) {
+            closed = true;
+        }
+        if (moved && closed) {
+            break;
+        }
+    }
+    BOOST_CHECK(moved);
+    BOOST_CHECK(closed);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK(homeRoleOf(merchant) == BehaviorType::Idle);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleSnowMovesScheduledMerchant) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "GeneralMerchant");
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Clear);
+    step(home);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    const Vector2D start = positionOf(merchant);
+    const float startShelter = nearestShelterDistance(start);
+
+    setWeatherAndPublish(WeatherType::Snowy);
+    bool moved = false;
+    bool closed = false;
+    for (int i = 0; i < 200; ++i) {
+        step(home);
+        if (Vector2D::distance(positionOf(merchant), start) > 0.5f) {
+            moved = true;
+        }
+        if (nearestShelterDistance(positionOf(merchant)) < startShelter) {
+            closed = true;
+        }
+        if (moved && closed) {
+            break;
+        }
+    }
+    BOOST_CHECK(moved);
+    BOOST_CHECK(closed);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK(homeRoleOf(merchant) == BehaviorType::Idle);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleRainDoesNotShelter) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "GeneralMerchant");
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Clear);
+    step(home);
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+    const Vector2D start = positionOf(merchant);
+
+    setWeatherAndPublish(WeatherType::Rainy);
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+    }
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK(homeRoleOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(merchant), start), 32.0f);
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(merchant), needOf(merchant).home), 64.0f);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleMissingWeatherColumnIgnoresStorm) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "GeneralMerchant");
+    const EntityHandle villager = createCivilian(home + Vector2D(40.0f, 0.0f), "Villager");
+    const EntityHandle guard =
+        EntityDataManager::Instance().createNPCWithRaceClass(home + Vector2D(80.0f, 0.0f),
+            "Human", "Guard");
+    BOOST_REQUIRE(guard.isValid());
+
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Stormy);
+    const float merchantStartShelter = nearestShelterDistance(positionOf(merchant));
+    bool merchantClosed = false;
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+        if (nearestShelterDistance(positionOf(merchant)) < merchantStartShelter) {
+            merchantClosed = true;
+        }
+    }
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
+    BOOST_CHECK(behaviorOf(guard) == BehaviorType::Guard);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK(merchantClosed);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleHungerBeatsShelter) {
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    createNode(home + Vector2D(150.0f, 0.0f));
+    createNode(home + Vector2D(-300.0f, 0.0f));
+
+    const EntityHandle farmer = createCivilian(home, "Farmer");
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Stormy);
+    step(home);
+    BOOST_REQUIRE(behaviorOf(farmer) == BehaviorType::Wander);
+
+    EntityDataManager::Instance().setNpcNeedPressure(indexOf(farmer), 0.7f);
+    bool foraging = false;
+    for (int i = 0; i < 16; ++i) {
+        step(home);
+        if (behaviorOf(farmer) == BehaviorType::Forage) {
+            foraging = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(foraging);
+
+    for (int i = 0; i < 8; ++i) {
+        step(home);
+        BOOST_CHECK(behaviorOf(farmer) == BehaviorType::Forage);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleCoarseShelterDoesNotPath) {
+    const Vector2D activeHome(600.0f, 600.0f);
+    const Vector2D coarseHome(1800.0f, 1800.0f);
+    const EntityHandle activeMerchant = createCivilian(activeHome, "GeneralMerchant");
+    ActorIdentitySpec identity{};
+    const EntityHandle coarseMerchant = EntityDataManager::Instance().createNPCWithRaceClass(
+        coarseHome, "Human", "GeneralMerchant", Sex::Unknown, 0xFF, identity);
+    BOOST_REQUIRE(coarseMerchant.isValid());
+    BOOST_REQUIRE(EntityDataManager::Instance().hasNpcNeed(indexOf(coarseMerchant)));
+
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Stormy);
+    const Vector2D activeRef(500.0f, 500.0f);
+    const Vector2D settlement = nearestSettlementCenter(coarseHome);
+    const float coarseStart = Vector2D::distance(positionOf(coarseMerchant), settlement);
+
+    bool closed = false;
+    for (int i = 0; i < 200; ++i) {
+        step(activeRef);
+        const PathData& path = EntityDataManager::Instance().getPathData(indexOf(coarseMerchant));
+        BOOST_CHECK(!path.hasPath || path.pathLength == 0);
+        if (Vector2D::distance(positionOf(coarseMerchant), settlement) < coarseStart) {
+            closed = true;
+            break;
+        }
+    }
+    BOOST_CHECK(closed);
+    BOOST_CHECK(behaviorOf(activeMerchant) == BehaviorType::Idle);
+    BOOST_CHECK(behaviorOf(coarseMerchant) == BehaviorType::Idle);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleCoarseHungerBeatsShelter) {
+    clearGeneratedHarvestables();
+    const Vector2D coarseHome(1800.0f, 1800.0f);
+    createNode(coarseHome + Vector2D(150.0f, 0.0f));
+    createNode(coarseHome + Vector2D(-300.0f, 0.0f));
+
+    ActorIdentitySpec identity{};
+    const EntityHandle coarseMerchant = EntityDataManager::Instance().createNPCWithRaceClass(
+        coarseHome, "Human", "GeneralMerchant", Sex::Unknown, 0xFF, identity);
+    BOOST_REQUIRE(coarseMerchant.isValid());
+    BOOST_REQUIRE(EntityDataManager::Instance().hasNpcNeed(indexOf(coarseMerchant)));
+
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Stormy);
+    const Vector2D activeRef(500.0f, 500.0f);
+    step(activeRef);
+    BOOST_REQUIRE(behaviorOf(coarseMerchant) == BehaviorType::Idle);
+
+    EntityDataManager::Instance().setNpcNeedPressure(indexOf(coarseMerchant), 0.7f);
+    BOOST_REQUIRE_GE(needOf(coarseMerchant).pressure, Behaviors::FORAGE_ENTER_THRESHOLD);
+    BOOST_REQUIRE(behaviorOf(coarseMerchant) == BehaviorType::Idle);
+    const Vector2D start = positionOf(coarseMerchant);
+    const Vector2D settlement = nearestSettlementCenter(start);
+    const float startSettlement = Vector2D::distance(start, settlement);
+
+    // Coarse visit still sees Idle after the selector enqueues Forage. Live
+    // hunger must keep that visit off the shelter settlement walk.
+    step(activeRef);
+    BOOST_REQUIRE(Behaviors::hungerOwnsMotive(indexOf(coarseMerchant)));
+    BOOST_CHECK(behaviorOf(coarseMerchant) == BehaviorType::Idle ||
+        behaviorOf(coarseMerchant) == BehaviorType::Forage);
+    BOOST_CHECK_GE(Vector2D::distance(positionOf(coarseMerchant), settlement),
+        startSettlement - 1.0f);
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(coarseMerchant), start), 8.0f);
+
+    for (int i = 0; i < 8; ++i) {
+        step(activeRef);
+        if (!Behaviors::hungerOwnsMotive(indexOf(coarseMerchant))) {
+            break;
+        }
+        BOOST_CHECK(behaviorOf(coarseMerchant) == BehaviorType::Idle ||
+            behaviorOf(coarseMerchant) == BehaviorType::Forage);
+        if (behaviorOf(coarseMerchant) == BehaviorType::Idle) {
+            BOOST_CHECK_GE(Vector2D::distance(positionOf(coarseMerchant), settlement),
+                startSettlement - 1.0f);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
@@ -7617,6 +7873,80 @@ BOOST_AUTO_TEST_CASE(RoleScheduleScarcityBeatsNightSchedule) {
         step(coarseRef);
     }
     BOOST_CHECK_LT(Vector2D::distance(positionOf(farmer), needOf(farmer).home), startToHome);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleScarcityHoldBeatsShelter) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    // Closer than the generated settlement so scarcity holds on the cluster,
+    // and far enough that a shelter walk would leave that hold for the settlement.
+    const Vector2D stockedA(600.0f, 1200.0f);
+    const Vector2D stockedB(640.0f, 1200.0f);
+    createNode(stockedA);
+    createNode(stockedB);
+
+    ActorIdentitySpec identity{};
+    const EntityHandle merchant = EntityDataManager::Instance().createNPCWithRaceClass(
+        home, "Human", "GeneralMerchant", Sex::Unknown, 0xFF, identity);
+    BOOST_REQUIRE(merchant.isValid());
+    BOOST_REQUIRE(EntityDataManager::Instance().hasNpcNeed(indexOf(merchant)));
+    BOOST_REQUIRE(
+        EntityDataManager::Instance().getCharacterDataByIndex(indexOf(merchant)).isMerchant());
+    depletePlayer(homeA);
+    const Vector2D coarseRef(2400.0f, 400.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 1u);
+    const Vector2D goal = needOf(merchant).scarcityGoal;
+
+    bool arrived = false;
+    for (int i = 0; i < 400; ++i) {
+        step(coarseRef);
+        if (Vector2D::distance(positionOf(merchant), goal) <= 48.0f) {
+            arrived = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(arrived);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+    BOOST_REQUIRE(Behaviors::scarcityOwnsMotive(indexOf(merchant)));
+
+    const Vector2D hold = positionOf(merchant);
+    const auto settlements = AIManager::Instance().getPublishedSettlementCenters();
+    BOOST_REQUIRE(!settlements.empty());
+    Vector2D nearestSettlement = settlements[0].center;
+    float bestDistSq = Vector2D::distanceSquared(hold, nearestSettlement);
+    for (size_t i = 1; i < settlements.size(); ++i) {
+        const float distSq = Vector2D::distanceSquared(hold, settlements[i].center);
+        if (distSq < bestDistSq) {
+            bestDistSq = distSq;
+            nearestSettlement = settlements[i].center;
+        }
+    }
+    BOOST_REQUIRE_GT(Vector2D::distance(hold, nearestSettlement), 48.0f);
+
+    AIManager::Instance().setCurrentWeather(WeatherType::Stormy);
+    AIManager::Instance().publishCoarseFrameCaches();
+    for (int i = 0; i < 40; ++i) {
+        step(coarseRef);
+        BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+        BOOST_CHECK(Behaviors::scarcityOwnsMotive(indexOf(merchant)));
+        BOOST_CHECK_LE(Vector2D::distance(positionOf(merchant), goal), 48.0f);
+        BOOST_CHECK_LT(Vector2D::distance(positionOf(merchant), hold), 8.0f);
+    }
+
+    AIManager::Instance().setCurrentWeather(WeatherType::Snowy);
+    AIManager::Instance().publishCoarseFrameCaches();
+    for (int i = 0; i < 20; ++i) {
+        step(coarseRef);
+        BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+        BOOST_CHECK_LE(Vector2D::distance(positionOf(merchant), goal), 48.0f);
+        BOOST_CHECK_LT(Vector2D::distance(positionOf(merchant), hold), 8.0f);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

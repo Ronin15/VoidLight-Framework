@@ -22,6 +22,7 @@
 #include "world/WorldPopulation.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <format>
 
 #include "gpu/SpriteBatch.hpp"
@@ -668,6 +669,58 @@ void WorldManager::copySettlements(std::vector<VoidLight::SettlementRecord>& out
         return;
     }
     out = m_currentWorld->settlements;
+}
+
+void WorldManager::copyBuildingShelterWalkables(std::vector<Vector2D>& out) const {
+    std::shared_lock<std::shared_mutex> lock(m_worldMutex);
+    out.clear();
+    if (!m_currentWorld) {
+        return;
+    }
+
+    const auto& grid = m_currentWorld->grid;
+    const int height = static_cast<int>(grid.size());
+    const int width = height > 0 ? static_cast<int>(grid[0].size()) : 0;
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+
+    constexpr int kNeighborDx[4] = {0, 1, 0, -1};
+    constexpr int kNeighborDy[4] = {-1, 0, 1, 0};
+    std::vector<uint8_t> seen(static_cast<size_t>(width) * static_cast<size_t>(height), 0);
+
+    const auto walkable = [](const VoidLight::Tile& tile) noexcept {
+        return !tile.isWater && tile.obstacleType == VoidLight::ObstacleType::NONE &&
+            tile.buildingId == 0;
+    };
+
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            if (grid[y][x].obstacleType != VoidLight::ObstacleType::BUILDING) {
+                continue;
+            }
+            for (int n = 0; n < 4; ++n) {
+                const int nx = x + kNeighborDx[n];
+                const int ny = y + kNeighborDy[n];
+                if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+                    continue;
+                }
+                if (!walkable(grid[ny][nx])) {
+                    continue;
+                }
+                const size_t key =
+                    static_cast<size_t>(ny) * static_cast<size_t>(width) + static_cast<size_t>(nx);
+                if (seen[key] != 0) {
+                    break;
+                }
+                seen[key] = 1;
+                out.emplace_back(
+                    (static_cast<float>(nx) + 0.5f) * VoidLight::TILE_SIZE,
+                    (static_cast<float>(ny) + 0.5f) * VoidLight::TILE_SIZE);
+                break;
+            }
+        }
+    }
 }
 
 bool WorldManager::markPlayerDiscovery(int tileX, int tileY) {

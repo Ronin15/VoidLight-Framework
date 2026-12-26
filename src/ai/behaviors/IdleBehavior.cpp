@@ -4,6 +4,8 @@
  */
 
 #include "ai/BehaviorExecutors.hpp"
+#include "ai/RoleSchedule.hpp"
+#include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
 #include <cmath>
 #include <random>
@@ -143,7 +145,9 @@ void initIdle(size_t edmIndex, const VoidLight::IdleBehaviorConfig& config, Void
     // Merchant return-to-post: after home restore, walk Idle burst motion toward
     // need.home when leashed (Slice 7). After scarcity arrival, keep the current
     // position so the merchant does not walk back into a still-scarce home.
-    if (charData.isMerchant()) {
+    // Shelter keeps the current position so a storm does not snap Idle back home.
+    if (charData.isMerchant() &&
+        !scheduleShelterOwns(edmIndex, AIManager::Instance().getPublishedWeather())) {
         if (const NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(edmIndex))) {
             if (Behaviors::merchantIdleAnchorsToHome(*need)) {
                 anchor = need->home;
@@ -212,6 +216,10 @@ void executeIdle(BehaviorContext& ctx, const VoidLight::IdleBehaviorConfig& conf
     if (tryActiveScarcityTravel(ctx)) {
         return;
     }
+    if (tryActiveShelterTravel(ctx)) {
+        return;
+    }
+    releaseShelterAnchor(ctx.edmIndex);
 
     // Execute behavior based on current mode
     switch (static_cast<VoidLight::IdleBehaviorConfig::IdleMode>(config.mode)) {

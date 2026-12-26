@@ -1798,23 +1798,23 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Integrator pass saved before design
-- [ ] Design: `RoleSchedule` weather column and the near-band versus coarse destination
-- [ ] A scheduled NPC seeks shelter in storm and ignores weather when the column is missing
-- [ ] Hunger still preempts shelter
-- [ ] The coarse step does not request a path
-- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`)
-- [ ] Tests updated in the same change
+- [x] Integrator pass saved before design
+- [x] Design: `RoleSchedule` weather column and the near-band versus coarse destination
+- [x] A scheduled NPC seeks shelter in storm and ignores weather when the column is missing
+- [x] Hunger still preempts shelter
+- [x] The coarse step does not request a path
+- [x] Owning docs updated (`docs/ai/BehaviorModes.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Advancing weather moves a scheduled NPC and leaves an unscheduled NPC unchanged
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`
-- [ ] Debug benches meet the hot-path bar
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Advancing weather moves a scheduled NPC and leaves an unscheduled NPC unchanged
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `behavior_functionality_tests`
+- [x] Debug benches meet the hot-path bar
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Slice-complete gate passed. Stormy and Snowy send scheduled Idle/Wander NPCs toward cover; hunger and scarcity still outrank shelter. Awaiting commit.
 
 ## Slice 32: Seasonal herds
 

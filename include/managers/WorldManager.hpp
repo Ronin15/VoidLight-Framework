@@ -10,6 +10,7 @@
 #include "world/WorldGenerator.hpp"
 #include "managers/Season.hpp"
 #include "entities/EntityHandle.hpp"
+#include "utils/Vector2D.hpp"
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -344,6 +345,10 @@ public:
     [[nodiscard]] std::vector<VoidLight::SettlementRecord> getSettlements() const;
     // Main thread. Fills `out` under the world lock. Clears `out` first.
     void copySettlements(std::vector<VoidLight::SettlementRecord>& out) const;
+    // Main thread. For each BUILDING tile, emits the pixel center of the first
+    // walkable 4-neighbor in order North, East, South, West. Duplicate neighbor
+    // tiles collapse. Clears `out` first. No shelter policy.
+    void copyBuildingShelterWalkables(std::vector<Vector2D>& out) const;
     // Discovery lives on WorldData. These lock and forward; the 3×3 mark does not.
     [[nodiscard]] bool markPlayerDiscovery(int tileX, int tileY);
     [[nodiscard]] bool copyDiscovery(std::string& worldId, int& chunksX, int& chunksY,

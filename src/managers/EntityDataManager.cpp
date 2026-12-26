@@ -17,6 +17,8 @@
 using VoidLight::JsonReader;
 using VoidLight::JsonValue;
 #include "ai/FactionStance.hpp"
+#include "ai/RoleSchedule.hpp"
+#include "events/WeatherEvent.hpp"
 #include <array>
 #include <algorithm>
 #include <cassert>
@@ -87,6 +89,24 @@ void loadClassSchedule(const JsonValue& classJson, ClassInfo& info) {
     readSlot("Day", 1);
     readSlot("Evening", 2);
     readSlot("Night", 3);
+
+    const auto readWeather = [&](const char* key, size_t index) {
+        if (!schedule.hasKey(key) || !schedule[key].isString()) {
+            return;
+        }
+        info.hasWeatherColumn = true;
+        if (schedule[key].asString() == "Shelter") {
+            info.scheduleByWeather[index] = Behaviors::ScheduleWeatherBias::Shelter;
+        }
+    };
+    readWeather("Clear", 0);
+    readWeather("Cloudy", 1);
+    readWeather("Rainy", 2);
+    readWeather("Stormy", 3);
+    readWeather("Foggy", 4);
+    readWeather("Snowy", 5);
+    readWeather("Windy", 6);
+    readWeather("Custom", 7);
 }
 
 AtlasRegion lookupAtlasRegion(const std::string& regionId) {
@@ -5238,6 +5258,11 @@ void EntityDataManager::initializeClassRegistry() {
     m_classRegistry["GeneralMerchant"].hasSchedule = true;
     m_classRegistry["GeneralMerchant"].scheduleByPeriod = {
         BehaviorType::Idle, BehaviorType::Idle, BehaviorType::Idle, BehaviorType::Idle};
+    m_classRegistry["GeneralMerchant"].hasWeatherColumn = true;
+    m_classRegistry["GeneralMerchant"].scheduleByWeather[static_cast<size_t>(WeatherType::Stormy)] =
+        Behaviors::ScheduleWeatherBias::Shelter;
+    m_classRegistry["GeneralMerchant"].scheduleByWeather[static_cast<size_t>(WeatherType::Snowy)] =
+        Behaviors::ScheduleWeatherBias::Shelter;
     m_classNameToId["GeneralMerchant"] = 2;
     m_classIdToName.push_back("GeneralMerchant");
 
@@ -5253,6 +5278,11 @@ void EntityDataManager::initializeClassRegistry() {
     m_classRegistry["Farmer"].hasSchedule = true;
     m_classRegistry["Farmer"].scheduleByPeriod = {
         BehaviorType::Wander, BehaviorType::Wander, BehaviorType::Wander, BehaviorType::Idle};
+    m_classRegistry["Farmer"].hasWeatherColumn = true;
+    m_classRegistry["Farmer"].scheduleByWeather[static_cast<size_t>(WeatherType::Stormy)] =
+        Behaviors::ScheduleWeatherBias::Shelter;
+    m_classRegistry["Farmer"].scheduleByWeather[static_cast<size_t>(WeatherType::Snowy)] =
+        Behaviors::ScheduleWeatherBias::Shelter;
     m_classNameToId["Farmer"] = 5;
     m_classIdToName.push_back("Farmer");
 

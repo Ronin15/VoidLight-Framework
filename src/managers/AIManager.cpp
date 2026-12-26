@@ -204,6 +204,7 @@ bool AIManager::init() {
         m_settlementCenters.reserve(32);
         m_scarcityClusters.reserve(64);
         m_settlementScratch.reserve(32);
+        m_shelterWalkables.reserve(256);
 
         resetFactionStances();
 
@@ -550,6 +551,8 @@ void AIManager::update(float deltaTime) {
         const auto cachedScarceAreas = getPublishedScarceAreas();
         const auto cachedSettlementCenters = getPublishedSettlementCenters();
         const auto cachedScarcityClusters = getPublishedScarcityClusters();
+        const WeatherType cachedPublishedWeather = getPublishedWeather();
+        const auto cachedShelterWalkables = getPublishedShelterWalkables();
 
         // WorkerBudget manager — used per-type bucket below.
         auto& budgetMgr = VoidLight::WorkerBudgetManager::Instance();
@@ -596,7 +599,8 @@ void AIManager::update(float deltaTime) {
                 cachedPlayerPosition, cachedPlayerVelocity,
                 cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
                 cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
-                cachedScarcityClusters, frameCounter,
+                cachedScarcityClusters, cachedPublishedWeather, cachedShelterWalkables,
+                frameCounter,
                 m_singleBatchEvents,
                 m_singleBatchKnockbackClears,
                 m_singleBatchMessages);
@@ -649,13 +653,15 @@ void AIManager::update(float deltaTime) {
                         cachedPlayerHandle, cachedPlayerPosition, cachedPlayerVelocity,
                         cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
                         cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
-                        cachedScarcityClusters, frameCounter]() {
+                        cachedScarcityClusters, cachedPublishedWeather, cachedShelterWalkables,
+                        frameCounter]() {
                         processBatch(m_activeIndicesBuffer, bStart, bEnd, deltaTime,
                             worldWidth, worldHeight, cachedPlayerHandle,
                             cachedPlayerPosition, cachedPlayerVelocity,
                             cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
                             cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
-                            cachedScarcityClusters, frameCounter,
+                            cachedScarcityClusters, cachedPublishedWeather,
+                            cachedShelterWalkables, frameCounter,
                             m_batchEventBuffers[i],
                             m_batchKnockbackClears[i],
                             m_batchMessageBuffers[i]);
@@ -2150,6 +2156,8 @@ void AIManager::publishCoarseFrameCaches() {
     m_environmentSnapshot = combineEnvironmentScales(
         hourToTimePeriod(GameTimeManager::Instance().getGameHour()),
         static_cast<WeatherType>(m_lastWeatherType));
+    m_publishedWeather = static_cast<WeatherType>(m_lastWeatherType);
+    refreshShelterPublish();
     const size_t rebuildsBefore = m_harvestableSnapshotRebuilds;
     refreshHarvestableSnapshot();
     refreshScarcityPublish(m_harvestableSnapshotRebuilds != rebuildsBefore);
@@ -2811,6 +2819,23 @@ void AIManager::clearHarvestableSnapshot() {
     m_settlementCenters.clear();
     m_scarcityClusters.clear();
     m_settlementScratch.clear();
+    m_shelterWalkables.clear();
+    m_shelterWalkableVersion = UINT64_MAX;
+    m_publishedWeather = WeatherType::Clear;
+}
+
+void AIManager::refreshShelterPublish() {
+    if (!WorldManager::Instance().isInitialized()) {
+        m_shelterWalkables.clear();
+        m_shelterWalkableVersion = UINT64_MAX;
+        return;
+    }
+    const uint64_t version = WorldManager::Instance().getWorldVersion();
+    if (version == m_shelterWalkableVersion) {
+        return;
+    }
+    WorldManager::Instance().copyBuildingShelterWalkables(m_shelterWalkables);
+    m_shelterWalkableVersion = version;
 }
 
 void AIManager::refreshScarcityPublish(bool snapshotRebuilt) {
@@ -3114,6 +3139,8 @@ void AIManager::processBatch(
     std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceAreas,
     std::span<const ScarcitySettlementCenter> settlementCenters,
     std::span<const ScarcityCluster> scarcityClusters,
+    WeatherType publishedWeather,
+    std::span<const Vector2D> shelterWalkables,
     uint64_t frameCounter,
     std::vector<EventManager::DeferredEvent>& outEvents,
     std::vector<uint32_t>& outKnockbackClears,
@@ -3316,7 +3343,8 @@ void AIManager::processBatch(
             0.0f, 0.0f, worldWidth, worldHeight, true, gameTime,
             stanceRow, hostileTowardPlayer, hasHostileInRow,
             knockbackSidecar, needSidecar, envSnapshot, harvestables,
-            scarceAreas, settlementCenters, scarcityClusters);
+            scarceAreas, settlementCenters, scarcityClusters, publishedWeather,
+            shelterWalkables);
 
         Behaviors::tickSelectorCooldown(memoryData, deltaTime);
         if ((edmIdx % Behaviors::SELECTOR_STAGGER_MOD) ==
