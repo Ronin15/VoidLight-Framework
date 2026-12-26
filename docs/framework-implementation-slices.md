@@ -1885,7 +1885,7 @@ Acceptance checks:
 - [x] Debug benches meet the hot-path bar
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Slice-complete gate passed. HarvestRespawn scales refill by season; Summer refills sooner than Winter. Awaiting commit.
+Status: Complete. HarvestRespawn scales refill by season; Summer refills sooner than Winter. Committed as `7c8e39ea`.
 
 ## Slice 39: Coarse forage shed
 
