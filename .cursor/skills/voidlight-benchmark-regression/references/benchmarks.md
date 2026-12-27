@@ -218,8 +218,8 @@ grep -E '^=== |Platform:|Build:|SIMD Time:|Scalar Time:|Speedup:|Status:' test_r
 grep 'Detected SIMD:' test_results/simd_benchmark_current.txt
 ```
 Operations: AI movement integration, collision AABB overlap, collision layer mask
-filtering, particle physics update. Platform strings: `AVX2 (x86-64)`, `SSE2 (x86-64)`,
-`NEON (ARM64)`, `Scalar (no SIMD)`.
+filtering, particle physics update. Platform strings: `AVX2 ISA, 4-wide kernels (x86-64)`,
+`SSE2 ISA, 4-wide kernels (x86-64)`, `NEON, 4-wide kernels (ARM64)`, `Scalar (no SIMD)`.
 
 ### 8. Integrated System (`integrated_benchmark_current.txt`, captured)
 

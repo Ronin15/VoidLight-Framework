@@ -2068,10 +2068,18 @@ void CollisionManager::narrowphaseSingleThreaded(
 
     constexpr float AXIS_PREFERENCE_EPSILON = 0.01f;
 
-    // SoA scratch for 4-wide SIMD batching.
-    alignas(16) float minXA[4], minYA[4], maxXA[4], maxYA[4];
-    alignas(16) float minXB[4], minYB[4], maxXB[4], maxYB[4];
-    alignas(16) float ox[4], oy[4];
+    auto transposeAABB4 = [](Float4 r0, Float4 r1, Float4 r2, Float4 r3,
+                              Float4& minX, Float4& minY, Float4& maxX,
+                              Float4& maxY) {
+        const Float4 t0 = shuffle<0, 1, 0, 1>(r0, r1);
+        const Float4 t1 = shuffle<2, 3, 2, 3>(r0, r1);
+        const Float4 t2 = shuffle<0, 1, 0, 1>(r2, r3);
+        const Float4 t3 = shuffle<2, 3, 2, 3>(r2, r3);
+        minX = shuffle<0, 2, 0, 2>(t0, t2);
+        minY = shuffle<1, 3, 1, 3>(t0, t2);
+        maxX = shuffle<0, 2, 0, 2>(t1, t3);
+        maxY = shuffle<1, 3, 1, 3>(t1, t3);
+    };
 
     // Emit one CollisionInfo from precomputed overlap values.
     // overlapX/overlapY come from the SIMD batch; everything else is trivial.
@@ -2104,49 +2112,51 @@ void CollisionManager::narrowphaseSingleThreaded(
     // ========================================================================
     const size_t mmSimdEnd = (mmCount / 4) * 4;
     for (size_t i = 0; i < mmSimdEnd; i += 4) {
-        // Gather 4 pairs into SoA scratch.
-        for (size_t k = 0; k < 4; ++k) {
-            const auto& p = mmPairs[i + k];
-            const auto& aA = movableAABBs[p.first];
-            const auto& aB = movableAABBs[p.second];
-            minXA[k] = aA.minX;
-            minYA[k] = aA.minY;
-            maxXA[k] = aA.maxX;
-            maxYA[k] = aA.maxY;
-            minXB[k] = aB.minX;
-            minYB[k] = aB.minY;
-            maxXB[k] = aB.maxX;
-            maxYB[k] = aB.maxY;
-        }
+        const auto& p0 = mmPairs[i];
+        const auto& p1 = mmPairs[i + 1];
+        const auto& p2 = mmPairs[i + 2];
+        const auto& p3 = mmPairs[i + 3];
+        const auto& a0 = movableAABBs[p0.first];
+        const auto& b0 = movableAABBs[p0.second];
+        const auto& a1 = movableAABBs[p1.first];
+        const auto& b1 = movableAABBs[p1.second];
+        const auto& a2 = movableAABBs[p2.first];
+        const auto& b2 = movableAABBs[p2.second];
+        const auto& a3 = movableAABBs[p3.first];
+        const auto& b3 = movableAABBs[p3.second];
 
-        // 4-wide overlap computation.
-        Float4 vMinXA = load4_aligned(minXA);
-        Float4 vMinYA = load4_aligned(minYA);
-        Float4 vMaxXA = load4_aligned(maxXA);
-        Float4 vMaxYA = load4_aligned(maxYA);
-        Float4 vMinXB = load4_aligned(minXB);
-        Float4 vMinYB = load4_aligned(minYB);
-        Float4 vMaxXB = load4_aligned(maxXB);
-        Float4 vMaxYB = load4_aligned(maxYB);
+        Float4 vMinXA;
+        Float4 vMinYA;
+        Float4 vMaxXA;
+        Float4 vMaxYA;
+        Float4 vMinXB;
+        Float4 vMinYB;
+        Float4 vMaxXB;
+        Float4 vMaxYB;
+        transposeAABB4(load4(&a0.minX), load4(&a1.minX), load4(&a2.minX),
+            load4(&a3.minX), vMinXA, vMinYA, vMaxXA, vMaxYA);
+        transposeAABB4(load4(&b0.minX), load4(&b1.minX), load4(&b2.minX),
+            load4(&b3.minX), vMinXB, vMinYB, vMaxXB, vMaxYB);
 
-        Float4 overlapX = sub(min(vMaxXA, vMaxXB), max(vMinXA, vMinXB));
-        Float4 overlapY = sub(min(vMaxYA, vMaxYB), max(vMinYA, vMinYB));
+        const Float4 overlapX = sub(min(vMaxXA, vMaxXB), max(vMinXA, vMinXB));
+        const Float4 overlapY = sub(min(vMaxYA, vMaxYB), max(vMinYA, vMinYB));
 
-        store4_aligned(ox, overlapX);
-        store4_aligned(oy, overlapY);
-
-        // Per-lane scalar emit (branches on normal direction are cheap).
-        for (size_t k = 0; k < 4; ++k) {
-            const auto& p = mmPairs[i + k];
-            const auto& aA = movableAABBs[p.first];
-            const auto& aB = movableAABBs[p.second];
-            const float bA[4] = {minXA[k], minYA[k], maxXA[k], maxYA[k]};
-            const float bB[4] = {minXB[k], minYB[k], maxXB[k], maxYB[k]};
-            emit(ox[k], oy[k], bA, bB, aA.entityId, aB.entityId, aA.isTrigger,
-                aB.isTrigger, movableIndices[p.first], movableIndices[p.second],
-                /*isMovableMovable=*/true,
-                aA.isProjectile || aB.isProjectile);
-        }
+        emit(extract_lane<0>(overlapX), extract_lane<0>(overlapY), &a0.minX, &b0.minX,
+            a0.entityId, b0.entityId, a0.isTrigger, b0.isTrigger,
+            movableIndices[p0.first], movableIndices[p0.second],
+            /*isMovableMovable=*/true, a0.isProjectile || b0.isProjectile);
+        emit(extract_lane<1>(overlapX), extract_lane<1>(overlapY), &a1.minX, &b1.minX,
+            a1.entityId, b1.entityId, a1.isTrigger, b1.isTrigger,
+            movableIndices[p1.first], movableIndices[p1.second],
+            /*isMovableMovable=*/true, a1.isProjectile || b1.isProjectile);
+        emit(extract_lane<2>(overlapX), extract_lane<2>(overlapY), &a2.minX, &b2.minX,
+            a2.entityId, b2.entityId, a2.isTrigger, b2.isTrigger,
+            movableIndices[p2.first], movableIndices[p2.second],
+            /*isMovableMovable=*/true, a2.isProjectile || b2.isProjectile);
+        emit(extract_lane<3>(overlapX), extract_lane<3>(overlapY), &a3.minX, &b3.minX,
+            a3.entityId, b3.entityId, a3.isTrigger, b3.isTrigger,
+            movableIndices[p3.first], movableIndices[p3.second],
+            /*isMovableMovable=*/true, a3.isProjectile || b3.isProjectile);
     }
     // Scalar tail for MM remainder (<4 pairs).
     for (size_t i = mmSimdEnd; i < mmCount; ++i) {
@@ -2172,45 +2182,52 @@ void CollisionManager::narrowphaseSingleThreaded(
     const auto& entityIds = m_storage.entityIds;
     const size_t msSimdEnd = (msCount / 4) * 4;
     for (size_t i = 0; i < msSimdEnd; i += 4) {
-        for (size_t k = 0; k < 4; ++k) {
-            const auto& p = msPairs[i + k];
-            const auto& mA = movableAABBs[p.first];
-            const auto& sH = hotData[p.second];
-            minXA[k] = mA.minX;
-            minYA[k] = mA.minY;
-            maxXA[k] = mA.maxX;
-            maxYA[k] = mA.maxY;
-            minXB[k] = sH.aabbMinX;
-            minYB[k] = sH.aabbMinY;
-            maxXB[k] = sH.aabbMaxX;
-            maxYB[k] = sH.aabbMaxY;
-        }
+        const auto& p0 = msPairs[i];
+        const auto& p1 = msPairs[i + 1];
+        const auto& p2 = msPairs[i + 2];
+        const auto& p3 = msPairs[i + 3];
+        const auto& m0 = movableAABBs[p0.first];
+        const auto& m1 = movableAABBs[p1.first];
+        const auto& m2 = movableAABBs[p2.first];
+        const auto& m3 = movableAABBs[p3.first];
+        const auto& s0 = hotData[p0.second];
+        const auto& s1 = hotData[p1.second];
+        const auto& s2 = hotData[p2.second];
+        const auto& s3 = hotData[p3.second];
 
-        Float4 vMinXA = load4_aligned(minXA);
-        Float4 vMinYA = load4_aligned(minYA);
-        Float4 vMaxXA = load4_aligned(maxXA);
-        Float4 vMaxYA = load4_aligned(maxYA);
-        Float4 vMinXB = load4_aligned(minXB);
-        Float4 vMinYB = load4_aligned(minYB);
-        Float4 vMaxXB = load4_aligned(maxXB);
-        Float4 vMaxYB = load4_aligned(maxYB);
+        Float4 vMinXA;
+        Float4 vMinYA;
+        Float4 vMaxXA;
+        Float4 vMaxYA;
+        Float4 vMinXB;
+        Float4 vMinYB;
+        Float4 vMaxXB;
+        Float4 vMaxYB;
+        transposeAABB4(load4(&m0.minX), load4(&m1.minX), load4(&m2.minX),
+            load4(&m3.minX), vMinXA, vMinYA, vMaxXA, vMaxYA);
+        transposeAABB4(load4(&s0.aabbMinX), load4(&s1.aabbMinX),
+            load4(&s2.aabbMinX), load4(&s3.aabbMinX), vMinXB, vMinYB, vMaxXB,
+            vMaxYB);
 
-        Float4 overlapX = sub(min(vMaxXA, vMaxXB), max(vMinXA, vMinXB));
-        Float4 overlapY = sub(min(vMaxYA, vMaxYB), max(vMinYA, vMinYB));
+        const Float4 overlapX = sub(min(vMaxXA, vMaxXB), max(vMinXA, vMinXB));
+        const Float4 overlapY = sub(min(vMaxYA, vMaxYB), max(vMinYA, vMinYB));
 
-        store4_aligned(ox, overlapX);
-        store4_aligned(oy, overlapY);
-
-        for (size_t k = 0; k < 4; ++k) {
-            const auto& p = msPairs[i + k];
-            const auto& mA = movableAABBs[p.first];
-            const auto& sH = hotData[p.second];
-            const float bA[4] = {minXA[k], minYA[k], maxXA[k], maxYA[k]};
-            const float bB[4] = {minXB[k], minYB[k], maxXB[k], maxYB[k]};
-            emit(ox[k], oy[k], bA, bB, mA.entityId, entityIds[p.second],
-                mA.isTrigger, sH.isTrigger != 0, movableIndices[p.first], p.second,
-                /*isMovableMovable=*/false, mA.isProjectile);
-        }
+        emit(extract_lane<0>(overlapX), extract_lane<0>(overlapY), &m0.minX, &s0.aabbMinX,
+            m0.entityId, entityIds[p0.second], m0.isTrigger, s0.isTrigger != 0,
+            movableIndices[p0.first], p0.second, /*isMovableMovable=*/false,
+            m0.isProjectile);
+        emit(extract_lane<1>(overlapX), extract_lane<1>(overlapY), &m1.minX, &s1.aabbMinX,
+            m1.entityId, entityIds[p1.second], m1.isTrigger, s1.isTrigger != 0,
+            movableIndices[p1.first], p1.second, /*isMovableMovable=*/false,
+            m1.isProjectile);
+        emit(extract_lane<2>(overlapX), extract_lane<2>(overlapY), &m2.minX, &s2.aabbMinX,
+            m2.entityId, entityIds[p2.second], m2.isTrigger, s2.isTrigger != 0,
+            movableIndices[p2.first], p2.second, /*isMovableMovable=*/false,
+            m2.isProjectile);
+        emit(extract_lane<3>(overlapX), extract_lane<3>(overlapY), &m3.minX, &s3.aabbMinX,
+            m3.entityId, entityIds[p3.second], m3.isTrigger, s3.isTrigger != 0,
+            movableIndices[p3.first], p3.second, /*isMovableMovable=*/false,
+            m3.isProjectile);
     }
     // Scalar tail for MS remainder.
     for (size_t i = msSimdEnd; i < msCount; ++i) {

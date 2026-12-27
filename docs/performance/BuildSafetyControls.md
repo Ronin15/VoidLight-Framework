@@ -29,6 +29,8 @@ Non-Apple `Release` and `ReleaseSafe` compile with `-march=x86-64-v3`. `SIMDMath
 - A shipped `Release` binary requires the end user's CPU to physically support AVX2. If it doesn't, the process crashes immediately with `SIGILL` — not a subtle bug, a hard launch failure.
 - AVX2 landed with Intel Haswell (2013) and AMD Excavator/Zen (2015). Older, budget, embedded, or CPU-feature-restricted VM hardware cannot run a `Release` build at all.
 
+AVX2 is the ship ISA; SIMDMath kernels stay 4-wide; `madd()` uses FMA when `__AVX2__` and `__FMA__` are set.
+
 `Profile` already demonstrates the safer fallback baseline (`-march=x86-64-v2 -msse4.2`, no AVX) if broader hardware compatibility is ever required for a shipped build — this is a deliberate tradeoff to revisit if the target audience isn't guaranteed modern hardware.
 
 ## Save data portability
@@ -39,7 +41,7 @@ Save files (`SaveGameData`) are **state snapshots**, not a replay/input log — 
 
 ## SIMD memory-safety pattern
 
-The hot-path SIMD idiom used by `AIManager`, `ProjectileManager`, and `CollisionManager` is a fixed-width gather/scatter: data is copied element-by-element from EDM's `TransformData`/`EntityHotData` (via safe scalar accessors) into local `alignas(16) float x[4]` stack scratch arrays, SIMD-processed as exactly 4 lanes, then scattered back via safe setters. This is memory-safe by construction — the SIMD load/store always touches exactly 4 known-size stack slots regardless of container size, so there's no dynamically-sized buffer for a hardening flag to fail to protect.
+The hot-path SIMD idiom used by `AIManager` and `ProjectileManager` is a fixed-width gather/scatter: four entities are gathered with `SIMDMath::set()` from EDM accessors, processed as exactly 4 lanes, then scattered with `extract_lane`. `CollisionManager` loads four AoS AABBs with `load4`, transposes them to SoA, and tests overlap 4-wide. These kernels stay 4-wide and do not read past the gathered records.
 
 `ParticleManager`'s own `LockFreeParticleStorage` is the one place that reads a wide SIMD load (`load_byte16`, 16 bytes) directly against a dynamically-sized container (`particles.flags`) rather than a fixed local array. The call site already computes a manual safety bound (`simdFlagSafeEnd`) to guarantee the read stays in range. `SIMDMath::load_byte16()` now takes an explicit `remaining` parameter and asserts `remaining >= 16` — this doesn't change behavior when the existing bound is correct, but turns a future regression (someone changing the loop math and breaking the invariant) into a loud, immediate assertion failure instead of a silent out-of-bounds read in `Debug` and `ReleaseSafe`. `Release` and `Profile` define `NDEBUG`, so that assert is compiled out of those builds.
 

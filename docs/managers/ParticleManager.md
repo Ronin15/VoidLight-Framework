@@ -69,7 +69,7 @@ ParticleManager (Singleton)
 ### 🚀 High Performance
 - **SIMD-Optimized SoA Architecture**: Structure of Arrays with separate X/Y component storage enables automatic vectorization
 - **Cache-Friendly Memory Layout**: Sequential access patterns optimized for modern CPU cache hierarchies
-- **Vector Processing**: Position, velocity, and acceleration updates leverage SIMD instructions (SSE/AVX)
+- **Vector Processing**: Position, velocity, and acceleration updates use 4-wide `SIMDMath` kernels
 - **Effect mutex, particle atomics**: `updateEffectInstances` locks `m_effectsMutex` on the main thread. Worker batches do not read `EffectInstance::intensity`
 - **WorkerBudget Threading**: Queue pressure management with graceful degradation
 - **Automatic Memory Management**: Inactive slots are recycled through a free-index pool (no compaction pass)
@@ -127,14 +127,16 @@ struct ParticleSoA {
 ParticleManager leverages the SIMDMath.hpp abstraction layer for cross-platform vectorization with explicit SIMD code paths:
 
 **Supported Platforms:**
-- **x86-64**: SSE2 (baseline requirement)
-- **ARM64**: NEON (Apple Silicon M1/M2/M3)
+- **Non-Apple x86-64 Release / ReleaseSafe**: AVX2 ship ISA, 4-wide kernels, FMA for `madd()`
+- **x86-64 Debug**: compiler-default ISA, typically SSE2 4-wide kernels
+- **x86-64 Profile**: SSE4.2 / `x86-64-v2`, 4-wide kernels, no AVX
+- **ARM64**: NEON 4-wide kernels (Apple Silicon), detected by `__ARM_NEON`
 - **Fallback**: Scalar implementation for unsupported platforms
 
 **Physics Update with SIMD:**
 ```cpp
 // Process 4 particles simultaneously using SIMDMath abstraction
-// Cross-platform: SSE2/NEON/scalar fallback handled automatically
+// Cross-platform: SIMDMath selects SSE2, AVX2 FMA, NEON, or scalar at compile time
 using namespace VoidLight::SIMD;
 
 // Prepare SIMD constants
@@ -183,7 +185,7 @@ if (!anyActive) continue;
 #### Performance Improvements
 - **4-wide physics**: The SIMD loop steps 4 particles, then a scalar tail. A measured speedup is not stated here
 - **Reduced Memory Pressure**: Better cache utilization reduces memory bandwidth requirements
-- **Platform-Optimized**: Automatic selection of SSE2 (x86-64) or NEON (ARM64) path
+- **Platform-Optimized**: Compile-time selection of the x86 SIMD path or the NEON path
 - **Aligned Memory**: 16-byte aligned allocations enable faster loads/stores
 - **FMA Utilization**: Fused multiply-add instructions (`madd`) reduce instruction count
 
@@ -208,7 +210,7 @@ std::vector<float> posX, posY, velX, velY, lives; // Sequential access
 - Particle physics updates process 4 particles per SIMD iteration
 - Scalar pre-loop aligns to 4-particle boundaries for optimal SIMD performance
 - Scalar tail loop handles remaining particles (count % 4)
-- Both SSE2 (x86-64) and NEON (ARM64) paths use identical SIMDMath abstraction
+- x86 and NEON paths use the same 4-wide SIMDMath abstraction
 - See [SIMDMath Documentation](../utils/SIMDMath.md) for complete API reference
 
 ## Core Classes and Structures
@@ -540,7 +542,7 @@ CPU percent, memory, and FPS figures for particle-count bands are not measured i
 **SIMD Performance Impact:**
 - **Physics Updates**: 4-wide `Float4` loop, scalar tail. No measured speedup is recorded in this doc
 - **Active Flag Checks**: SIMD byte operations skip a group of 4 when none are active
-- **Platform paths**: SSE2 on x86-64 and NEON on ARM64, through `SIMDMath.hpp`
+- **Platform paths**: 4-wide kernels through `SIMDMath.hpp`. Non-Apple x86 Release uses the AVX2 ISA; Debug is compiler-default; Profile is SSE4.2; ARM64 uses NEON
 
 ### Memory Optimization Tips
 

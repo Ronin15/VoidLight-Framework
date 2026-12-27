@@ -10,9 +10,12 @@
  * @file SIMDMath.hpp
  * @brief Cross-platform SIMD abstraction layer for VoidLight
  *
- * Provides unified SIMD operations that work across:
- * - x86-64: SSE2, AVX2 (Linux, Windows)
- * - ARM64: NEON (Apple Silicon Mac)
+ * One 4-wide API plus a scalar tail. x86 kernels are 128-bit.
+ * Non-Apple x86 Release / ReleaseSafe ship AVX2+FMA; madd() uses FMA.
+ * Apple Intel keeps the compiler default. Debug may be compiler-default.
+ * Profile is SSE4.2 / x86-64-v2.
+ * Apple Silicon is NEON via __ARM_NEON. ARM NEON is 4-wide and detected
+ * by __ARM_NEON, not by OS name.
  *
  * This abstraction layer allows writing SIMD code once and compiling
  * for multiple platforms without duplicating logic.
@@ -36,19 +39,13 @@
 #include <emmintrin.h>
 #endif
 
-// SSE4.1 detection (x86-64)
-#if defined(__SSE4_1__) || (defined(_MSC_VER) && defined(__AVX__))
-#define VOIDLIGHT_SIMD_SSE4 1
-#include <smmintrin.h>
-#endif
-
-// AVX2 detection (x86-64)
+// AVX2 detection (x86-64 ship ISA / FMA). Kernels stay 4-wide.
 #if defined(__AVX2__) || (defined(_MSC_VER) && defined(__AVX2__))
 #define VOIDLIGHT_SIMD_AVX2 1
 #include <immintrin.h>
 #endif
 
-// ARM NEON detection (Apple Silicon)
+// ARM NEON detection (__ARM_NEON / __ARM_NEON__)
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #define VOIDLIGHT_SIMD_NEON 1
 #include <arm_neon.h>
@@ -756,10 +753,10 @@ inline Float4 shuffle(Float4 a, Float4 b) {
     return vld1q_f32(result);
 #else
     Float4 result;
-    result.data[0] = (i0 < 4) ? a.data[i0] : b.data[i0 - 4];
-    result.data[1] = (i1 < 4) ? a.data[i1] : b.data[i1 - 4];
-    result.data[2] = (i2 < 4) ? a.data[i2] : b.data[i2 - 4];
-    result.data[3] = (i3 < 4) ? a.data[i3] : b.data[i3 - 4];
+    result.data[0] = a.data[i0];
+    result.data[1] = a.data[i1];
+    result.data[2] = b.data[i2];
+    result.data[3] = b.data[i3];
     return result;
 #endif
 }
