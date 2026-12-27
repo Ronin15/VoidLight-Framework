@@ -10,6 +10,7 @@
 #include "managers/AIManager.hpp" // For auto-registering NPCs with AI
 #include "managers/ResourceTemplateManager.hpp" // For getMaxStackSize in inventory
 #include "managers/WorldResourceManager.hpp" // For unregister on harvestable destruction
+#include "utils/FloatBits.hpp"
 #include "utils/JsonReader.hpp" // For loading NPC types from JSON
 #include "utils/ResourcePath.hpp" // For path resolution in JSON loading
 #include "utils/UniqueID.hpp"
@@ -22,7 +23,6 @@ using VoidLight::JsonValue;
 #include <array>
 #include <algorithm>
 #include <cassert>
-#include <cmath>
 #include <format>
 #include <functional>
 #include <limits>
@@ -4176,7 +4176,7 @@ void EntityDataManager::setCharacterHealth(EntityHandle handle, float health) {
         ENTITY_ERROR("setCharacterHealth: Invalid character handle");
         return;
     }
-    if (!std::isfinite(health) || health <= 0.0f) {
+    if (!VoidLight::isFiniteFloat(health) || health <= 0.0f) {
         return;
     }
 

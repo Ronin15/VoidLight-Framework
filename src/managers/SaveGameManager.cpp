@@ -7,11 +7,11 @@
 #include "core/Logger.hpp"
 #include "entities/Player.hpp"
 #include "utils/BinarySerializer.hpp"
+#include "utils/FloatBits.hpp"
 #include "utils/Vector2D.hpp"
 #include "world/HarvestType.hpp"
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -73,20 +73,20 @@ constexpr uint32_t SAVE_WRITER_VERSION = 8;
 }
 
 [[nodiscard]] bool remainingRespawnIsValid(float remaining) {
-    return std::isfinite(remaining) && remaining >= 0.0f;
+    return VoidLight::isFiniteFloat(remaining) && remaining >= 0.0f;
 }
 
 [[nodiscard]] bool sessionBlobIsValid(const SessionSaveBlob& session) {
     if (session.blockVersion != SESSION_BLOCK_VERSION) {
         return false;
     }
-    if (!std::isfinite(session.hour) || session.hour < 0.0f || session.hour >= 24.0f) {
+    if (!VoidLight::isFiniteFloat(session.hour) || session.hour < 0.0f || session.hour >= 24.0f) {
         return false;
     }
     if (session.day < 1) {
         return false;
     }
-    if (!std::isfinite(session.totalGameSeconds) || session.totalGameSeconds < 0.0f) {
+    if (!VoidLight::isFiniteFloat(session.totalGameSeconds) || session.totalGameSeconds < 0.0f) {
         return false;
     }
     if (session.season > MAX_SEASON_VALUE) {
@@ -96,7 +96,7 @@ constexpr uint32_t SAVE_WRITER_VERSION = 8;
 }
 
 [[nodiscard]] bool healthValueIsValid(float health) {
-    return std::isfinite(health) && health > 0.0f;
+    return VoidLight::isFiniteFloat(health) && health > 0.0f;
 }
 
 [[nodiscard]] bool healthBlobIsValid(const HealthSaveBlob& health) {
@@ -141,7 +141,7 @@ constexpr uint32_t SAVE_WRITER_VERSION = 8;
             }
             const StanceRecoverySaveCell& recovery =
                 stance.recovery[fromFaction][towardFaction];
-            if (!std::isfinite(recovery.lastDisturbGameTime)) {
+            if (!VoidLight::isFiniteFloat(recovery.lastDisturbGameTime)) {
                 return false;
             }
             if (recovery.armed != 0 && recovery.armed != 1) {
@@ -1248,10 +1248,10 @@ bool SaveGameManager::load(const std::string& saveFileName,
                 file.close();
                 return false;
             }
-            if (!std::isfinite(world.config.elevationFrequency) ||
-                !std::isfinite(world.config.humidityFrequency) ||
-                !std::isfinite(world.config.waterLevel) ||
-                !std::isfinite(world.config.mountainLevel)) {
+            if (!VoidLight::isFiniteFloat(world.config.elevationFrequency) ||
+                !VoidLight::isFiniteFloat(world.config.humidityFrequency) ||
+                !VoidLight::isFiniteFloat(world.config.waterLevel) ||
+                !VoidLight::isFiniteFloat(world.config.mountainLevel)) {
                 SAVEGAME_ERROR("World generation floats must be finite");
                 file.close();
                 return false;
@@ -1342,7 +1342,7 @@ bool SaveGameManager::load(const std::string& saveFileName,
                     file.close();
                     return false;
                 }
-                if (!std::isfinite(cell.centerX) || !std::isfinite(cell.centerY)) {
+                if (!VoidLight::isFiniteFloat(cell.centerX) || !VoidLight::isFiniteFloat(cell.centerY)) {
                     SAVEGAME_ERROR("Scarce cell centers must be finite");
                     file.close();
                     return false;
@@ -1382,7 +1382,7 @@ bool SaveGameManager::load(const std::string& saveFileName,
                     file.close();
                     return false;
                 }
-                if (!std::isfinite(record.posX) || !std::isfinite(record.posY)) {
+                if (!VoidLight::isFiniteFloat(record.posX) || !VoidLight::isFiniteFloat(record.posY)) {
                     SAVEGAME_ERROR("Herd pose floats must be finite");
                     file.close();
                     return false;

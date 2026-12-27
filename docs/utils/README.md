@@ -49,6 +49,7 @@ This directory contains documentation for core utility classes and helper system
 ### Core Helpers
 - **[Logger](Logger.md)** - Debug/release logging macros (`include/core/Logger.hpp`)
 - **[SIMDMath](SIMDMath.md)** - Cross-platform SIMD abstraction (`include/utils/SIMDMath.hpp`)
+- **FloatBits** - Bit-level `isFiniteFloat` checks (`include/utils/FloatBits.hpp`) that stay valid under Release `-ffast-math`
 - **[MenuNavigation](MenuNavigation.md)** - Shared keyboard/gamepad menu navigation helper
 
 ### Removed (stubs kept for old links)

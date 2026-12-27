@@ -7,6 +7,7 @@
 #include "events/TimeEvent.hpp"
 #include "managers/EventManager.hpp"
 #include "managers/SaveGameManager.hpp"
+#include "utils/FloatBits.hpp"
 #include <cmath>
 #include <format>
 #include <numeric>
@@ -390,7 +391,7 @@ void GameTimeManager::setGameDay(int day) {
 }
 
 void GameTimeManager::setTotalGameTimeSeconds(float totalGameSeconds) {
-    if (!std::isfinite(totalGameSeconds) || totalGameSeconds < 0.0f) {
+    if (!VoidLight::isFiniteFloat(totalGameSeconds) || totalGameSeconds < 0.0f) {
         return;
     }
     m_totalGameSeconds = totalGameSeconds;
@@ -405,13 +406,13 @@ void GameTimeManager::captureSessionClock(SessionSaveBlob& out) const {
 }
 
 void GameTimeManager::restoreSessionClock(float hour, int day, float totalGameSeconds) {
-    if (!std::isfinite(hour) || hour < 0.0f || hour >= 24.0f) {
+    if (!VoidLight::isFiniteFloat(hour) || hour < 0.0f || hour >= 24.0f) {
         return;
     }
     if (day < 1) {
         return;
     }
-    if (!std::isfinite(totalGameSeconds) || totalGameSeconds < 0.0f) {
+    if (!VoidLight::isFiniteFloat(totalGameSeconds) || totalGameSeconds < 0.0f) {
         return;
     }
     setGameDay(day);

@@ -8,6 +8,7 @@
 
 #include <SDL3/SDL.h>
 #include "managers/InputManager.hpp"
+#include "utils/FloatBits.hpp"
 #include "utils/Vector2D.hpp"
 #include <cstdlib>
 
@@ -607,8 +608,8 @@ BOOST_AUTO_TEST_CASE(TestMousePositionWithoutMotionEvent) {
 
     // Should return some position (default or last known)
     // Just verify it doesn't crash and returns finite values
-    BOOST_CHECK(std::isfinite(pos.getX()));
-    BOOST_CHECK(std::isfinite(pos.getY()));
+    BOOST_CHECK(VoidLight::isFiniteFloat(pos.getX()));
+    BOOST_CHECK(VoidLight::isFiniteFloat(pos.getY()));
 
     TestHelpers::clearEventQueue();
 }

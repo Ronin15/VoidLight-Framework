@@ -1,6 +1,6 @@
 # Build Safety Controls
 
-**Code:** `CMakeLists.txt`, `include/core/Logger.hpp`, `src/core/Logger.cpp`, `include/utils/SIMDMath.hpp`, `include/utils/BinarySerializer.hpp`
+**Code:** `CMakeLists.txt`, `include/core/Logger.hpp`, `src/core/Logger.cpp`, `include/utils/SIMDMath.hpp`, `include/utils/BinarySerializer.hpp`, `include/utils/FloatBits.hpp`
 
 ## Overview
 
@@ -38,6 +38,8 @@ AVX2 is the ship ISA; SIMDMath kernels stay 4-wide; `madd()` uses FMA when `__AV
 `BinarySerializer.hpp` enforces `static_assert(std::endian::native == std::endian::little, ...)` — the save format is raw byte copies with no endianness normalization, by deliberate design (documented in the header). Every platform this project targets (Windows/macOS/Linux on x86-64, Apple Silicon ARM64) is little-endian, so this holds across the full target matrix without needing byte-swap logic.
 
 Save files (`SaveGameData`) are **state snapshots**, not a replay/input log — `SaveGameManager` writes final computed values (position, health, etc.) directly and restores them as-is on load, without recomputing anything. This means `-ffast-math` in `Release` has no bearing on save compatibility: whatever float value the game computed gets serialized bit-for-bit, and loading never re-runs the math that produced it. The concern would only apply to a lockstep/replay architecture that reconstructs state by re-simulating from a recorded input sequence — this project has no such system.
+
+Load and runtime finite checks use `VoidLight::isFiniteFloat` (`include/utils/FloatBits.hpp`). Release first-party TUs compile with `-ffast-math`, which can make `std::isfinite` unreliable; the helper inspects IEEE exponent bits instead.
 
 ## SIMD memory-safety pattern
 

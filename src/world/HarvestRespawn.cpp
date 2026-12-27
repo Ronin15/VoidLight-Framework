@@ -11,6 +11,7 @@
 #include "managers/Season.hpp"
 #include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
+#include "utils/FloatBits.hpp"
 #include "world/HarvestCommit.hpp"
 #include "world/WorldData.hpp"
 #include <algorithm>
@@ -35,7 +36,7 @@ float lookupSeasonRespawnScale(Season season) {
         return 1.0f;
     }
     const float scale = SEASON_RESPAWN_SCALE[index];
-    if (!std::isfinite(scale) || scale <= 0.0f) {
+    if (!VoidLight::isFiniteFloat(scale) || scale <= 0.0f) {
         return 1.0f;
     }
     return scale;
