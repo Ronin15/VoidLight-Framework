@@ -7657,6 +7657,8 @@ BOOST_AUTO_TEST_CASE(RoleScheduleMissingWeatherColumnIgnoresStorm) {
 
     setHourAndPublish(12.0f);
     setWeatherAndPublish(WeatherType::Stormy);
+    const Vector2D guardStart = positionOf(guard);
+    const float guardStartShelter = nearestShelterDistance(guardStart);
     const float merchantStartShelter = nearestShelterDistance(positionOf(merchant));
     bool merchantClosed = false;
     for (int i = 0; i < 80; ++i) {
@@ -7669,6 +7671,11 @@ BOOST_AUTO_TEST_CASE(RoleScheduleMissingWeatherColumnIgnoresStorm) {
     BOOST_CHECK(behaviorOf(guard) == BehaviorType::Guard);
     BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
     BOOST_CHECK(merchantClosed);
+    BOOST_CHECK(!Behaviors::scheduleShelterOwns(indexOf(villager), WeatherType::Stormy));
+    BOOST_CHECK(!Behaviors::scheduleShelterOwns(indexOf(guard), WeatherType::Stormy));
+    BOOST_CHECK(Behaviors::scheduleShelterOwns(indexOf(merchant), WeatherType::Stormy));
+    BOOST_CHECK_LE(Vector2D::distance(positionOf(guard), guardStart), 32.0f);
+    BOOST_CHECK_GE(nearestShelterDistance(positionOf(guard)), guardStartShelter);
 }
 
 BOOST_AUTO_TEST_CASE(RoleScheduleHungerBeatsShelter) {
@@ -8338,6 +8345,7 @@ BOOST_AUTO_TEST_CASE(SeasonHerdSpringLeavesAdultWander) {
     }
     BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(adult), Season::Spring));
     BOOST_CHECK(behaviorOf(adult) == BehaviorType::Wander);
+    BOOST_CHECK_GE(Vector2D::distance(positionOf(adult), Vector2D(856.0f, 600.0f)), 48.0f);
 }
 
 BOOST_AUTO_TEST_CASE(SeasonHerdSummerMovesAdultWander) {

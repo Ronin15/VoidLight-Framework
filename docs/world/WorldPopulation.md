@@ -291,15 +291,20 @@ load, and in `world_population_tests`
 9. `restoreAnonymousHerds` (appends).
 10. `populateWorldEntities(handles, matching)` where matching is true only
     when the world blob `worldId` equals the live `worldId`.
+11. Session clock restore is `GameTimeManager::restoreSessionClock`, and
+    weather fact restore is `AIManager::setCurrentWeather`, only when the
+    session `worldId` matches. Animals restore at the saved live pose
+    before that optional clock restore.
+12. After animals exist, and after that optional clock restore,
+    `GamePlayState::enter` calls `Behaviors::restoreSeasonHerdHome` with
+    `GameTimeManager::getSeason()` for each restored handle. A matching
+    session makes that season the restored clock. An absent or mismatched
+    session tail keeps the live in-process clock, and un-offset uses that
+    live season. Capture still stores live `posX`/`posY` only. There is no
+    herd-home save tail ([SeasonHerd](../ai/SeasonHerd.md)).
+13. Stance restore is `AIManager::restoreFactionStances` when the stance
+    `worldId` matches.
 
-Clock restore is `GameTimeManager::restoreSessionClock` when the session
-`worldId` matches. Animals restore at the saved live pose before that clock.
-After clock restore, `GamePlayState::enter` calls
-`Behaviors::restoreSeasonHerdHome` with the restored season for each restored
-handle. Capture still stores live `posX`/`posY` only. There is no herd-home
-save tail ([SeasonHerd](../ai/SeasonHerd.md)). Weather fact restore is
-`AIManager::setCurrentWeather`. Stance restore is
-`AIManager::restoreFactionStances` after play exit.
 `GamePlayState::enter` then creates the player, calls
 `initializeInventory`, restores the player pack, applies the saved place
 and state, spawns the starter chest, `setPlayerHandle`, restores player

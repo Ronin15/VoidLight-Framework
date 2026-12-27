@@ -1234,12 +1234,71 @@ BOOST_AUTO_TEST_CASE(TestHarvestRestoreClearsDepletedObstacleTile) {
     BOOST_REQUIRE(tree.isValid());
     BOOST_REQUIRE(VoidLight::HarvestCommit::commit(tree, EntityHandle{}, 0).has_value());
     WorldManager::Instance().handleHarvestResource(static_cast<int>(tree.getId()), tileX, tileY);
+    worldManager->update(0.25f);
+
+    const Vector2D depletedPos =
+        entityDataManager->getStaticHotDataByIndex(entityDataManager->getIndex(tree))
+            .transform.position;
+    if (worldManager->countAvailableHarvestablesInRadius(
+            depletedPos, VoidLight::HarvestCommit::SCARCITY_RADIUS) >=
+        VoidLight::HarvestCommit::SCARCITY_THRESHOLD) {
+        worldManager->copyHarvestableIndices(worldId, indices);
+        for (size_t staticIndex : indices) {
+            if (worldManager->countAvailableHarvestablesInRadius(
+                    depletedPos, VoidLight::HarvestCommit::SCARCITY_RADIUS) <
+                VoidLight::HarvestCommit::SCARCITY_THRESHOLD) {
+                break;
+            }
+            const EntityHandle handle = entityDataManager->getStaticHandle(staticIndex);
+            if (!handle.isValid() || handle == tree) {
+                continue;
+            }
+            const Vector2D& position =
+                entityDataManager->getStaticHotDataByIndex(staticIndex).transform.position;
+            const int cellX = static_cast<int>(
+                std::floor(position.getX() / VoidLight::HarvestCommit::SCARCITY_RADIUS));
+            const int cellY = static_cast<int>(
+                std::floor(position.getY() / VoidLight::HarvestCommit::SCARCITY_RADIUS));
+            const int depletedCellX = static_cast<int>(
+                std::floor(depletedPos.getX() / VoidLight::HarvestCommit::SCARCITY_RADIUS));
+            const int depletedCellY = static_cast<int>(
+                std::floor(depletedPos.getY() / VoidLight::HarvestCommit::SCARCITY_RADIUS));
+            if (cellX != depletedCellX || cellY != depletedCellY) {
+                continue;
+            }
+            const size_t candidateIndex = entityDataManager->getIndex(handle);
+            BOOST_REQUIRE(candidateIndex != SIZE_MAX);
+            HarvestableData& candidate = entityDataManager->getHarvestableData(
+                entityDataManager->getStaticHotDataByIndex(candidateIndex).typeLocalIndex);
+            if (candidate.isDepleted) {
+                continue;
+            }
+            BOOST_REQUIRE(VoidLight::HarvestCommit::commit(handle, EntityHandle{}, 0).has_value());
+        }
+    }
+
+    const size_t liveIndex = entityDataManager->getIndex(tree);
+    BOOST_REQUIRE(liveIndex != SIZE_MAX);
+    HarvestableData& liveTree = entityDataManager->getHarvestableData(
+        entityDataManager->getStaticHotDataByIndex(liveIndex).typeLocalIndex);
+    const float savedRemaining = liveTree.currentRespawn;
+    std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> scarceBefore;
+    VoidLight::HarvestRespawn::copyScarceAreas(scarceBefore);
 
     WorldSaveBlob blob;
     blob.worldId = worldId;
     BOOST_REQUIRE(WorldManager::Instance().copyGenerationConfig(blob.config));
     VoidLight::HarvestRespawn::copyDepletedSaveRecords(blob.harvestables);
     BOOST_REQUIRE(!blob.harvestables.empty());
+    blob.scarceCells.reserve(scarceBefore.size());
+    for (const auto& cell : scarceBefore) {
+        ScarceCellSaveRecord record{};
+        record.cellX = cell.cellX;
+        record.cellY = cell.cellY;
+        record.centerX = cell.center.getX();
+        record.centerY = cell.center.getY();
+        blob.scarceCells.push_back(record);
+    }
 
     WorldManager::Instance().unloadWorld();
     BOOST_REQUIRE(WorldManager::Instance().loadWorld(blob.config));
@@ -1247,6 +1306,41 @@ BOOST_AUTO_TEST_CASE(TestHarvestRestoreClearsDepletedObstacleTile) {
     const auto obstacle = WorldManager::Instance().getTileObstacleTypeAt(tileX, tileY);
     BOOST_REQUIRE(obstacle.has_value());
     BOOST_CHECK_EQUAL(*obstacle, VoidLight::ObstacleType::NONE);
+
+    const std::string restoredWorldId = WorldManager::Instance().getCurrentWorldId();
+    worldManager->copyHarvestableIndices(restoredWorldId, indices);
+    EntityHandle restoredTree{};
+    for (size_t staticIndex : indices) {
+        const EntityHandle handle = entityDataManager->getStaticHandle(staticIndex);
+        if (!handle.isValid()) {
+            continue;
+        }
+        const Vector2D& position =
+            entityDataManager->getStaticHotDataByIndex(staticIndex).transform.position;
+        const int x = static_cast<int>(position.getX() / VoidLight::TILE_SIZE);
+        const int y = static_cast<int>(position.getY() / VoidLight::TILE_SIZE);
+        if (x == tileX && y == tileY) {
+            restoredTree = handle;
+            break;
+        }
+    }
+    BOOST_REQUIRE(restoredTree.isValid());
+    const size_t restoredIndex = entityDataManager->getIndex(restoredTree);
+    BOOST_REQUIRE(restoredIndex != SIZE_MAX);
+    HarvestableData& restoredData = entityDataManager->getHarvestableData(
+        entityDataManager->getStaticHotDataByIndex(restoredIndex).typeLocalIndex);
+    BOOST_CHECK(restoredData.isDepleted);
+    BOOST_CHECK_CLOSE(restoredData.currentRespawn, savedRemaining, 0.001f);
+
+    std::vector<VoidLight::HarvestRespawn::ScarceAreaRecord> scarceAfter;
+    VoidLight::HarvestRespawn::copyScarceAreas(scarceAfter);
+    BOOST_REQUIRE_EQUAL(scarceAfter.size(), scarceBefore.size());
+    for (size_t i = 0; i < scarceBefore.size(); ++i) {
+        BOOST_CHECK_EQUAL(scarceAfter[i].cellX, scarceBefore[i].cellX);
+        BOOST_CHECK_EQUAL(scarceAfter[i].cellY, scarceBefore[i].cellY);
+        BOOST_CHECK_CLOSE(scarceAfter[i].center.getX(), scarceBefore[i].center.getX(), 0.001f);
+        BOOST_CHECK_CLOSE(scarceAfter[i].center.getY(), scarceBefore[i].center.getY(), 0.001f);
+    }
 
     WorldManager::Instance().unloadWorld();
     WorldManager::Instance().clean();

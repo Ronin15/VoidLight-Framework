@@ -478,8 +478,8 @@ void MainMenuState::recordDiorama(VoidLight::GPURenderer& gpuRenderer) {
     }
 
     // River receding to the horizon, offset right so it runs behind the grass
-    // instead of the centered 300×330 button stack (5 buttons, first offset
-    // -165). Bands shrink toward the vanishing point (squared depth). A sine
+    // instead of the centered 300×330 button stack (6 buttons, first offset
+    // -200). Bands shrink toward the vanishing point (squared depth). A sine
     // along the river modulates brightness as flowing water; bands fade with
     // depth.
     const float riverCx = screenW * 0.76f;

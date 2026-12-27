@@ -118,9 +118,12 @@ bool GamePlayState::enter() {
                 m_savedSession.day, m_savedSession.totalGameSeconds);
             AIManager::Instance().setCurrentWeather(
                 static_cast<WeatherType>(m_savedSession.weather));
-            // Animals restore at the saved live pose before the clock. Un-offset
-            // the herd home only after that clock season is live.
-            const Season restoredSeason = GameTimeManager::Instance().getSeason();
+        }
+        // Animals restore at the saved live pose. Un-offset after they exist
+        // and after the optional clock restore. Session absence keeps the live
+        // clock; un-offset still uses getSeason().
+        if (!m_restoredHandles.empty()) {
+            const Season season = GameTimeManager::Instance().getSeason();
             auto& edm = EntityDataManager::Instance();
             for (const EntityHandle& handle : m_restoredHandles) {
                 if (!handle.isValid()) {
@@ -130,7 +133,7 @@ bool GamePlayState::enter() {
                 if (edmIndex == SIZE_MAX) {
                     continue;
                 }
-                Behaviors::restoreSeasonHerdHome(edmIndex, restoredSeason);
+                Behaviors::restoreSeasonHerdHome(edmIndex, season);
             }
         }
         if (!m_savedStance.worldId.empty() && m_savedStance.worldId == liveWorldId) {

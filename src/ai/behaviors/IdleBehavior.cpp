@@ -167,7 +167,7 @@ void executeIdle(BehaviorContext& ctx, const VoidLight::IdleBehaviorConfig& conf
     if (!shared.isValid()) return;
 
     if (!shared.isInitialized()) {
-        initializeIdleState(ctx.transform.position, state, config);
+        initializeIdleState(Behaviors::seasonHerdInitAnchor(ctx.edmIndex), state, config);
         shared.setInitialized(true);
     }
 

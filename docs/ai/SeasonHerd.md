@@ -52,7 +52,7 @@ Live home is the un-offset behavior anchor plus `offset[publishedSeason]`:
 
 Those anchors stay the spawn / zero-offset home. SeasonHerd does not rewrite them to the seasonal pose.
 
-`Behaviors::seasonHerdInitAnchor` is the Idle/Wander/Guard init write. First spawn of a season-row handle records the live pose. Later inits for the same handle reuse that stored un-offset home, so a hunt or flee return does not re-anchor at the seasonal pose. A role with no season row returns the live pose.
+`Behaviors::seasonHerdInitAnchor` is the Idle/Wander/Guard init write. Idle uninitialized fallback also calls it. First spawn of a season-row handle records the live pose. Later inits for the same handle reuse that stored un-offset home, so a hunt or flee return does not re-anchor at the seasonal pose. A role with no season row returns the live pose.
 
 `trySeasonHerdHome` returns false when SeasonHerd does not own. `tryCoarseSeasonHerdGoal` reads `AIManager::getPublishedSeason()` and does not request a path.
 
@@ -60,7 +60,7 @@ Those anchors stay the spawn / zero-offset home. SeasonHerd does not rewrite the
 
 Active Idle, Wander, and Guard read `ctx.publishedSeason`.
 
-- **Wander:** after scarcity and shelter, `tryActiveSeasonHerdWander` writes `currentDirection` toward live home while the animal is outside `SEASON_HERD_ARRIVAL_RADIUS`. Inside that radius, existing random wander resumes around the seasonal home. After movement has started, `keepActiveSeasonHerdHome` runs every tick and rewrites velocity toward live home while the animal is still outside the arrival radius, so a throttled wander coast cannot open a pup-follow gap.
+- **Wander:** after scarcity and shelter, `tryActiveSeasonHerdWander` writes `currentDirection` toward live home while the animal is outside `SEASON_HERD_ARRIVAL_RADIUS`. Wander also calls that helper after movement direction changes. Inside that radius, existing random wander resumes around the seasonal home. After movement has started, `keepActiveSeasonHerdHome` runs every tick and rewrites velocity toward live home while the animal is still outside the arrival radius, so a throttled wander coast cannot open a pup-follow gap.
 - **Idle:** burst origin is live home when SeasonHerd owns. `originalPosition` stays the spawn/init anchor.
 - **Guard:** post, return-to-post, empty patrol fallback, and roam center use live home. Investigation and threat movement stay on their current targets. `assignedPosition` stays the spawn post.
 
@@ -90,7 +90,7 @@ Season can change on the play clock this frame. AI and BSM see it after the next
 
 Capture still stores live `posX`/`posY`. Wander internals and the un-offset home are not saved. There is no save tail.
 
-Persist restore recreates animals at the saved live pose, then restores the session clock. After `restoreSessionClock`, `GamePlayState::enter` calls `Behaviors::restoreSeasonHerdHome` with the restored clock season for each restored handle. SeasonHerd writes `livePose - offset[season]` into the stored home and the current Idle/Wander/Guard anchor. Callers pass the restored season. They do not copy the offset row. A Summer save taken at `(856, 600)` restores home `(600, 600)` and live Summer home `(856, 600)`. Spring restore subtracts `(0,0)`.
+Persist restore recreates animals at the saved live pose. When the session `worldId` matches, `GamePlayState::enter` restores the session clock first. After animals exist, and after that optional clock restore, it calls `Behaviors::restoreSeasonHerdHome` with `GameTimeManager::getSeason()` for each restored handle. When the session tail matches, that season is the restored clock. When the tail is absent or its `worldId` does not match, that season is the live in-process clock. SeasonHerd writes `livePose - offset[season]` into the stored home and the current Idle/Wander/Guard anchor. Callers pass `getSeason()`. They do not copy the offset row. A Summer save taken at `(856, 600)` restores home `(600, 600)` and live Summer home `(856, 600)`. Spring restore subtracts `(0,0)`.
 
 That un-offset is exact when the save was taken at the seasonal home. A save taken mid-wander or mid-hunt has no stored original anchor.
 

@@ -34,9 +34,14 @@ When the world is ready, `enter()`:
   health, tracked inventories, and herds, then
   `populateWorldEntities(handles, matching)` where matching is true only
   when the world blob `worldId` equals the live `worldId`
-- restores the session clock, AI weather, and stance when those `worldId`s
-  match. After clock restore, calls `Behaviors::restoreSeasonHerdHome` with
-  the restored season for each restored handle ([SeasonHerd](../ai/SeasonHerd.md))
+- restores the session clock and AI weather when the session `worldId`
+  matches. Then, if restored handles exist, calls
+  `Behaviors::restoreSeasonHerdHome` with `GameTimeManager::getSeason()` for
+  each restored handle. A matching session restores the clock first, so that
+  season is the restored clock. An absent or mismatched session tail keeps
+  the live in-process clock, and un-offset uses that live season
+  ([SeasonHerd](../ai/SeasonHerd.md)). Stance restores when its `worldId`
+  matches
 - creates and initializes the player one tile east of the first settlement
   center (screen center if the world has no settlements)
 - on a saved load, restores the player pack, place, and state after
@@ -129,9 +134,12 @@ manager transition cleanup. AI-heavy cleanup follows the project manager order:
 World unload happens before WRM/EventManager transition cleanup so persistent
 world-unload handlers and reverse lookups remain available.
 
-Full exit clears `m_worldLoaded`. A loading transition keeps it so the
-world-ready `enter()` does not loop back into Loading. `m_savedLoadRequested`
-survives that loading-transition exit so Pause Load can re-enter play.
+Full exit clears `m_worldLoaded`. Pause Load calls
+`changeStateClearingStack(GAME_PLAY)`, which takes full `GamePlayState::exit()`
+and clears `m_worldLoaded`. `m_savedLoadRequested` survives because full exit
+never clears it. The loading-transition exit is the later Play → Loading hop,
+after the slot is already read. A loading transition keeps `m_worldLoaded` so
+the world-ready `enter()` does not loop back into Loading.
 
 ## Related Docs
 

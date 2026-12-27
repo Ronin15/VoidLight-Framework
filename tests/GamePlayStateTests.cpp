@@ -6,6 +6,8 @@
 #define BOOST_TEST_MODULE GamePlayStateTests
 #include <boost/test/unit_test.hpp>
 
+#include "ai/BehaviorConfig.hpp"
+#include "ai/SeasonHerd.hpp"
 #include "core/GameEngine.hpp"
 #include "core/ThreadSystem.hpp"
 #include "core/WorkerBudget.hpp"
@@ -305,6 +307,80 @@ void corruptCurrentSlotFile() {
     BOOST_REQUIRE(file.good());
 }
 
+void patchCurrentSlotVersion(uint32_t version) {
+    std::fstream file("tests/test_data/game_saves/save_slot_1.dat",
+        std::ios::binary | std::ios::in | std::ios::out);
+    BOOST_REQUIRE(file.is_open());
+    SaveGameHeader header{};
+    file.read(reinterpret_cast<char*>(&header), sizeof(SaveGameHeader));
+    BOOST_REQUIRE(file.good());
+    header.version = version;
+    file.seekp(0);
+    file.write(reinterpret_cast<const char*>(&header), sizeof(SaveGameHeader));
+    BOOST_REQUIRE(file.good());
+}
+
+void advanceClockToSummer() {
+    auto& time = GameTimeManager::Instance();
+    for (int day = 1; day <= 120 && time.getSeason() != Season::Summer; ++day) {
+        time.setGameDay(day);
+    }
+    BOOST_REQUIRE(time.getSeason() == Season::Summer);
+}
+
+EntityHandle findAdultWanderAnimal() {
+    auto& edm = EntityDataManager::Instance();
+    EntityHandle fallback{};
+    for (const size_t idx : edm.getIndicesByKind(EntityKind::NPC)) {
+        const CharacterData& character = edm.getCharacterDataByIndex(idx);
+        if (character.category != CreatureCategory::Animal) {
+            continue;
+        }
+        const auto ref = edm.getBehaviorConfigRef(idx);
+        if (ref.type != BehaviorType::Wander) {
+            continue;
+        }
+        const EntityHandle handle = edm.getHandle(idx);
+        if (edm.getSpeciesName(character.typeId) == "Deer" &&
+            edm.getAnimalRoleName(character.subtypeId) == "Adult") {
+            return handle;
+        }
+        if (!fallback.isValid()) {
+            const AnimalRoleInfo* role =
+                edm.getAnimalRoleInfo(std::string(edm.getAnimalRoleName(character.subtypeId)));
+            if (role && role->hasSeasonRow) {
+                fallback = handle;
+            }
+        }
+    }
+    return fallback;
+}
+
+EntityHandle findAnimalAt(const Vector2D& pose) {
+    auto& edm = EntityDataManager::Instance();
+    for (const size_t idx : edm.getIndicesByKind(EntityKind::NPC)) {
+        const CharacterData& character = edm.getCharacterDataByIndex(idx);
+        if (character.category != CreatureCategory::Animal) {
+            continue;
+        }
+        const Vector2D& position = edm.getTransformByIndex(idx).position;
+        if (std::fabs(position.getX() - pose.getX()) <= 0.001f &&
+            std::fabs(position.getY() - pose.getY()) <= 0.001f) {
+            return edm.getHandle(idx);
+        }
+    }
+    return {};
+}
+
+Vector2D wanderHomeAnchor(EntityHandle handle) {
+    auto& edm = EntityDataManager::Instance();
+    const size_t index = edm.getIndex(handle);
+    BOOST_REQUIRE_NE(index, SIZE_MAX);
+    const auto ref = edm.getBehaviorConfigRef(index);
+    BOOST_REQUIRE(ref.type == BehaviorType::Wander);
+    return edm.getWanderState(ref.index).homeAnchor;
+}
+
 class GamePlaySaveLoadFixture {
 public:
     GamePlaySaveLoadFixture() {
@@ -351,7 +427,9 @@ public:
         mp_playState = nullptr;
 
         std::error_code ec;
+        SaveGameManager::Instance().setSaveDirectory("tests/test_data");
         std::filesystem::remove("tests/test_data/game_saves/save_slot_1.dat", ec);
+        std::filesystem::remove("tests/test_data/blocked_save_root", ec);
 
         WorldManager::Instance().clean();
         ProjectileManager::Instance().clean();
@@ -640,6 +718,107 @@ BOOST_AUTO_TEST_CASE(TestRequestNewGameGeneratesSettlementSpawn) {
         EntityDataManager::Instance().getCharacterData(player).inventoryIndex;
     BOOST_CHECK_EQUAL(
         EntityDataManager::Instance().getInventoryQuantity(inventory, gold), 100);
+}
+
+BOOST_AUTO_TEST_CASE(TestSavedLoadRestoresSeasonHerdHome) {
+    startNewGame();
+    advanceClockToSummer();
+
+    const EntityHandle animal = findAdultWanderAnimal();
+    BOOST_REQUIRE(animal.isValid());
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D savedPose = edm.getTransform(animal).position;
+
+    auto& time = GameTimeManager::Instance();
+    const float savedHour = time.getGameHour();
+    const int savedDay = time.getGameDay();
+
+    BOOST_REQUIRE(mp_playState->saveCurrentSlot());
+    mp_playState->requestSavedLoad();
+    m_stateManager.changeStateClearingStack(GameStateId::GAME_PLAY);
+    pumpUntilPlayReady();
+
+    const EntityHandle restored = findAnimalAt(savedPose);
+    BOOST_REQUIRE(restored.isValid());
+    const Vector2D restoredHome = wanderHomeAnchor(restored);
+    BOOST_CHECK_CLOSE(restoredHome.getX(), savedPose.getX() - 256.0f, 0.001f);
+    BOOST_CHECK_CLOSE(restoredHome.getY(), savedPose.getY(), 0.001f);
+
+    Vector2D liveHome{};
+    const size_t restoredIndex = edm.getIndex(restored);
+    BOOST_REQUIRE_NE(restoredIndex, SIZE_MAX);
+    BOOST_REQUIRE(Behaviors::trySeasonHerdHome(restoredIndex, Season::Summer, liveHome));
+    BOOST_CHECK_CLOSE(liveHome.getX(), savedPose.getX(), 0.001f);
+    BOOST_CHECK_CLOSE(liveHome.getY(), savedPose.getY(), 0.001f);
+    BOOST_CHECK_CLOSE(time.getGameHour(), savedHour, 0.001f);
+    BOOST_CHECK_EQUAL(time.getGameDay(), savedDay);
+}
+
+BOOST_AUTO_TEST_CASE(TestOlderSlotLoadUnOffsetsSeasonHerdHome) {
+    startNewGame();
+    advanceClockToSummer();
+
+    const EntityHandle animal = findAdultWanderAnimal();
+    BOOST_REQUIRE(animal.isValid());
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D savedPose = edm.getTransform(animal).position;
+
+    BOOST_REQUIRE(mp_playState->saveCurrentSlot());
+    patchCurrentSlotVersion(7);
+    BOOST_REQUIRE(GameTimeManager::Instance().getSeason() == Season::Summer);
+
+    mp_playState->requestSavedLoad();
+    m_stateManager.changeStateClearingStack(GameStateId::GAME_PLAY);
+    pumpUntilPlayReady();
+
+    BOOST_CHECK(GameTimeManager::Instance().getSeason() == Season::Summer);
+    const EntityHandle restored = findAnimalAt(savedPose);
+    BOOST_REQUIRE(restored.isValid());
+    const Vector2D restoredHome = wanderHomeAnchor(restored);
+    BOOST_CHECK_CLOSE(restoredHome.getX(), savedPose.getX() - 256.0f, 0.001f);
+    BOOST_CHECK_CLOSE(restoredHome.getY(), savedPose.getY(), 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(TestPauseSaveFailureShowsDialog) {
+    startNewGame();
+    m_stateManager.pushState(GameStateId::PAUSE);
+    m_stateManager.update(kPlayDeltaTime);
+
+    const std::string blockedRoot = "tests/test_data/blocked_save_root";
+    {
+        std::ofstream blocker(blockedRoot, std::ios::trunc);
+        BOOST_REQUIRE(blocker.is_open());
+        blocker << "not-a-directory";
+    }
+    SaveGameManager::Instance().setSaveDirectory(blockedRoot);
+
+    auto& ui = UIManager::Instance();
+    ui.simulateClick("pause_save_btn");
+    m_stateManager.update(kPlayDeltaTime);
+
+    BOOST_CHECK(ui.isComponentVisible("pause_save_failed_panel"));
+    BOOST_CHECK(!ui.isComponentVisible("pause_resume_btn"));
+    BOOST_CHECK(!ui.isComponentVisible("pause_save_btn"));
+    BOOST_CHECK(!ui.isComponentVisible("pause_load_btn"));
+    BOOST_CHECK(!ui.isComponentVisible("pause_settings_btn"));
+    BOOST_CHECK(!ui.isComponentVisible("pause_mainmenu_btn"));
+    BOOST_CHECK(!SaveGameManager::Instance().slotExists(SaveGameManager::kCurrentPlaySlot));
+    BOOST_CHECK(!ui.isComponentVisible("pause_load_confirm_panel"));
+
+    ui.simulateClick("pause_save_failed_ok_btn");
+    m_stateManager.update(kPlayDeltaTime);
+
+    BOOST_CHECK(!ui.isComponentVisible("pause_save_failed_panel"));
+    BOOST_CHECK(ui.isComponentVisible("pause_resume_btn"));
+    BOOST_CHECK(ui.isComponentVisible("pause_save_btn"));
+    BOOST_CHECK(ui.isComponentVisible("pause_load_btn"));
+    BOOST_CHECK(ui.isComponentVisible("pause_settings_btn"));
+    BOOST_CHECK(ui.isComponentVisible("pause_mainmenu_btn"));
+    BOOST_CHECK(ui.hasComponent("pause_title"));
+
+    SaveGameManager::Instance().setSaveDirectory("tests/test_data");
+    std::error_code ec;
+    std::filesystem::remove(blockedRoot, ec);
 }
 
 BOOST_AUTO_TEST_CASE(TestOlderSlotAppliesPrefixPlaceAndKeepsStarterPack) {

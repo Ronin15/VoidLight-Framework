@@ -23,6 +23,7 @@
 #include <atomic>
 #include <cstdint>
 #include <span>
+#include <cmath>
 
 using namespace VoidLight;
 
@@ -1120,6 +1121,121 @@ BOOST_AUTO_TEST_CASE(TestLoadWorldKeepsHarvestTileRestorePath) {
     BOOST_REQUIRE(afterRestore.has_value());
     BOOST_CHECK_EQUAL(*afterRestore, obstacle);
     worldManager->unloadWorld();
+}
+
+void writeWalkableTile(WorldManager* worldManager, int x, int y) {
+    auto tile = worldManager->getTileCopyAt(x, y);
+    BOOST_REQUIRE(tile.has_value());
+    tile->obstacleType = ObstacleType::NONE;
+    tile->buildingId = 0;
+    tile->isWater = false;
+    BOOST_REQUIRE(worldManager->updateTile(x, y, *tile));
+}
+
+void writeBuildingTile(WorldManager* worldManager, int x, int y) {
+    auto tile = worldManager->getTileCopyAt(x, y);
+    BOOST_REQUIRE(tile.has_value());
+    tile->obstacleType = ObstacleType::BUILDING;
+    tile->buildingId = 1;
+    tile->isWater = false;
+    BOOST_REQUIRE(worldManager->updateTile(x, y, *tile));
+}
+
+BOOST_AUTO_TEST_CASE(TestCopyBuildingShelterWalkablesNeighborOrderWalkableAndDuplicates) {
+    WorldGenerationConfig config;
+    config.width = 16;
+    config.height = 16;
+    config.seed = 4242;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.1f;
+    config.waterLevel = 0.1f;
+    config.mountainLevel = 0.9f;
+    config.populate = false;
+    BOOST_REQUIRE(worldManager->loadNewWorld(config));
+
+    for (int y = 2; y <= 8; ++y) {
+        for (int x = 2; x <= 8; ++x) {
+            writeWalkableTile(worldManager, x, y);
+        }
+    }
+
+    writeBuildingTile(worldManager, 5, 5);
+    auto north = worldManager->getTileCopyAt(5, 4);
+    BOOST_REQUIRE(north.has_value());
+    north->isWater = true;
+    BOOST_REQUIRE(worldManager->updateTile(5, 4, *north));
+    auto east = worldManager->getTileCopyAt(6, 5);
+    BOOST_REQUIRE(east.has_value());
+    east->obstacleType = ObstacleType::ROCK;
+    BOOST_REQUIRE(worldManager->updateTile(6, 5, *east));
+    auto south = worldManager->getTileCopyAt(5, 6);
+    BOOST_REQUIRE(south.has_value());
+    south->obstacleType = ObstacleType::TREE;
+    BOOST_REQUIRE(worldManager->updateTile(5, 6, *south));
+    auto west = worldManager->getTileCopyAt(4, 5);
+    BOOST_REQUIRE(west.has_value());
+    west->buildingId = 2;
+    BOOST_REQUIRE(worldManager->updateTile(4, 5, *west));
+
+    writeWalkableTile(worldManager, 5, 4);
+    std::vector<Vector2D> walkables;
+    worldManager->copyBuildingShelterWalkables(walkables);
+    BOOST_REQUIRE_EQUAL(walkables.size(), 1u);
+    BOOST_CHECK_CLOSE(walkables[0].getX(), 176.0f, 0.001f);
+    BOOST_CHECK_CLOSE(walkables[0].getY(), 144.0f, 0.001f);
+
+    north = worldManager->getTileCopyAt(5, 4);
+    BOOST_REQUIRE(north.has_value());
+    north->isWater = true;
+    BOOST_REQUIRE(worldManager->updateTile(5, 4, *north));
+    writeWalkableTile(worldManager, 6, 5);
+    worldManager->copyBuildingShelterWalkables(walkables);
+    BOOST_REQUIRE_EQUAL(walkables.size(), 1u);
+    BOOST_CHECK_CLOSE(walkables[0].getX(), 208.0f, 0.001f);
+    BOOST_CHECK_CLOSE(walkables[0].getY(), 176.0f, 0.001f);
+
+    east = worldManager->getTileCopyAt(6, 5);
+    BOOST_REQUIRE(east.has_value());
+    east->buildingId = 3;
+    BOOST_REQUIRE(worldManager->updateTile(6, 5, *east));
+    writeWalkableTile(worldManager, 4, 5);
+    worldManager->copyBuildingShelterWalkables(walkables);
+    BOOST_REQUIRE_EQUAL(walkables.size(), 1u);
+    BOOST_CHECK_CLOSE(walkables[0].getX(), 144.0f, 0.001f);
+    BOOST_CHECK_CLOSE(walkables[0].getY(), 176.0f, 0.001f);
+
+    for (int y = 2; y <= 8; ++y) {
+        for (int x = 2; x <= 8; ++x) {
+            writeWalkableTile(worldManager, x, y);
+        }
+    }
+    writeBuildingTile(worldManager, 4, 4);
+    writeBuildingTile(worldManager, 5, 5);
+    north = worldManager->getTileCopyAt(4, 3);
+    BOOST_REQUIRE(north.has_value());
+    north->obstacleType = ObstacleType::ROCK;
+    BOOST_REQUIRE(worldManager->updateTile(4, 3, *north));
+    auto blockEast = worldManager->getTileCopyAt(6, 5);
+    BOOST_REQUIRE(blockEast.has_value());
+    blockEast->obstacleType = ObstacleType::ROCK;
+    BOOST_REQUIRE(worldManager->updateTile(6, 5, *blockEast));
+    auto blockSouth = worldManager->getTileCopyAt(5, 6);
+    BOOST_REQUIRE(blockSouth.has_value());
+    blockSouth->obstacleType = ObstacleType::TREE;
+    BOOST_REQUIRE(worldManager->updateTile(5, 6, *blockSouth));
+    auto blockWest = worldManager->getTileCopyAt(4, 5);
+    BOOST_REQUIRE(blockWest.has_value());
+    blockWest->buildingId = 4;
+    BOOST_REQUIRE(worldManager->updateTile(4, 5, *blockWest));
+    worldManager->copyBuildingShelterWalkables(walkables);
+    BOOST_REQUIRE_EQUAL(walkables.size(), 1u);
+    BOOST_CHECK_CLOSE(walkables[0].getX(), 176.0f, 0.001f);
+    BOOST_CHECK_CLOSE(walkables[0].getY(), 144.0f, 0.001f);
+
+    worldManager->unloadWorld();
+    walkables.emplace_back(1.0f, 1.0f);
+    worldManager->copyBuildingShelterWalkables(walkables);
+    BOOST_CHECK(walkables.empty());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

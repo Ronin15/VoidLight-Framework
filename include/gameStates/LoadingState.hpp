@@ -15,7 +15,8 @@
 /**
  * @brief Loading screen state that handles async world generation
  *
- * LoadingState provides a clean, non-blocking loading screen that:
+ * LoadingState loads NewWorld, SavedWorld, and OlderSlot. It provides a
+ * clean, non-blocking loading screen that:
  * - Runs world generation on background thread (ThreadSystem)
  * - Displays progress updates via UI
  * - Keeps render loop responsive (no manual RenderClear/Present)

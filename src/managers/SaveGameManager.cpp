@@ -1248,6 +1248,14 @@ bool SaveGameManager::load(const std::string& saveFileName,
                 file.close();
                 return false;
             }
+            if (!std::isfinite(world.config.elevationFrequency) ||
+                !std::isfinite(world.config.humidityFrequency) ||
+                !std::isfinite(world.config.waterLevel) ||
+                !std::isfinite(world.config.mountainLevel)) {
+                SAVEGAME_ERROR("World generation floats must be finite");
+                file.close();
+                return false;
+            }
             world.config.width = static_cast<int>(width);
             world.config.height = static_cast<int>(height);
             world.config.seed = static_cast<int>(seed);
@@ -1334,6 +1342,11 @@ bool SaveGameManager::load(const std::string& saveFileName,
                     file.close();
                     return false;
                 }
+                if (!std::isfinite(cell.centerX) || !std::isfinite(cell.centerY)) {
+                    SAVEGAME_ERROR("Scarce cell centers must be finite");
+                    file.close();
+                    return false;
+                }
                 world.scarceCells.push_back(cell);
             }
             if (!reader.read(world.herdRecordVersion)) {
@@ -1366,6 +1379,11 @@ bool SaveGameManager::load(const std::string& saveFileName,
                     !reader.read(record.posX) || !reader.read(record.posY) ||
                     !reader.read(record.relationScore)) {
                     SAVEGAME_ERROR("Error reading herd record");
+                    file.close();
+                    return false;
+                }
+                if (!std::isfinite(record.posX) || !std::isfinite(record.posY)) {
+                    SAVEGAME_ERROR("Herd pose floats must be finite");
                     file.close();
                     return false;
                 }

@@ -374,9 +374,13 @@ then hour through `setGameHour`, then the saved total seconds, then stamps
 is a no-op. Season on disk is a recorded fact; restore derives season from
 the restored day. `captureSessionClock` writes hour, day, total seconds, and
 season into the caller blob. The caller writes `worldId` and weather.
-After that clock restore, `GamePlayState::enter` calls
-`Behaviors::restoreSeasonHerdHome` with the restored season so herd homes
-un-offset from the saved live pose ([SeasonHerd](../ai/SeasonHerd.md)).
+`GamePlayState::enter` calls `restoreSessionClock` only when the session
+`worldId` matches the live world. After restored animals exist, and after
+that optional clock restore, it calls `Behaviors::restoreSeasonHerdHome`
+with `getSeason()`. A matching session makes that season the restored
+clock. An absent or mismatched session tail keeps the live in-process
+clock, and un-offset uses that live season
+([SeasonHerd](../ai/SeasonHerd.md)).
 
 ### Calendar Methods
 

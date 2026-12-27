@@ -413,6 +413,7 @@ private:
     int m_viewportHeight{25};
 
     VoidLight::Camera* mp_activeCamera{nullptr};
+    mutable std::vector<uint8_t> m_shelterSeen;
 };
 
 #endif // WORLD_MANAGER_HPP

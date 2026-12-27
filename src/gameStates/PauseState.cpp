@@ -61,12 +61,16 @@ bool PauseState::enter() {
     });
 
     ui.setOnClick("pause_save_btn", [this]() {
+        bool saved = false;
         if (auto* playState = dynamic_cast<GamePlayState*>(
                 mp_stateManager->getState(GameStateId::GAME_PLAY).get())) {
-            playState->saveCurrentSlot();
+            saved = playState->saveCurrentSlot();
         }
         UIManager::Instance().setComponentEnabled("pause_load_btn",
             SaveGameManager::Instance().slotExists(SaveGameManager::kCurrentPlaySlot));
+        if (!saved) {
+            openSaveFailedDialog();
+        }
     });
 
     ui.setOnClick("pause_load_btn", [this]() {
@@ -180,8 +184,39 @@ bool PauseState::enter() {
 
     ui.setComponentVisible("pause_load_confirm_panel", false);
 
+    ui.createPanel("pause_save_failed_panel", {dialogX, dialogY, dialogWidth, dialogHeight});
+    ui.setComponentPositioning("pause_save_failed_panel",
+        {UIPositionMode::CENTERED_BOTH, 0, 0, dialogWidth, dialogHeight});
+
+    ui.createLabel("pause_save_failed_title",
+        {dialogX + 20, dialogY + 20, 360, 30},
+        "Save Failed",
+        "pause_save_failed_panel");
+    ui.setComponentPositioning("pause_save_failed_title",
+        {UIPositionMode::CENTERED_BOTH, 0, -65, 360, 30});
+
+    ui.createLabel("pause_save_failed_text",
+        {dialogX + 20, dialogY + 60, 360, 40},
+        "The slot could not be written.",
+        "pause_save_failed_panel");
+    ui.setComponentPositioning("pause_save_failed_text",
+        {UIPositionMode::CENTERED_BOTH, 0, -20, 360, 40});
+
+    ui.createButton("pause_save_failed_ok_btn",
+        {dialogX + 125, dialogY + 120, 150, 40},
+        "OK",
+        "pause_save_failed_panel");
+    ui.setComponentPositioning("pause_save_failed_ok_btn",
+        {UIPositionMode::CENTERED_BOTH, 0, 40, 150, 40});
+    ui.setOnClick("pause_save_failed_ok_btn", [this]() {
+        closeSaveFailedDialog();
+    });
+
+    ui.setComponentVisible("pause_save_failed_panel", false);
+
     m_confirmDialogOpen = false;
     m_loadConfirmDialogOpen = false;
+    m_saveFailedDialogOpen = false;
     m_selectedIndex = 0;
     VoidLight::MenuNavigation::applySelection(kNavOrder, m_selectedIndex);
 
@@ -194,7 +229,9 @@ void PauseState::update(float) {
     if (!ui.isShutdown()) {
         ui.update(0.0f);
     }
-    if (m_loadConfirmDialogOpen) {
+    if (m_saveFailedDialogOpen) {
+        VoidLight::MenuNavigation::applySelection(kSaveFailedNavOrder, m_selectedIndex);
+    } else if (m_loadConfirmDialogOpen) {
         VoidLight::MenuNavigation::applySelection(kLoadConfirmNavOrder, m_selectedIndex);
     } else if (m_confirmDialogOpen) {
         VoidLight::MenuNavigation::applySelection(kConfirmNavOrder, m_selectedIndex);
@@ -221,6 +258,7 @@ bool PauseState::exit() {
     ui.removeComponent("pause_mainmenu_btn");
     ui.removeComponent("pause_confirm_panel"); // cascades to its linked children
     ui.removeComponent("pause_load_confirm_panel");
+    ui.removeComponent("pause_save_failed_panel");
     // Overlay is shared; resume() removes it when returning to GamePlay. Full
     // stack teardown clears it via GameStateManager's full-screen UI clear.
 
@@ -233,6 +271,14 @@ void PauseState::handleInput() {
 
     // Confirm dialog is modal — it consumes all input so Pause/R cannot
     // resume or fall through to the pause menu behind it.
+    if (m_saveFailedDialogOpen) {
+        VoidLight::MenuNavigation::readInputs(kSaveFailedNavOrder, m_selectedIndex);
+        if (VoidLight::MenuNavigation::cancelPressed()) {
+            closeSaveFailedDialog();
+        }
+        return;
+    }
+
     if (m_loadConfirmDialogOpen) {
         VoidLight::MenuNavigation::readInputs(kLoadConfirmNavOrder, m_selectedIndex);
         if (VoidLight::MenuNavigation::cancelPressed()) {
@@ -316,6 +362,28 @@ void PauseState::closeLoadConfirm() {
     setPauseButtonsVisible(true);
 
     m_selectedIndex = 2;
+    VoidLight::MenuNavigation::reset();
+}
+
+void PauseState::openSaveFailedDialog() {
+    m_saveFailedDialogOpen = true;
+    auto& ui = UIManager::Instance();
+
+    setPauseButtonsVisible(false);
+    ui.setComponentVisible("pause_save_failed_panel", true);
+
+    m_selectedIndex = 0;
+    VoidLight::MenuNavigation::reset();
+}
+
+void PauseState::closeSaveFailedDialog() {
+    m_saveFailedDialogOpen = false;
+    auto& ui = UIManager::Instance();
+
+    ui.setComponentVisible("pause_save_failed_panel", false);
+    setPauseButtonsVisible(true);
+
+    m_selectedIndex = 1;
     VoidLight::MenuNavigation::reset();
 }
 

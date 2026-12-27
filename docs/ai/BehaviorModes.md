@@ -171,7 +171,7 @@ EDM stores `NpcNeedData` in a `SparseSidecar` (pressure, retry cooldown, leash h
 - **Coarse:** after hunt close, scarcity, and shelter, Idle/Wander/Guard ask `tryCoarseSeasonHerdGoal`. On true the visit `integrateToward`s that goal and does not request a path. Follow stays KinFollow.
 - **Publish:** `AIManager` copies live season on `publishCoarseFrameCaches`, beside `EnvironmentSnapshot` and published weather. Workers read `ctx.publishedSeason` or `getPublishedSeason()`. They do not call `GameTimeManager`. `EnvironmentSnapshot` stays detection, speed, caution, and period.
 - **Pups:** KinFollow stays pup follow. Season moving Adult and Alpha is visible to pups through that existing bind. Active seasonal wander stays inside the arrival radius so pups keep following after the Adult arrives.
-- **Save:** capture stores live pose only. Restore recreates animals, then restores the clock, then `restoreSeasonHerdHome` subtracts `offset[season]`. No save tail. Slice 31 weather shelter stays.
+- **Save:** capture stores live pose only. Restore recreates animals. Session clock restore runs only when the session `worldId` matches. After animals exist, and after that optional clock restore, `restoreSeasonHerdHome` uses `GameTimeManager::getSeason()` and subtracts `offset[season]`. An absent or mismatched session tail keeps the live in-process clock. No save tail. Slice 31 weather shelter stays.
 
 ## Messages and Transitions
 

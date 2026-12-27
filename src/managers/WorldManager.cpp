@@ -88,6 +88,7 @@ void WorldManager::clean() {
         }
 
         unloadedWorldId = unloadWorldLocked();
+        m_shelterSeen.clear();
         m_tileRenderer.reset();
         m_initialized.store(false, std::memory_order_release);
         m_isShutdown = true;
@@ -106,6 +107,11 @@ void WorldManager::prepareForStateTransition() {
 
     if (!m_initialized.load(std::memory_order_acquire) || m_isShutdown) {
         return;
+    }
+
+    {
+        std::lock_guard<std::shared_mutex> lock(m_worldMutex);
+        m_shelterSeen.clear();
     }
 
     // TileRenderer's season handler is persistent — no unsubscribe needed.
@@ -277,6 +283,7 @@ void WorldManager::clearPopulatedNpcs(const std::string& worldId) {
 
 std::optional<std::string> WorldManager::unloadWorldLocked() {
     // Internal method - caller must already hold m_worldMutex.
+    m_shelterSeen.clear();
     if (!m_currentWorld) {
         return std::nullopt;
     }
@@ -672,7 +679,7 @@ void WorldManager::copySettlements(std::vector<VoidLight::SettlementRecord>& out
 }
 
 void WorldManager::copyBuildingShelterWalkables(std::vector<Vector2D>& out) const {
-    std::shared_lock<std::shared_mutex> lock(m_worldMutex);
+    std::unique_lock<std::shared_mutex> lock(m_worldMutex);
     out.clear();
     if (!m_currentWorld) {
         return;
@@ -687,7 +694,9 @@ void WorldManager::copyBuildingShelterWalkables(std::vector<Vector2D>& out) cons
 
     constexpr int kNeighborDx[4] = {0, 1, 0, -1};
     constexpr int kNeighborDy[4] = {-1, 0, 1, 0};
-    std::vector<uint8_t> seen(static_cast<size_t>(width) * static_cast<size_t>(height), 0);
+    const size_t cellCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+    m_shelterSeen.resize(cellCount);
+    std::fill(m_shelterSeen.begin(), m_shelterSeen.end(), static_cast<uint8_t>(0));
 
     const auto walkable = [](const VoidLight::Tile& tile) noexcept {
         return !tile.isWater && tile.obstacleType == VoidLight::ObstacleType::NONE &&
@@ -710,10 +719,10 @@ void WorldManager::copyBuildingShelterWalkables(std::vector<Vector2D>& out) cons
                 }
                 const size_t key =
                     static_cast<size_t>(ny) * static_cast<size_t>(width) + static_cast<size_t>(nx);
-                if (seen[key] != 0) {
+                if (m_shelterSeen[key] != 0) {
                     break;
                 }
-                seen[key] = 1;
+                m_shelterSeen[key] = 1;
                 out.emplace_back(
                     (static_cast<float>(nx) + 0.5f) * VoidLight::TILE_SIZE,
                     (static_cast<float>(ny) + 0.5f) * VoidLight::TILE_SIZE);

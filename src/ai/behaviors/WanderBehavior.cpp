@@ -147,23 +147,6 @@ void chooseNewDirection(BehaviorContext& ctx, VoidLight::WanderStateData& wander
     }
 }
 
-void keepSeasonHerdDirection(BehaviorContext& ctx, VoidLight::WanderStateData& wander) {
-    Vector2D home{};
-    if (!Behaviors::trySeasonHerdHome(ctx.edmIndex, ctx.publishedSeason, home)) {
-        return;
-    }
-    const Vector2D toHome = home - ctx.transform.position;
-    if (toHome.lengthSquared() <=
-        Behaviors::SEASON_HERD_ARRIVAL_RADIUS * Behaviors::SEASON_HERD_ARRIVAL_RADIUS) {
-        return;
-    }
-    const float distance = toHome.length();
-    if (distance <= 0.0001f) {
-        return;
-    }
-    wander.currentDirection = toHome / distance;
-}
-
 void handleMovement(BehaviorContext& ctx, VoidLight::WanderStateData& wander,
     const VoidLight::WanderBehaviorConfig& config, float envSpeed) {
     const auto& shared = ctx.sharedState;
@@ -171,9 +154,9 @@ void handleMovement(BehaviorContext& ctx, VoidLight::WanderStateData& wander,
     Vector2D position = ctx.transform.position;
 
     float moveDistance = calculateMoveDistance(shared, wander, position, baseDistance, config);
-    keepSeasonHerdDirection(ctx, wander);
+    (void)Behaviors::tryActiveSeasonHerdWander(ctx);
     applyBoundaryAvoidance(wander, position, config, ctx);
-    keepSeasonHerdDirection(ctx, wander);
+    (void)Behaviors::tryActiveSeasonHerdWander(ctx);
 
     Vector2D dest = position + wander.currentDirection * moveDistance;
 
@@ -237,7 +220,7 @@ void handleMovement(BehaviorContext& ctx, VoidLight::WanderStateData& wander,
         if (wander.stallTimer >= stallSeconds) {
             pathData.clear();
             chooseNewDirection(ctx, wander, config, envSpeed);
-            keepSeasonHerdDirection(ctx, wander);
+            (void)Behaviors::tryActiveSeasonHerdWander(ctx);
             pathData.pathRequestCooldown = 0.6f;
             wander.stallTimer = 0.0f;
             return;
@@ -250,7 +233,7 @@ void handleMovement(BehaviorContext& ctx, VoidLight::WanderStateData& wander,
         config.changeDirectionIntervalMin / 1000.0f, ctx.envSnapshot.cautionScale);
     if (wander.directionChangeTimer >= changeIntervalSeconds) {
         chooseNewDirection(ctx, wander, config, envSpeed);
-        keepSeasonHerdDirection(ctx, wander);
+        (void)Behaviors::tryActiveSeasonHerdWander(ctx);
         wander.directionChangeTimer = 0.0f;
     }
 
@@ -264,7 +247,7 @@ void handleMovement(BehaviorContext& ctx, VoidLight::WanderStateData& wander,
         if (rotated.lengthSquared() > 0.000001f) {
             rotated.normalize();
             wander.currentDirection = rotated;
-            keepSeasonHerdDirection(ctx, wander);
+            (void)Behaviors::tryActiveSeasonHerdWander(ctx);
             ctx.transform.velocity = wander.currentDirection * envSpeed;
         }
     }
@@ -379,7 +362,7 @@ void executeWander(BehaviorContext& ctx, const VoidLight::WanderBehaviorConfig& 
     if (tryActiveShelterTravel(ctx)) {
         return;
     }
-    (void)tryActiveSeasonHerdWander(ctx);
+    (void)Behaviors::tryActiveSeasonHerdWander(ctx);
 
     updateTimers(state, ctx.deltaTime, ctx.pathData);
 

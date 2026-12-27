@@ -13,10 +13,12 @@
 #include "world/HarvestType.hpp"
 #include "world/WorldData.hpp"
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -1478,6 +1480,147 @@ BOOST_AUTO_TEST_CASE(TestVersion6SaveLoadRoundTripsWorldBlob) {
     BOOST_CHECK(twoArgWorld.harvestables.empty());
     BOOST_CHECK(twoArgWorld.scarceCells.empty());
     BOOST_CHECK(twoArgWorld.herds.empty());
+}
+
+WorldSaveBlob makeFiniteVersion6WorldBlob() {
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.config.elevationFrequency = 0.1f;
+    world.config.humidityFrequency = 0.1f;
+    world.config.waterLevel = 0.3f;
+    world.config.mountainLevel = 0.7f;
+    world.config.populate = false;
+    HarvestableDepletionSaveRecord harvest{};
+    harvest.tileX = 4;
+    harvest.tileY = 5;
+    harvest.harvestType = static_cast<uint8_t>(VoidLight::HarvestType::Chopping);
+    harvest.resourceId = "wood";
+    harvest.remainingRespawn = 12.5f;
+    world.harvestables.push_back(harvest);
+    ScarceCellSaveRecord scarce{};
+    scarce.cellX = 1;
+    scarce.cellY = 2;
+    scarce.centerX = 48.0f;
+    scarce.centerY = 80.0f;
+    world.scarceCells.push_back(scarce);
+    world.herdRecordVersion = 1;
+    AnonymousHerdSaveRecord herd{};
+    herd.typeId = 2;
+    herd.subtypeId = 1;
+    herd.posX = 64.0f;
+    herd.posY = 96.0f;
+    herd.relationScore = -3;
+    world.herds.push_back(herd);
+    return world;
+}
+
+bool loadVersion6WorldBlob(SaveGameManager& saves, const std::string& fileName) {
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    return saves.load(fileName, loaded, loadedDiscovery, loadedStanding, loadedActors,
+        loadedWorld);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion6NonFiniteGenerationFloatFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+
+    const float nanValue = std::numeric_limits<float>::quiet_NaN();
+    const char* files[4] = {
+        "slice27_nan_elev.dat",
+        "slice27_nan_humid.dat",
+        "slice27_nan_water.dat",
+        "slice27_nan_mountain.dat",
+    };
+    for (int i = 0; i < 4; ++i) {
+        WorldSaveBlob world = makeFiniteVersion6WorldBlob();
+        if (i == 0) {
+            world.config.elevationFrequency = nanValue;
+        } else if (i == 1) {
+            world.config.humidityFrequency = nanValue;
+        } else if (i == 2) {
+            world.config.waterLevel = nanValue;
+        } else {
+            world.config.mountainLevel = nanValue;
+        }
+        Player player;
+        player.setPosition(Vector2D(40.0f, 72.0f));
+        BOOST_REQUIRE(saves.save(files[i], player, discovery, standing, actors, world));
+        BOOST_CHECK(!loadVersion6WorldBlob(saves, files[i]));
+        std::filesystem::remove(std::string("tests/test_data/game_saves/") + files[i]);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion6NonFiniteScarceCenterFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+
+    WorldSaveBlob nanX = makeFiniteVersion6WorldBlob();
+    nanX.scarceCells[0].centerX = std::numeric_limits<float>::quiet_NaN();
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice27_nan_scarce_x.dat", player, discovery, standing, actors,
+        nanX));
+    BOOST_CHECK(!loadVersion6WorldBlob(saves, "slice27_nan_scarce_x.dat"));
+
+    WorldSaveBlob infY = makeFiniteVersion6WorldBlob();
+    infY.scarceCells[0].centerY = std::numeric_limits<float>::infinity();
+    BOOST_REQUIRE(saves.save("slice27_inf_scarce_y.dat", player, discovery, standing, actors,
+        infY));
+    BOOST_CHECK(!loadVersion6WorldBlob(saves, "slice27_inf_scarce_y.dat"));
+
+    std::filesystem::remove("tests/test_data/game_saves/slice27_nan_scarce_x.dat");
+    std::filesystem::remove("tests/test_data/game_saves/slice27_inf_scarce_y.dat");
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion6NonFiniteHerdPoseFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+
+    WorldSaveBlob nanX = makeFiniteVersion6WorldBlob();
+    nanX.herds[0].posX = std::numeric_limits<float>::quiet_NaN();
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice27_nan_herd_x.dat", player, discovery, standing, actors,
+        nanX));
+    BOOST_CHECK(!loadVersion6WorldBlob(saves, "slice27_nan_herd_x.dat"));
+
+    WorldSaveBlob infY = makeFiniteVersion6WorldBlob();
+    infY.herds[0].posY = std::numeric_limits<float>::infinity();
+    BOOST_REQUIRE(saves.save("slice27_inf_herd_y.dat", player, discovery, standing, actors,
+        infY));
+    BOOST_CHECK(!loadVersion6WorldBlob(saves, "slice27_inf_herd_y.dat"));
+
+    std::filesystem::remove("tests/test_data/game_saves/slice27_nan_herd_x.dat");
+    std::filesystem::remove("tests/test_data/game_saves/slice27_inf_herd_y.dat");
 }
 
 BOOST_AUTO_TEST_CASE(TestVersion5SaveLoadsPlayerActorsWithoutWorld) {

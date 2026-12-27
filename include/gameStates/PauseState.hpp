@@ -45,14 +45,21 @@ private:
         "pause_load_confirm_yes_btn",
     };
 
+    static constexpr std::array<std::string_view, 1> kSaveFailedNavOrder{
+        "pause_save_failed_ok_btn",
+    };
+
     size_t m_selectedIndex{0};
     bool m_confirmDialogOpen{false};
     bool m_loadConfirmDialogOpen{false};
+    bool m_saveFailedDialogOpen{false};
 
     void openMainMenuConfirm();
     void closeMainMenuConfirm();
     void openLoadConfirm();
     void closeLoadConfirm();
+    void openSaveFailedDialog();
+    void closeSaveFailedDialog();
     void setPauseButtonsVisible(bool visible);
 };
 
