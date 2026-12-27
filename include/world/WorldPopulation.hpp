@@ -40,7 +40,7 @@ void restoreTrackedActors(const TrackedActorSaveBlob& blob,
 void captureAnonymousHerds(const std::string& worldId, WorldSaveBlob& out);
 
 // Main thread. Fills worldId, versions, config, harvest records, scarce cells,
-// and herds into the caller blob.
+// and herds into the caller blob. If no world is loaded, config is left default.
 void captureWorldSave(const std::string& worldId, WorldSaveBlob& out);
 
 // Main thread, after restoreTrackedActors. Appends to inOutHandles.

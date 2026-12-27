@@ -637,7 +637,10 @@ void captureWorldSave(const std::string& worldId, WorldSaveBlob& out) {
     out.harvestables.clear();
     out.scarceCells.clear();
     captureAnonymousHerds(worldId, out);
-    WorldManager::Instance().copyGenerationConfig(out.config);
+    if (!WorldManager::Instance().copyGenerationConfig(out.config)) {
+        out.config = {};
+        WORLD_MANAGER_WARN("captureWorldSave: no world loaded; generation config left default");
+    }
     HarvestRespawn::copyDepletedSaveRecords(out.harvestables);
     std::vector<HarvestRespawn::ScarceAreaRecord> scarce;
     HarvestRespawn::copyScarceAreas(scarce);

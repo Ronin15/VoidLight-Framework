@@ -2904,6 +2904,16 @@ BOOST_AUTO_TEST_CASE(TestCaptureWorldSaveFillsLiveWorldTail) {
     BOOST_CHECK_EQUAL(world.scarceCells.size(), scarce.size());
 }
 
+BOOST_AUTO_TEST_CASE(TestCaptureWorldSaveLeavesDefaultConfigWithoutWorld) {
+    WorldSaveBlob world;
+    world.config.seed = 99;
+    world.config.width = 64;
+    captureWorldSave("none", world);
+    const WorldGenerationConfig defaults{};
+    BOOST_CHECK_EQUAL(world.config.seed, defaults.seed);
+    BOOST_CHECK_EQUAL(world.config.width, defaults.width);
+}
+
 BOOST_AUTO_TEST_CASE(TestRestorePlayerHealthWritesSavedValue) {
     auto& worldMgr = WorldManager::Instance();
     BOOST_REQUIRE(worldMgr.loadNewWorld(makePopulatedWorldConfig(62626)));

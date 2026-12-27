@@ -218,7 +218,9 @@ list of a `WorldSaveBlob` keyed by `worldId`
 (`src/world/WorldPopulation.cpp:597-632`). `captureWorldSave(worldId, out)`
 composes that herd capture with `WorldManager::copyGenerationConfig`,
 `HarvestRespawn::copyDepletedSaveRecords`, and `copyScarceAreas`
-(`src/world/WorldPopulation.cpp:634-653`). Dead animals are
+(`src/world/WorldPopulation.cpp:634-656`). If no world is loaded,
+`copyGenerationConfig` fails and capture leaves `out.config` at the
+default `WorldGenerationConfig`. Dead animals are
 absent. The record stores `typeId`, `subtypeId`, position, Slice 15
 score, and 16 reserved zero bytes. `restoreAnonymousHerds` appends to
 the caller handle buffer (`:655-687`), recreates with `createAnimal`
