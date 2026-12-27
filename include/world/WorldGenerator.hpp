@@ -79,6 +79,10 @@ private:
         uint32_t buildingId);
 
 public:
+    // Largest width or height generateWorld will allocate. Live play is 200,
+    // EventDemo/AIDemo 500, and loading_state_tests 800.
+    static constexpr int MAX_GENERATED_WORLD_DIMENSION{1024};
+
     static std::unique_ptr<WorldData> generateWorld(
         const WorldGenerationConfig& config,
         const WorldGenerationProgressCallback& progressCallback = nullptr);

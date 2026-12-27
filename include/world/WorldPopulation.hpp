@@ -22,18 +22,61 @@ struct WorldPopulation {
     static constexpr uint32_t MAX_WILDERNESS_ANIMALS_PER_WORLD = 32;
     static constexpr uint32_t MAX_WILDERNESS_MONSTERS_PER_WORLD = 16;
     static constexpr int WILDERNESS_BLOCK_TILES = 64;
-    static void populate(const WorldData& world, std::vector<EntityHandle>& outHandles);
+    static void populate(const WorldData& world, std::vector<EntityHandle>& outHandles,
+        bool matchingWorldRestore = false);
 };
 
 // Main thread. Walks live tracked ActorIdentity owners and destroyed tracked
-// dead-id snapshots, and fills a save blob.
-[[nodiscard]] TrackedActorSaveBlob captureTrackedActors(const std::string& worldId);
+// dead-id snapshots. Clears records and keeps capacity.
+void captureTrackedActors(const std::string& worldId, TrackedActorSaveBlob& out);
 
 // Main thread, once, before populate. Clears then fills outHandles.
 // Empty blob.worldId or a mismatch with currentWorldId restores nothing.
 void restoreTrackedActors(const TrackedActorSaveBlob& blob,
     const std::string& currentWorldId,
     std::vector<EntityHandle>& outHandles);
+
+// Main thread. Walks live anonymous animals. Clears herds and keeps capacity.
+void captureAnonymousHerds(const std::string& worldId, WorldSaveBlob& out);
+
+// Main thread. Fills worldId, versions, config, harvest records, scarce cells,
+// and herds into the caller blob. If no world is loaded, config is left default.
+void captureWorldSave(const std::string& worldId, WorldSaveBlob& out);
+
+// Main thread, after restoreTrackedActors. Appends to inOutHandles.
+// Empty blob.worldId or a mismatch with currentWorldId restores nothing.
+void restoreAnonymousHerds(const WorldSaveBlob& blob,
+    const std::string& currentWorldId,
+    std::vector<EntityHandle>& inOutHandles);
+
+// Main thread. Reuses the caller blob. Walks the player pack and living
+// tracked inventories. Anonymous creatures, dead tracked records, and
+// container inventories are omitted.
+void captureInventories(const std::string& worldId, uint32_t playerInventoryIndex,
+    InventorySaveBlob& out);
+
+// Main thread, after restoreTrackedActors. Empty blob.worldId or a mismatch
+// with currentWorldId restores nothing.
+void restoreTrackedInventories(const InventorySaveBlob& blob,
+    const std::string& currentWorldId);
+
+// Main thread, after Player::initializeInventory. Empty worldId, mismatch, or
+// hasPlayer == 0 leaves the starter seed.
+void restorePlayerInventory(const InventorySaveBlob& blob,
+    const std::string& currentWorldId, uint32_t playerInventoryIndex);
+
+// Main thread. Reuses the caller blob. Living tracked actors and the live
+// player. Dead tracked records and anonymous herds are omitted.
+void captureHealth(const std::string& worldId, HealthSaveBlob& out);
+
+// Main thread, after restoreTrackedActors. Empty blob.worldId or a mismatch
+// with currentWorldId restores nothing. Missing or dead actors are skipped.
+void restoreTrackedHealth(const HealthSaveBlob& blob,
+    const std::string& currentWorldId);
+
+// Main thread, after Player construct. hasPlayer == 1 writes player health.
+// worldId mismatch still applies.
+void restorePlayerHealth(const HealthSaveBlob& blob, EntityHandle playerHandle);
 
 }
 

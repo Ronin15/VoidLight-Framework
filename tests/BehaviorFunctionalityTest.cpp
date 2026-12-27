@@ -20,6 +20,10 @@
 #include "ai/BehaviorExecutors.hpp"
 #include "ai/EnvironmentModifiers.hpp"
 #include "ai/KinFollow.hpp"
+#include "ai/CreatureNeed.hpp"
+#include "ai/RoleSchedule.hpp"
+#include "ai/SeasonHerd.hpp"
+#include "managers/Season.hpp"
 #include "core/ThreadSystem.hpp"
 #include "controllers/world/HarvestController.hpp"
 #include "entities/Player.hpp"
@@ -41,6 +45,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <vector>
 #include <thread>
@@ -7281,6 +7286,38 @@ struct RoleScheduleFixture : ForageTestFixture {
         return static_cast<BehaviorType>(
             EntityDataManager::Instance().getCharacterDataByIndex(indexOf(handle)).homeRole);
     }
+
+    static void setWeatherAndPublish(WeatherType weather) {
+        AIManager::Instance().setCurrentWeather(weather);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+
+    static float nearestShelterDistance(const Vector2D& position) {
+        const auto walkables = AIManager::Instance().getPublishedShelterWalkables();
+        BOOST_REQUIRE(!walkables.empty());
+        float best = std::numeric_limits<float>::max();
+        for (const Vector2D& point : walkables) {
+            best = std::min(best, Vector2D::distance(position, point));
+        }
+        return best;
+    }
+
+    static Vector2D nearestSettlementCenter(const Vector2D& position) {
+        const auto centers = AIManager::Instance().getPublishedSettlementCenters();
+        BOOST_REQUIRE(!centers.empty());
+        Vector2D best = centers[0].center;
+        float bestDistSq = Vector2D::distanceSquared(position, best);
+        uint32_t bestId = centers[0].id;
+        for (size_t i = 1; i < centers.size(); ++i) {
+            const float distSq = Vector2D::distanceSquared(position, centers[i].center);
+            if (distSq < bestDistSq || (distSq == bestDistSq && centers[i].id < bestId)) {
+                bestDistSq = distSq;
+                bestId = centers[i].id;
+                best = centers[i].center;
+            }
+        }
+        return best;
+    }
 };
 
 BOOST_FIXTURE_TEST_SUITE(RoleScheduleTests, RoleScheduleFixture)
@@ -7508,6 +7545,12 @@ BOOST_AUTO_TEST_CASE(RoleScheduleMissingTableKeepsAssignedRole) {
     BOOST_CHECK(!guardClass->hasSchedule);
     BOOST_CHECK(!villagerClass->hasSchedule);
     BOOST_CHECK(merchantClass->hasSchedule);
+    BOOST_CHECK(!guardClass->hasWeatherColumn);
+    BOOST_CHECK(merchantClass->hasWeatherColumn);
+    BOOST_CHECK(merchantClass->scheduleByWeather[static_cast<size_t>(WeatherType::Stormy)] ==
+        Behaviors::ScheduleWeatherBias::Shelter);
+    BOOST_CHECK(merchantClass->scheduleByWeather[static_cast<size_t>(WeatherType::Snowy)] ==
+        Behaviors::ScheduleWeatherBias::Shelter);
 
     const Vector2D home(600.0f, 600.0f);
     const EntityHandle villager = createCivilian(home, "Villager");
@@ -7520,6 +7563,228 @@ BOOST_AUTO_TEST_CASE(RoleScheduleMissingTableKeepsAssignedRole) {
     }
     BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
     BOOST_CHECK(behaviorOf(guard) == BehaviorType::Guard);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleStormMovesScheduledMerchant) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "GeneralMerchant");
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Clear);
+    step(home);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    const Vector2D start = positionOf(merchant);
+    const float startShelter = nearestShelterDistance(start);
+
+    setWeatherAndPublish(WeatherType::Stormy);
+    bool moved = false;
+    bool closed = false;
+    for (int i = 0; i < 200; ++i) {
+        step(home);
+        if (Vector2D::distance(positionOf(merchant), start) > 0.5f) {
+            moved = true;
+        }
+        if (nearestShelterDistance(positionOf(merchant)) < startShelter) {
+            closed = true;
+        }
+        if (moved && closed) {
+            break;
+        }
+    }
+    BOOST_CHECK(moved);
+    BOOST_CHECK(closed);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK(homeRoleOf(merchant) == BehaviorType::Idle);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleSnowMovesScheduledMerchant) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "GeneralMerchant");
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Clear);
+    step(home);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    const Vector2D start = positionOf(merchant);
+    const float startShelter = nearestShelterDistance(start);
+
+    setWeatherAndPublish(WeatherType::Snowy);
+    bool moved = false;
+    bool closed = false;
+    for (int i = 0; i < 200; ++i) {
+        step(home);
+        if (Vector2D::distance(positionOf(merchant), start) > 0.5f) {
+            moved = true;
+        }
+        if (nearestShelterDistance(positionOf(merchant)) < startShelter) {
+            closed = true;
+        }
+        if (moved && closed) {
+            break;
+        }
+    }
+    BOOST_CHECK(moved);
+    BOOST_CHECK(closed);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK(homeRoleOf(merchant) == BehaviorType::Idle);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleRainDoesNotShelter) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "GeneralMerchant");
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Clear);
+    step(home);
+    BOOST_REQUIRE(behaviorOf(merchant) == BehaviorType::Idle);
+    const Vector2D start = positionOf(merchant);
+
+    setWeatherAndPublish(WeatherType::Rainy);
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+    }
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK(homeRoleOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(merchant), start), 32.0f);
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(merchant), needOf(merchant).home), 64.0f);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleMissingWeatherColumnIgnoresStorm) {
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle merchant = createCivilian(home, "GeneralMerchant");
+    const EntityHandle villager = createCivilian(home + Vector2D(40.0f, 0.0f), "Villager");
+    const EntityHandle guard =
+        EntityDataManager::Instance().createNPCWithRaceClass(home + Vector2D(80.0f, 0.0f),
+            "Human", "Guard");
+    BOOST_REQUIRE(guard.isValid());
+
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Stormy);
+    const Vector2D guardStart = positionOf(guard);
+    const float guardStartShelter = nearestShelterDistance(guardStart);
+    const float merchantStartShelter = nearestShelterDistance(positionOf(merchant));
+    bool merchantClosed = false;
+    for (int i = 0; i < 80; ++i) {
+        step(home);
+        if (nearestShelterDistance(positionOf(merchant)) < merchantStartShelter) {
+            merchantClosed = true;
+        }
+    }
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
+    BOOST_CHECK(behaviorOf(guard) == BehaviorType::Guard);
+    BOOST_CHECK(behaviorOf(merchant) == BehaviorType::Idle);
+    BOOST_CHECK(merchantClosed);
+    BOOST_CHECK(!Behaviors::scheduleShelterOwns(indexOf(villager), WeatherType::Stormy));
+    BOOST_CHECK(!Behaviors::scheduleShelterOwns(indexOf(guard), WeatherType::Stormy));
+    BOOST_CHECK(Behaviors::scheduleShelterOwns(indexOf(merchant), WeatherType::Stormy));
+    BOOST_CHECK_LE(Vector2D::distance(positionOf(guard), guardStart), 32.0f);
+    BOOST_CHECK_GE(nearestShelterDistance(positionOf(guard)), guardStartShelter);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleHungerBeatsShelter) {
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    createNode(home + Vector2D(150.0f, 0.0f));
+    createNode(home + Vector2D(-300.0f, 0.0f));
+
+    const EntityHandle farmer = createCivilian(home, "Farmer");
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Stormy);
+    step(home);
+    BOOST_REQUIRE(behaviorOf(farmer) == BehaviorType::Wander);
+
+    EntityDataManager::Instance().setNpcNeedPressure(indexOf(farmer), 0.7f);
+    bool foraging = false;
+    for (int i = 0; i < 16; ++i) {
+        step(home);
+        if (behaviorOf(farmer) == BehaviorType::Forage) {
+            foraging = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(foraging);
+
+    for (int i = 0; i < 8; ++i) {
+        step(home);
+        BOOST_CHECK(behaviorOf(farmer) == BehaviorType::Forage);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleCoarseShelterDoesNotPath) {
+    const Vector2D activeHome(600.0f, 600.0f);
+    const Vector2D coarseHome(1800.0f, 1800.0f);
+    const EntityHandle activeMerchant = createCivilian(activeHome, "GeneralMerchant");
+    ActorIdentitySpec identity{};
+    const EntityHandle coarseMerchant = EntityDataManager::Instance().createNPCWithRaceClass(
+        coarseHome, "Human", "GeneralMerchant", Sex::Unknown, 0xFF, identity);
+    BOOST_REQUIRE(coarseMerchant.isValid());
+    BOOST_REQUIRE(EntityDataManager::Instance().hasNpcNeed(indexOf(coarseMerchant)));
+
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Stormy);
+    const Vector2D activeRef(500.0f, 500.0f);
+    const Vector2D settlement = nearestSettlementCenter(coarseHome);
+    const float coarseStart = Vector2D::distance(positionOf(coarseMerchant), settlement);
+
+    bool closed = false;
+    for (int i = 0; i < 200; ++i) {
+        step(activeRef);
+        const PathData& path = EntityDataManager::Instance().getPathData(indexOf(coarseMerchant));
+        BOOST_CHECK(!path.hasPath || path.pathLength == 0);
+        if (Vector2D::distance(positionOf(coarseMerchant), settlement) < coarseStart) {
+            closed = true;
+            break;
+        }
+    }
+    BOOST_CHECK(closed);
+    BOOST_CHECK(behaviorOf(activeMerchant) == BehaviorType::Idle);
+    BOOST_CHECK(behaviorOf(coarseMerchant) == BehaviorType::Idle);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleCoarseHungerBeatsShelter) {
+    clearGeneratedHarvestables();
+    const Vector2D coarseHome(1800.0f, 1800.0f);
+    createNode(coarseHome + Vector2D(150.0f, 0.0f));
+    createNode(coarseHome + Vector2D(-300.0f, 0.0f));
+
+    ActorIdentitySpec identity{};
+    const EntityHandle coarseMerchant = EntityDataManager::Instance().createNPCWithRaceClass(
+        coarseHome, "Human", "GeneralMerchant", Sex::Unknown, 0xFF, identity);
+    BOOST_REQUIRE(coarseMerchant.isValid());
+    BOOST_REQUIRE(EntityDataManager::Instance().hasNpcNeed(indexOf(coarseMerchant)));
+
+    setHourAndPublish(12.0f);
+    setWeatherAndPublish(WeatherType::Stormy);
+    const Vector2D activeRef(500.0f, 500.0f);
+    step(activeRef);
+    BOOST_REQUIRE(behaviorOf(coarseMerchant) == BehaviorType::Idle);
+
+    EntityDataManager::Instance().setNpcNeedPressure(indexOf(coarseMerchant), 0.7f);
+    BOOST_REQUIRE_GE(needOf(coarseMerchant).pressure, Behaviors::FORAGE_ENTER_THRESHOLD);
+    BOOST_REQUIRE(behaviorOf(coarseMerchant) == BehaviorType::Idle);
+    const Vector2D start = positionOf(coarseMerchant);
+    const Vector2D settlement = nearestSettlementCenter(start);
+    const float startSettlement = Vector2D::distance(start, settlement);
+
+    // Coarse visit still sees Idle after the selector enqueues Forage. Live
+    // hunger must keep that visit off the shelter settlement walk.
+    step(activeRef);
+    BOOST_REQUIRE(Behaviors::hungerOwnsMotive(indexOf(coarseMerchant)));
+    BOOST_CHECK(behaviorOf(coarseMerchant) == BehaviorType::Idle ||
+        behaviorOf(coarseMerchant) == BehaviorType::Forage);
+    BOOST_CHECK_GE(Vector2D::distance(positionOf(coarseMerchant), settlement),
+        startSettlement - 1.0f);
+    BOOST_CHECK_LT(Vector2D::distance(positionOf(coarseMerchant), start), 8.0f);
+
+    for (int i = 0; i < 8; ++i) {
+        step(activeRef);
+        if (!Behaviors::hungerOwnsMotive(indexOf(coarseMerchant))) {
+            break;
+        }
+        BOOST_CHECK(behaviorOf(coarseMerchant) == BehaviorType::Idle ||
+            behaviorOf(coarseMerchant) == BehaviorType::Forage);
+        if (behaviorOf(coarseMerchant) == BehaviorType::Idle) {
+            BOOST_CHECK_GE(Vector2D::distance(positionOf(coarseMerchant), settlement),
+                startSettlement - 1.0f);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
@@ -7617,6 +7882,80 @@ BOOST_AUTO_TEST_CASE(RoleScheduleScarcityBeatsNightSchedule) {
         step(coarseRef);
     }
     BOOST_CHECK_LT(Vector2D::distance(positionOf(farmer), needOf(farmer).home), startToHome);
+}
+
+BOOST_AUTO_TEST_CASE(RoleScheduleScarcityHoldBeatsShelter) {
+    VoidLight::HarvestRespawn::clear();
+    clearGeneratedHarvestables();
+    const Vector2D home(600.0f, 600.0f);
+    const EntityHandle homeA = createNode(home);
+    createNode(home + Vector2D(40.0f, 0.0f));
+    // Closer than the generated settlement so scarcity holds on the cluster,
+    // and far enough that a shelter walk would leave that hold for the settlement.
+    const Vector2D stockedA(600.0f, 1200.0f);
+    const Vector2D stockedB(640.0f, 1200.0f);
+    createNode(stockedA);
+    createNode(stockedB);
+
+    ActorIdentitySpec identity{};
+    const EntityHandle merchant = EntityDataManager::Instance().createNPCWithRaceClass(
+        home, "Human", "GeneralMerchant", Sex::Unknown, 0xFF, identity);
+    BOOST_REQUIRE(merchant.isValid());
+    BOOST_REQUIRE(EntityDataManager::Instance().hasNpcNeed(indexOf(merchant)));
+    BOOST_REQUIRE(
+        EntityDataManager::Instance().getCharacterDataByIndex(indexOf(merchant)).isMerchant());
+    depletePlayer(homeA);
+    const Vector2D coarseRef(2400.0f, 400.0f);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 1u);
+    const Vector2D goal = needOf(merchant).scarcityGoal;
+
+    bool arrived = false;
+    for (int i = 0; i < 400; ++i) {
+        step(coarseRef);
+        if (Vector2D::distance(positionOf(merchant), goal) <= 48.0f) {
+            arrived = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(arrived);
+    step(coarseRef);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalActive, 0u);
+    BOOST_REQUIRE_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+    BOOST_REQUIRE(Behaviors::scarcityOwnsMotive(indexOf(merchant)));
+
+    const Vector2D hold = positionOf(merchant);
+    const auto settlements = AIManager::Instance().getPublishedSettlementCenters();
+    BOOST_REQUIRE(!settlements.empty());
+    Vector2D nearestSettlement = settlements[0].center;
+    float bestDistSq = Vector2D::distanceSquared(hold, nearestSettlement);
+    for (size_t i = 1; i < settlements.size(); ++i) {
+        const float distSq = Vector2D::distanceSquared(hold, settlements[i].center);
+        if (distSq < bestDistSq) {
+            bestDistSq = distSq;
+            nearestSettlement = settlements[i].center;
+        }
+    }
+    BOOST_REQUIRE_GT(Vector2D::distance(hold, nearestSettlement), 48.0f);
+
+    AIManager::Instance().setCurrentWeather(WeatherType::Stormy);
+    AIManager::Instance().publishCoarseFrameCaches();
+    for (int i = 0; i < 40; ++i) {
+        step(coarseRef);
+        BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+        BOOST_CHECK(Behaviors::scarcityOwnsMotive(indexOf(merchant)));
+        BOOST_CHECK_LE(Vector2D::distance(positionOf(merchant), goal), 48.0f);
+        BOOST_CHECK_LT(Vector2D::distance(positionOf(merchant), hold), 8.0f);
+    }
+
+    AIManager::Instance().setCurrentWeather(WeatherType::Snowy);
+    AIManager::Instance().publishCoarseFrameCaches();
+    for (int i = 0; i < 20; ++i) {
+        step(coarseRef);
+        BOOST_CHECK_EQUAL(needOf(merchant).scarcityGoalHeld, 1u);
+        BOOST_CHECK_LE(Vector2D::distance(positionOf(merchant), goal), 48.0f);
+        BOOST_CHECK_LT(Vector2D::distance(positionOf(merchant), hold), 8.0f);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
@@ -7907,6 +8246,413 @@ BOOST_AUTO_TEST_CASE(KinFollowAnonymousHibernatedPupStaysPut) {
     BOOST_CHECK(edm.getHotDataByIndex(indexOf(pup)).tier == SimulationTier::Hibernated);
     BOOST_CHECK_CLOSE(positionOf(pup).getX(), start.getX(), 0.01f);
     BOOST_CHECK_CLOSE(positionOf(pup).getY(), start.getY(), 0.01f);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// Slice 32: seasonal herds. Adult and Alpha shift home; Pup keeps following.
+struct SeasonHerdFixture : RoleScheduleFixture {
+    SeasonHerdFixture() {
+        playerEntity->setPosition(Vector2D(1800.0f, 1800.0f));
+        AIManager::Instance().setPlayerHandle(playerEntity->getHandle());
+        GameTimeManager::Instance().setGameDay(1);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+
+    ~SeasonHerdFixture() {
+        GameTimeManager::Instance().setGameDay(1);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+
+    static void setDayAndPublish(int day) {
+        GameTimeManager::Instance().setGameDay(day);
+        AIManager::Instance().publishCoarseFrameCaches();
+    }
+
+    static Vector2D wanderHomeAnchor(EntityHandle handle) {
+        auto& edm = EntityDataManager::Instance();
+        const auto ref = edm.getBehaviorConfigRef(indexOf(handle));
+        BOOST_REQUIRE(ref.type == BehaviorType::Wander);
+        return edm.getWanderState(ref.index).homeAnchor;
+    }
+
+    static Vector2D guardAssignedPosition(EntityHandle handle) {
+        auto& edm = EntityDataManager::Instance();
+        const auto ref = edm.getBehaviorConfigRef(indexOf(handle));
+        BOOST_REQUIRE(ref.type == BehaviorType::Guard);
+        return edm.getGuardState(ref.index).assignedPosition;
+    }
+
+    static EntityHandle lastTargetOf(EntityHandle handle) {
+        return EntityDataManager::Instance().getMemoryData(indexOf(handle)).lastTarget;
+    }
+
+    static void pinStill(EntityHandle handle) {
+        auto& edm = EntityDataManager::Instance();
+        const size_t index = indexOf(handle);
+        edm.getCharacterDataByIndex(index).moveSpeed = 0.0f;
+        if (edm.hasBehaviorData(index)) {
+            edm.getBehaviorData(index).moveSpeed = 0.0f;
+        }
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(SeasonHerdTests, SeasonHerdFixture)
+
+BOOST_AUTO_TEST_CASE(SeasonHerdPublishCopiesClockSeason) {
+    auto& ai = AIManager::Instance();
+    GameTimeManager::Instance().setGameDay(31);
+    ai.publishCoarseFrameCaches();
+    BOOST_CHECK(ai.getPublishedSeason() == Season::Summer);
+
+    const EnvironmentSnapshot& snap = ai.getEnvironmentSnapshot();
+    BOOST_CHECK_GT(snap.detectionScale, 0.0f);
+    BOOST_CHECK_GT(snap.moveSpeedScale, 0.0f);
+    BOOST_CHECK_GT(snap.cautionScale, 0.0f);
+    (void)snap.period;
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdAdultRowLoaded) {
+    const AnimalRoleInfo* adult = EntityDataManager::Instance().getAnimalRoleInfo("Adult");
+    BOOST_REQUIRE(adult != nullptr);
+    BOOST_CHECK(adult->hasSeasonRow);
+    BOOST_CHECK_CLOSE(adult->seasonHomeOffset[static_cast<size_t>(Season::Summer)].getX(), 256.0f,
+        0.01f);
+    BOOST_CHECK_CLOSE(adult->seasonHomeOffset[static_cast<size_t>(Season::Summer)].getY(), 0.0f,
+        0.01f);
+    BOOST_CHECK_CLOSE(adult->seasonHomeOffset[static_cast<size_t>(Season::Winter)].getX(), -256.0f,
+        0.01f);
+    BOOST_CHECK_CLOSE(adult->seasonHomeOffset[static_cast<size_t>(Season::Winter)].getY(), 0.0f,
+        0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdPupHasNoRow) {
+    const AnimalRoleInfo* pup = EntityDataManager::Instance().getAnimalRoleInfo("Pup");
+    BOOST_REQUIRE(pup != nullptr);
+    BOOST_CHECK(!pup->hasSeasonRow);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdSpringLeavesAdultWander) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D spawn(600.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(spawn, "Deer", "Adult");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(behaviorOf(adult) == BehaviorType::Wander);
+
+    setDayAndPublish(1);
+    for (int i = 0; i < 16; ++i) {
+        step(spawn);
+    }
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(adult), Season::Spring));
+    BOOST_CHECK(behaviorOf(adult) == BehaviorType::Wander);
+    BOOST_CHECK_GE(Vector2D::distance(positionOf(adult), Vector2D(856.0f, 600.0f)), 48.0f);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdSummerMovesAdultWander) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D spawn(600.0f, 600.0f);
+    const Vector2D summerHome(856.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(spawn, "Deer", "Adult");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(behaviorOf(adult) == BehaviorType::Wander);
+
+    setDayAndPublish(31);
+    const float startDistance = Vector2D::distance(positionOf(adult), summerHome);
+    BOOST_CHECK_CLOSE(startDistance, 256.0f, 0.1f);
+
+    bool closed = false;
+    for (int i = 0; i < 200 && !closed; ++i) {
+        step(spawn);
+        closed = Vector2D::distance(positionOf(adult), summerHome) < startDistance;
+    }
+    BOOST_CHECK(closed);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getY(), spawn.getY(), 0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdSummerMovesAlphaGuardHome) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D spawn(600.0f, 600.0f);
+    const Vector2D summerHome(856.0f, 600.0f);
+    const EntityHandle alpha = edm.createAnimal(spawn, "Deer", "Alpha");
+    BOOST_REQUIRE(alpha.isValid());
+    BOOST_REQUIRE(behaviorOf(alpha) == BehaviorType::Guard);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getY(), spawn.getY(), 0.01f);
+
+    setDayAndPublish(31);
+    const float startDistance = Vector2D::distance(positionOf(alpha), summerHome);
+
+    bool closed = false;
+    for (int i = 0; i < 200 && !closed; ++i) {
+        step(spawn);
+        closed = Vector2D::distance(positionOf(alpha), summerHome) < startDistance;
+    }
+    BOOST_CHECK(closed);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getY(), spawn.getY(), 0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdPupNoRowDoesNotTakeAdultOffset) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D adultSpawn(600.0f, 600.0f);
+    const Vector2D pupSpawn(600.0f, 1200.0f);
+    const Vector2D adultSummerHome(856.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(adultSpawn, "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(pupSpawn, "Deer", "Pup");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+    BOOST_CHECK_GT(Vector2D::distance(pupSpawn, adultSpawn), Behaviors::KIN_FOLLOW_BIND_RADIUS);
+
+    setDayAndPublish(31);
+    bool pupWandered = false;
+    for (int i = 0; i < 24; ++i) {
+        step(adultSpawn);
+        if (behaviorOf(pup) == BehaviorType::Wander) {
+            pupWandered = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(pupWandered);
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(pup), Season::Summer));
+
+    const float adultStart = Vector2D::distance(positionOf(adult), adultSummerHome);
+    bool adultClosed = false;
+    for (int i = 0; i < 200 && !adultClosed; ++i) {
+        step(adultSpawn);
+        adultClosed = Vector2D::distance(positionOf(adult), adultSummerHome) < adultStart;
+    }
+    BOOST_CHECK(adultClosed);
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(pup), Season::Summer));
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdPupStillFollowsMovedAdult) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D adultSpawn(600.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(adultSpawn, "Deer", "Adult");
+    const EntityHandle pup = edm.createAnimal(adultSpawn + Vector2D(40.0f, 0.0f), "Deer", "Pup");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(pup.isValid());
+
+    setDayAndPublish(31);
+    step(adultSpawn);
+    BOOST_REQUIRE(behaviorOf(pup) == BehaviorType::Follow);
+    BOOST_REQUIRE(lastTargetOf(pup) == adult);
+
+    const Vector2D summerHome(856.0f, 600.0f);
+    bool adultArrived = false;
+    int postArrivalSteps = 0;
+    for (int i = 0; i < 400; ++i) {
+        step(adultSpawn);
+        BOOST_CHECK(behaviorOf(pup) == BehaviorType::Follow);
+        BOOST_CHECK(lastTargetOf(pup) == adult);
+        BOOST_CHECK(homeRoleOf(pup) == BehaviorType::Follow);
+        BOOST_CHECK_LE(Vector2D::distance(positionOf(pup), positionOf(adult)),
+            Behaviors::KIN_FOLLOW_BIND_RADIUS);
+        if (Vector2D::distance(positionOf(adult), summerHome) <=
+            Behaviors::SEASON_HERD_ARRIVAL_RADIUS) {
+            adultArrived = true;
+        }
+        if (adultArrived) {
+            ++postArrivalSteps;
+            if (postArrivalSteps >= 80) {
+                break;
+            }
+        }
+    }
+    BOOST_CHECK(adultArrived);
+    BOOST_CHECK_GE(postArrivalSteps, 80);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdHumanoidWanderUnchanged) {
+    const Vector2D spawn(600.0f, 600.0f);
+    const EntityHandle villager = createCivilian(spawn, "Villager");
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Wander);
+    EntityDataManager::Instance().setNpcNeedPressure(indexOf(villager), 0.0f);
+
+    setDayAndPublish(31);
+    step(spawn);
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(villager), Season::Summer));
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdHuntStillOutranks) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D wolfSpawn(600.0f, 600.0f);
+    const Vector2D deerSpawn(520.0f, 600.0f);
+    const Vector2D wolfSummerHome(856.0f, 600.0f);
+    const EntityHandle wolf = edm.createAnimal(wolfSpawn, "Wolf", "Adult");
+    const EntityHandle deer = edm.createAnimal(deerSpawn, "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    BOOST_REQUIRE(edm.hasNpcNeed(indexOf(wolf)));
+    pinStill(deer);
+    edm.setNpcNeedPressure(indexOf(wolf), 1.0f);
+
+    setDayAndPublish(31);
+    const float startDeer = Vector2D::distance(positionOf(wolf), positionOf(deer));
+    BOOST_REQUIRE_LE(startDeer, Behaviors::HOSTILE_ENGAGE_RANGE);
+
+    bool closedOnDeer = false;
+    for (int i = 0; i < 80 && !closedOnDeer; ++i) {
+        step(wolfSpawn);
+        closedOnDeer = Vector2D::distance(positionOf(wolf), positionOf(deer)) < startDeer;
+    }
+    BOOST_CHECK(closedOnDeer);
+    BOOST_CHECK_GT(Vector2D::distance(positionOf(wolf), wolfSummerHome),
+        Vector2D::distance(wolfSpawn, wolfSummerHome) - 1.0f);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdCoarseAdultMovesWithoutPath) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D spawn(600.0f, 600.0f);
+    const Vector2D summerHome(856.0f, 600.0f);
+    const EntityHandle adult = edm.createAnimal(spawn, "Deer", "Adult");
+    BOOST_REQUIRE(adult.isValid());
+
+    setDayAndPublish(31);
+    const Vector2D coarseRef(600.0f, 2400.0f);
+    step(coarseRef);
+    BOOST_CHECK(edm.getHotDataByIndex(indexOf(adult)).tier == SimulationTier::Background);
+
+    const float startDistance = Vector2D::distance(positionOf(adult), summerHome);
+    bool closed = false;
+    for (int i = 0; i < 80 && !closed; ++i) {
+        step(coarseRef);
+        const PathData& path = edm.getPathData(indexOf(adult));
+        BOOST_CHECK(!path.hasPath || path.pathLength == 0);
+        BOOST_CHECK_EQUAL(path.pathRequestPending.load(), 0);
+        closed = Vector2D::distance(positionOf(adult), summerHome) < startDistance;
+    }
+    BOOST_CHECK(closed);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdCoarseMissingRowCoasts) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D pupSpawn(600.0f, 600.0f);
+    const EntityHandle pup = edm.createAnimal(pupSpawn, "Deer", "Pup");
+    BOOST_REQUIRE(pup.isValid());
+
+    setDayAndPublish(31);
+    const Vector2D coarseRef(600.0f, 2400.0f);
+    bool wandered = false;
+    for (int i = 0; i < 24; ++i) {
+        step(coarseRef);
+        if (behaviorOf(pup) == BehaviorType::Wander) {
+            wandered = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(wandered);
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(pup), Season::Summer));
+    const PathData& path = edm.getPathData(indexOf(pup));
+    BOOST_CHECK(!path.hasPath || path.pathLength == 0);
+    BOOST_CHECK_EQUAL(path.pathRequestPending.load(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdSummerRestoreKeepsUnoffsetHome) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D spawn(600.0f, 600.0f);
+    const Vector2D summerHome(856.0f, 600.0f);
+
+    // Live restore recreates the animal at the saved pose while the clock is
+    // still the pre-restore season, then restores the clock.
+    const EntityHandle restored = edm.createAnimal(summerHome, "Deer", "Adult");
+    BOOST_REQUIRE(restored.isValid());
+    BOOST_REQUIRE(behaviorOf(restored) == BehaviorType::Wander);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(restored).getX(), summerHome.getX(), 0.01f);
+
+    setDayAndPublish(31);
+    Behaviors::restoreSeasonHerdHome(indexOf(restored), Season::Summer);
+
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(restored).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(restored).getY(), spawn.getY(), 0.01f);
+
+    Vector2D liveHome{};
+    BOOST_REQUIRE(Behaviors::trySeasonHerdHome(indexOf(restored), Season::Summer, liveHome));
+    BOOST_CHECK_CLOSE(liveHome.getX(), summerHome.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(liveHome.getY(), summerHome.getY(), 0.01f);
+
+    const Vector2D doubledHome(1112.0f, 600.0f);
+    for (int i = 0; i < 24; ++i) {
+        step(summerHome);
+        BOOST_CHECK_LT(Vector2D::distance(positionOf(restored), summerHome),
+            Vector2D::distance(positionOf(restored), doubledHome));
+    }
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(restored).getX(), spawn.getX(), 0.01f);
+
+    setDayAndPublish(1);
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(restored), Season::Spring));
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(restored).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(restored).getY(), spawn.getY(), 0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdSummerHomeRoleReinitKeepsAnchor) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D spawn(600.0f, 600.0f);
+    const Vector2D summerHome(856.0f, 600.0f);
+    const Vector2D fled(980.0f, 720.0f);
+    const EntityHandle adult = edm.createAnimal(spawn, "Deer", "Adult");
+    const EntityHandle alpha = edm.createAnimal(spawn + Vector2D(0.0f, 80.0f), "Deer", "Alpha");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(alpha.isValid());
+    BOOST_REQUIRE(behaviorOf(adult) == BehaviorType::Wander);
+    BOOST_REQUIRE(behaviorOf(alpha) == BehaviorType::Guard);
+
+    setDayAndPublish(31);
+    setPosition(adult, fled);
+    setPosition(alpha, fled + Vector2D(0.0f, 40.0f));
+
+    Behaviors::switchBehavior(indexOf(adult), BehaviorType::Flee);
+    Behaviors::switchBehavior(indexOf(alpha), BehaviorType::Flee);
+    step(spawn);
+    BOOST_REQUIRE(behaviorOf(adult) == BehaviorType::Flee);
+    BOOST_REQUIRE(behaviorOf(alpha) == BehaviorType::Flee);
+
+    Behaviors::restoreHomeRole(indexOf(adult));
+    Behaviors::restoreHomeRole(indexOf(alpha));
+    step(spawn);
+    BOOST_REQUIRE(behaviorOf(adult) == BehaviorType::Wander);
+    BOOST_REQUIRE(behaviorOf(alpha) == BehaviorType::Guard);
+
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getY(), spawn.getY(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getX(), spawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getY(), spawn.getY() + 80.0f, 0.01f);
+
+    Vector2D adultHome{};
+    Vector2D alphaHome{};
+    BOOST_REQUIRE(Behaviors::trySeasonHerdHome(indexOf(adult), Season::Summer, adultHome));
+    BOOST_REQUIRE(Behaviors::trySeasonHerdHome(indexOf(alpha), Season::Summer, alphaHome));
+    BOOST_CHECK_CLOSE(adultHome.getX(), summerHome.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(adultHome.getY(), summerHome.getY(), 0.01f);
+    BOOST_CHECK_CLOSE(alphaHome.getX(), summerHome.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(alphaHome.getY(), summerHome.getY() + 80.0f, 0.01f);
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdSpringReturnRestoresSpawnHome) {
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D adultSpawn(600.0f, 600.0f);
+    const Vector2D alphaSpawn(600.0f, 680.0f);
+    const EntityHandle adult = edm.createAnimal(adultSpawn, "Deer", "Adult");
+    const EntityHandle alpha = edm.createAnimal(alphaSpawn, "Deer", "Alpha");
+    BOOST_REQUIRE(adult.isValid());
+    BOOST_REQUIRE(alpha.isValid());
+
+    setDayAndPublish(31);
+    for (int i = 0; i < 40; ++i) {
+        step(adultSpawn);
+    }
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getX(), adultSpawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getX(), alphaSpawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getY(), alphaSpawn.getY(), 0.01f);
+
+    setDayAndPublish(1);
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(adult), Season::Spring));
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(indexOf(alpha), Season::Spring));
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getX(), adultSpawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getY(), adultSpawn.getY(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getX(), alphaSpawn.getX(), 0.01f);
+    BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getY(), alphaSpawn.getY(), 0.01f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -7,6 +7,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "ai/BehaviorExecutors.hpp"
+#include "ai/SeasonHerd.hpp"
 #include "core/ThreadSystem.hpp"
 #include "core/WorkerBudget.hpp"
 #include "managers/AIManager.hpp"
@@ -17,6 +18,7 @@
 #include "managers/GameTimeManager.hpp"
 #include "managers/PathfinderManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
+#include "managers/Season.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include "world/HarvestCommit.hpp"
 #include "world/NpcSpawn.hpp"
@@ -2334,6 +2336,111 @@ BOOST_AUTO_TEST_CASE(TestTwoCoarseHungryWolvesConsumeOneDeerDeath) {
     for (const EntityHandle& guard : guards) {
         edm->destroyEntity(guard);
     }
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_FIXTURE_TEST_SUITE(SeasonHerdTests, BackgroundSimManagerTestFixture)
+
+BOOST_AUTO_TEST_CASE(SeasonHerdCoarseAdultMovesWithoutPath) {
+    initEncounterManagers();
+    GameTimeManager::Instance().setGameDay(31);
+
+    const Vector2D spawn(1500.0f, 0.0f);
+    const Vector2D summerHome(1756.0f, 0.0f);
+    ActorIdentitySpec adultSpec{};
+    EntityHandle adult = edm->createAnimal(spawn, "Deer", "Adult", Sex::Unknown, 0xFF, adultSpec);
+    BOOST_REQUIRE(adult.isValid());
+    const size_t adultIdx = edm->getIndex(adult);
+    BOOST_REQUIRE(edm->isTrackedActor(adultIdx));
+
+    forceFarTiers(*bgsm);
+    AIManager::Instance().publishCoarseFrameCaches();
+    BOOST_CHECK(AIManager::Instance().getPublishedSeason() == Season::Summer);
+
+    const float startDist = Vector2D::distance(edm->getTransform(adult).position, summerHome);
+    bool closed = false;
+    for (int i = 0; i < 8 && !closed; ++i) {
+        runFarSecond(*bgsm);
+        BOOST_CHECK(!edm->getPathData(adultIdx).hasPath);
+        BOOST_CHECK_EQUAL(edm->getPathData(adultIdx).pathRequestPending.load(), 0);
+        closed = Vector2D::distance(edm->getTransform(adult).position, summerHome) < startDist;
+    }
+    BOOST_CHECK(closed);
+
+    GameTimeManager::Instance().setGameDay(1);
+    cleanEncounterManagers();
+    edm->destroyEntity(adult);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdCoarseMissingRowCoasts) {
+    initEncounterManagers();
+    GameTimeManager::Instance().setGameDay(31);
+
+    const Vector2D pupSpawn(1500.0f, 0.0f);
+    ActorIdentitySpec pupSpec{};
+    EntityHandle pup = edm->createAnimal(pupSpawn, "Deer", "Pup", Sex::Unknown, 0xFF, pupSpec);
+    BOOST_REQUIRE(pup.isValid());
+    const size_t pupIdx = edm->getIndex(pup);
+    BOOST_REQUIRE(edm->isTrackedActor(pupIdx));
+
+    forceFarTiers(*bgsm);
+    bool wandered = false;
+    for (int i = 0; i < 8; ++i) {
+        runFarSecond(*bgsm);
+        if (edm->getBehaviorConfigRef(pupIdx).type == BehaviorType::Wander) {
+            wandered = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(wandered);
+    BOOST_CHECK(!Behaviors::seasonHerdOwns(pupIdx, Season::Summer));
+    BOOST_CHECK(!edm->getPathData(pupIdx).hasPath);
+    BOOST_CHECK_EQUAL(edm->getPathData(pupIdx).pathRequestPending.load(), 0);
+
+    GameTimeManager::Instance().setGameDay(1);
+    cleanEncounterManagers();
+    edm->destroyEntity(pup);
+    edm->processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(SeasonHerdHuntStillOutranks) {
+    initEncounterManagers();
+    GameTimeManager::Instance().setGameDay(31);
+
+    EntityHandle wolf = VoidLight::spawnAnimal(Vector2D(1500.0f, 0.0f), "Wolf", "Adult");
+    EntityHandle deer = edm->createAnimal(Vector2D(1420.0f, 0.0f), "Deer", "Adult");
+    BOOST_REQUIRE(wolf.isValid());
+    BOOST_REQUIRE(deer.isValid());
+    const size_t wolfIdx = edm->getIndex(wolf);
+    const size_t deerIdx = edm->getIndex(deer);
+    BOOST_REQUIRE(edm->hasNpcNeed(wolfIdx));
+    edm->setNpcNeedPressure(wolfIdx, 1.0f);
+    pinMoveSpeed(*edm, deerIdx, 0.0f);
+
+    forceFarTiers(*bgsm);
+    AIManager::Instance().publishCoarseFrameCaches();
+    const float startDist = Vector2D::distance(
+        edm->getTransform(wolf).position, edm->getTransform(deer).position);
+    BOOST_REQUIRE_GT(startDist, 40.0f);
+    BOOST_REQUIRE_LE(startDist, Behaviors::HOSTILE_ENGAGE_RANGE);
+    const float startHome = Vector2D::distance(
+        edm->getTransform(wolf).position, Vector2D(1756.0f, 0.0f));
+
+    runFarSecond(*bgsm);
+
+    const float endDist = Vector2D::distance(
+        edm->getTransform(wolf).position, edm->getTransform(deer).position);
+    BOOST_CHECK_LT(endDist, startDist);
+    BOOST_CHECK_GE(Vector2D::distance(edm->getTransform(wolf).position, Vector2D(1756.0f, 0.0f)),
+        startHome - 1.0f);
+
+    GameTimeManager::Instance().setGameDay(1);
+    cleanEncounterManagers();
+    edm->destroyEntity(wolf);
+    edm->destroyEntity(deer);
     edm->processDestructionQueue();
 }
 

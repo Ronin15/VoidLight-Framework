@@ -6,13 +6,19 @@
 #include "world/WorldPopulation.hpp"
 #include "ai/CreatureNeed.hpp"
 #include "core/Logger.hpp"
+#include "entities/Resource.hpp"
 #include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
+#include "managers/ResourceTemplateManager.hpp"
+#include "managers/WorldManager.hpp"
+#include "world/HarvestRespawn.hpp"
 #include "world/NpcSpawn.hpp"
 #include "world/WorldData.hpp"
 
 #include <algorithm>
+#include <array>
 #include <format>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -168,7 +174,8 @@ bool trySpawnAnimal(std::vector<EntityHandle>& outHandles,
 
 } // namespace
 
-void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>& outHandles) {
+void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>& outHandles,
+    bool matchingWorldRestore) {
     const int height = static_cast<int>(world.grid.size());
     const int width = height > 0 ? static_cast<int>(world.grid[0].size()) : 0;
     if (width <= 0 || height <= 0) {
@@ -176,7 +183,7 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
     }
 
     std::vector<uint8_t> used(static_cast<size_t>(width) * static_cast<size_t>(height), 0);
-    const bool skipTrackedGeneration = !outHandles.empty();
+    const bool skipTrackedGeneration = matchingWorldRestore || !outHandles.empty();
     auto& edm = EntityDataManager::Instance();
 
     uint32_t animalsSpawned = 0;
@@ -303,7 +310,7 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
         }
     }
 
-    if (!speciesIds.empty()) {
+    if (!matchingWorldRestore && !speciesIds.empty()) {
         size_t speciesCursor = 0;
         for (int blockY = 0; blockY < height; blockY += WILDERNESS_BLOCK_TILES) {
             for (int blockX = 0; blockX < width; blockX += WILDERNESS_BLOCK_TILES) {
@@ -400,15 +407,15 @@ void WorldPopulation::populate(const WorldData& world, std::vector<EntityHandle>
         outHandles.size(), wildernessSpawned, animalsSpawned, monstersSpawned, world.worldId));
 }
 
-TrackedActorSaveBlob captureTrackedActors(const std::string& worldId) {
-    TrackedActorSaveBlob blob;
-    blob.worldId = worldId;
+void captureTrackedActors(const std::string& worldId, TrackedActorSaveBlob& out) {
+    out.worldId = worldId;
+    out.records.clear();
 
     auto& edm = EntityDataManager::Instance();
     auto& ai = AIManager::Instance();
     const auto identities = edm.actorIdentitySidecar().dense();
     const auto owners = edm.actorIdentitySidecar().owners();
-    blob.records.reserve(identities.size());
+    out.records.reserve(identities.size());
 
     const EntityHandle player = ai.getPlayerHandle();
     const bool playerLive = player.isValid() && edm.getIndex(player) != SIZE_MAX;
@@ -448,11 +455,11 @@ TrackedActorSaveBlob captureTrackedActors(const std::string& worldId) {
             record.relationScore = ai.getPlayerStanding(player, character.faction);
         }
         record.dead = edm.getHotDataByIndex(edmIndex).isAlive() ? 0 : 1;
-        blob.records.push_back(record);
+        out.records.push_back(record);
     }
 
-    auto idAlreadyCaptured = [&blob](uint32_t id) {
-        for (const TrackedActorSaveRecord& record : blob.records) {
+    auto idAlreadyCaptured = [&out](uint32_t id) {
+        for (const TrackedActorSaveRecord& record : out.records) {
             if (record.id == id) {
                 return true;
             }
@@ -475,9 +482,8 @@ TrackedActorSaveBlob captureTrackedActors(const std::string& worldId) {
         record.posX = dead.posX;
         record.posY = dead.posY;
         record.dead = 1;
-        blob.records.push_back(record);
+        out.records.push_back(record);
     }
-    return blob;
 }
 
 void restoreTrackedActors(const TrackedActorSaveBlob& blob,
@@ -586,6 +592,351 @@ void restoreTrackedActors(const TrackedActorSaveBlob& blob,
         }
         outHandles.push_back(handle);
     }
+}
+
+void captureAnonymousHerds(const std::string& worldId, WorldSaveBlob& out) {
+    out.worldId = worldId;
+    out.herdRecordVersion = 1;
+    out.herds.clear();
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const auto npcSpan = edm.getIndicesByKind(EntityKind::NPC);
+    out.herds.reserve(std::min(npcSpan.size(), static_cast<size_t>(256)));
+
+    for (size_t idx : npcSpan) {
+        if (out.herds.size() >= 256) {
+            break;
+        }
+        const EntityHandle handle = edm.getHandle(idx);
+        if (!handle.isValid() || edm.getIndex(handle) != idx) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(idx).isAlive()) {
+            continue;
+        }
+        const CharacterData& character = edm.getCharacterDataByIndex(idx);
+        if (character.category != CreatureCategory::Animal || edm.hasActorIdentity(idx)) {
+            continue;
+        }
+
+        const Vector2D& position = edm.getTransformByIndex(idx).position;
+        AnonymousHerdSaveRecord record{};
+        record.typeId = character.typeId;
+        record.subtypeId = character.subtypeId;
+        record.posX = position.getX();
+        record.posY = position.getY();
+        record.relationScore = ai.getPlayerCreatureScore(idx);
+        out.herds.push_back(record);
+    }
+}
+
+void captureWorldSave(const std::string& worldId, WorldSaveBlob& out) {
+    out.worldId = worldId;
+    out.blockVersion = 1;
+    out.harvestables.clear();
+    out.scarceCells.clear();
+    captureAnonymousHerds(worldId, out);
+    if (!WorldManager::Instance().copyGenerationConfig(out.config)) {
+        out.config = {};
+        WORLD_MANAGER_WARN("captureWorldSave: no world loaded; generation config left default");
+    }
+    HarvestRespawn::copyDepletedSaveRecords(out.harvestables);
+    std::vector<HarvestRespawn::ScarceAreaRecord> scarce;
+    HarvestRespawn::copyScarceAreas(scarce);
+    out.scarceCells.reserve(scarce.size());
+    for (const HarvestRespawn::ScarceAreaRecord& cell : scarce) {
+        ScarceCellSaveRecord record{};
+        record.cellX = cell.cellX;
+        record.cellY = cell.cellY;
+        record.centerX = cell.center.getX();
+        record.centerY = cell.center.getY();
+        out.scarceCells.push_back(record);
+    }
+}
+
+void restoreAnonymousHerds(const WorldSaveBlob& blob,
+    const std::string& currentWorldId,
+    std::vector<EntityHandle>& inOutHandles) {
+    if (blob.worldId.empty() || blob.worldId != currentWorldId) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    inOutHandles.reserve(inOutHandles.size() + blob.herds.size());
+
+    for (const AnonymousHerdSaveRecord& record : blob.herds) {
+        const std::string_view species = edm.getSpeciesName(record.typeId);
+        const std::string_view role = edm.getAnimalRoleName(record.subtypeId);
+        if (species.empty() || role.empty()) {
+            continue;
+        }
+
+        const Vector2D position(record.posX, record.posY);
+        EntityHandle handle = edm.createAnimal(position, std::string(species),
+            std::string(role));
+        if (!handle.isValid()) {
+            continue;
+        }
+
+        const size_t edmIndex = edm.getIndex(handle);
+        if (edmIndex == SIZE_MAX) {
+            continue;
+        }
+        ai.restorePlayerCreatureScore(edmIndex, record.relationScore);
+        inOutHandles.push_back(handle);
+    }
+}
+
+namespace {
+
+constexpr size_t INVENTORY_SAVE_SLOT_CAP = 20;
+
+void copyInventorySlots(uint32_t inventoryIndex,
+    std::vector<InventorySlotSaveRecord>& outSlots) {
+    outSlots.clear();
+    auto& edm = EntityDataManager::Instance();
+    if (!edm.isValidInventoryIndex(inventoryIndex)) {
+        return;
+    }
+
+    const uint16_t maxSlots = edm.getInventoryData(inventoryIndex).maxSlots;
+    const size_t slotCount = std::min(static_cast<size_t>(maxSlots), INVENTORY_SAVE_SLOT_CAP);
+    if (slotCount == 0) {
+        return;
+    }
+
+    std::array<InventorySlotData, INVENTORY_SAVE_SLOT_CAP> liveSlots{};
+    const size_t copied = edm.getInventorySlots(inventoryIndex,
+        std::span<InventorySlotData>(liveSlots.data(), slotCount));
+    outSlots.reserve(copied);
+    auto& templates = ResourceTemplateManager::Instance();
+    for (size_t i = 0; i < copied; ++i) {
+        InventorySlotSaveRecord slot{};
+        if (!liveSlots[i].isEmpty()) {
+            const ResourcePtr resource =
+                templates.getResourceTemplate(liveSlots[i].resourceHandle);
+            if (resource) {
+                slot.resourceId = resource->getId();
+                slot.quantity = liveSlots[i].quantity;
+            }
+        }
+        outSlots.push_back(std::move(slot));
+    }
+}
+
+void fillRestoredSlots(const std::vector<InventorySlotSaveRecord>& savedSlots,
+    std::array<InventorySlotData, INVENTORY_SAVE_SLOT_CAP>& outSlots,
+    size_t& outCount) {
+    outCount = std::min(savedSlots.size(), INVENTORY_SAVE_SLOT_CAP);
+    auto& templates = ResourceTemplateManager::Instance();
+    for (size_t i = 0; i < outCount; ++i) {
+        outSlots[i] = InventorySlotData{};
+        if (savedSlots[i].resourceId.empty() || savedSlots[i].quantity <= 0) {
+            continue;
+        }
+        const VoidLight::ResourceHandle handle =
+            templates.getHandleById(savedSlots[i].resourceId);
+        if (!handle.isValid()) {
+            continue;
+        }
+        outSlots[i].resourceHandle = handle;
+        outSlots[i].quantity = savedSlots[i].quantity;
+    }
+}
+
+[[nodiscard]] size_t findLiveTrackedActorIndex(uint32_t actorId) {
+    auto& edm = EntityDataManager::Instance();
+    const auto identities = edm.actorIdentitySidecar().dense();
+    const auto owners = edm.actorIdentitySidecar().owners();
+    for (size_t i = 0; i < identities.size(); ++i) {
+        if (identities[i].id != actorId) {
+            continue;
+        }
+        const size_t edmIndex = owners[i];
+        if (!edm.isTrackedActor(edmIndex)) {
+            continue;
+        }
+        const EntityHandle handle = edm.getHandle(edmIndex);
+        if (!handle.isValid() || edm.getIndex(handle) != edmIndex) {
+            continue;
+        }
+        return edmIndex;
+    }
+    return SIZE_MAX;
+}
+
+} // namespace
+
+void captureInventories(const std::string& worldId, uint32_t playerInventoryIndex,
+    InventorySaveBlob& out) {
+    out.worldId = worldId;
+    out.blockVersion = 1;
+    out.hasPlayer = 0;
+    out.playerSlots.clear();
+    out.records.clear();
+
+    auto& edm = EntityDataManager::Instance();
+    if (edm.isValidInventoryIndex(playerInventoryIndex)) {
+        out.hasPlayer = 1;
+        copyInventorySlots(playerInventoryIndex, out.playerSlots);
+    }
+
+    const auto identities = edm.actorIdentitySidecar().dense();
+    const auto owners = edm.actorIdentitySidecar().owners();
+    out.records.reserve(std::min(identities.size(), static_cast<size_t>(256)));
+
+    for (size_t i = 0; i < identities.size(); ++i) {
+        if (out.records.size() >= 256) {
+            break;
+        }
+        const size_t edmIndex = owners[i];
+        if (!edm.isTrackedActor(edmIndex)) {
+            continue;
+        }
+        const EntityHandle handle = edm.getHandle(edmIndex);
+        if (!handle.isValid() || edm.getIndex(handle) != edmIndex) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(edmIndex).isAlive()) {
+            continue;
+        }
+
+        const CharacterData& character = edm.getCharacterDataByIndex(edmIndex);
+        if (!edm.isValidInventoryIndex(character.inventoryIndex)) {
+            continue;
+        }
+
+        InventoryActorSaveRecord record{};
+        record.actorId = identities[i].id;
+        copyInventorySlots(character.inventoryIndex, record.slots);
+        if (record.slots.empty()) {
+            continue;
+        }
+        out.records.push_back(std::move(record));
+    }
+}
+
+void restoreTrackedInventories(const InventorySaveBlob& blob,
+    const std::string& currentWorldId) {
+    if (blob.worldId.empty() || blob.worldId != currentWorldId) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    std::array<InventorySlotData, INVENTORY_SAVE_SLOT_CAP> restored{};
+    for (const InventoryActorSaveRecord& record : blob.records) {
+        const size_t edmIndex = findLiveTrackedActorIndex(record.actorId);
+        if (edmIndex == SIZE_MAX) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(edmIndex).isAlive()) {
+            continue;
+        }
+        const CharacterData& character = edm.getCharacterDataByIndex(edmIndex);
+        size_t slotCount = 0;
+        fillRestoredSlots(record.slots, restored, slotCount);
+        if (slotCount == 0) {
+            continue;
+        }
+        if (!edm.replaceInventorySlots(character.inventoryIndex,
+                std::span<const InventorySlotData>(restored.data(), slotCount))) {
+            continue;
+        }
+    }
+}
+
+void restorePlayerInventory(const InventorySaveBlob& blob,
+    const std::string& currentWorldId, uint32_t playerInventoryIndex) {
+    if (blob.worldId.empty() || blob.worldId != currentWorldId || blob.hasPlayer == 0) {
+        return;
+    }
+
+    std::array<InventorySlotData, INVENTORY_SAVE_SLOT_CAP> restored{};
+    size_t slotCount = 0;
+    fillRestoredSlots(blob.playerSlots, restored, slotCount);
+    if (slotCount == 0) {
+        return;
+    }
+    if (!EntityDataManager::Instance().replaceInventorySlots(playerInventoryIndex,
+            std::span<const InventorySlotData>(restored.data(), slotCount))) {
+        return;
+    }
+}
+
+void captureHealth(const std::string& worldId, HealthSaveBlob& out) {
+    out.worldId = worldId;
+    out.blockVersion = 1;
+    out.hasPlayer = 0;
+    out.playerHealth = 0.0f;
+    out.records.clear();
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const EntityHandle player = ai.getPlayerHandle();
+    if (player.isValid() && edm.getIndex(player) != SIZE_MAX) {
+        const CharacterData& character = edm.getCharacterData(player);
+        if (character.health > 0.0f) {
+            out.hasPlayer = 1;
+            out.playerHealth = character.health;
+        }
+    }
+
+    const auto identities = edm.actorIdentitySidecar().dense();
+    const auto owners = edm.actorIdentitySidecar().owners();
+    out.records.reserve(std::min(identities.size(), static_cast<size_t>(256)));
+
+    for (size_t i = 0; i < identities.size(); ++i) {
+        if (out.records.size() >= 256) {
+            break;
+        }
+        const size_t edmIndex = owners[i];
+        if (!edm.isTrackedActor(edmIndex)) {
+            continue;
+        }
+        const EntityHandle handle = edm.getHandle(edmIndex);
+        if (!handle.isValid() || edm.getIndex(handle) != edmIndex) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(edmIndex).isAlive()) {
+            continue;
+        }
+        const CharacterData& character = edm.getCharacterDataByIndex(edmIndex);
+        if (character.health <= 0.0f) {
+            continue;
+        }
+        HealthActorSaveRecord record{};
+        record.actorId = identities[i].id;
+        record.health = character.health;
+        out.records.push_back(record);
+    }
+}
+
+void restoreTrackedHealth(const HealthSaveBlob& blob,
+    const std::string& currentWorldId) {
+    if (blob.worldId.empty() || blob.worldId != currentWorldId) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    for (const HealthActorSaveRecord& record : blob.records) {
+        const size_t edmIndex = findLiveTrackedActorIndex(record.actorId);
+        if (edmIndex == SIZE_MAX) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(edmIndex).isAlive()) {
+            continue;
+        }
+        edm.setCharacterHealth(edm.getHandle(edmIndex), record.health);
+    }
+}
+
+void restorePlayerHealth(const HealthSaveBlob& blob, EntityHandle playerHandle) {
+    if (blob.hasPlayer != 1) {
+        return;
+    }
+    EntityDataManager::Instance().setCharacterHealth(playerHandle, blob.playerHealth);
 }
 
 }

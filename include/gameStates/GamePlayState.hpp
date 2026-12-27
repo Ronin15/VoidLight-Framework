@@ -11,10 +11,14 @@
 #include "controllers/render/ProjectileRenderController.hpp"
 #include "events/TimeEvent.hpp"
 #include "events/WeatherEvent.hpp"
+#include "entities/EntityHandle.hpp"
 #include "gameStates/GameState.hpp"
 #include "managers/EventManager.hpp"
+#include "managers/SaveGameManager.hpp"
+#include "utils/Vector2D.hpp"
 #include <memory>
 #include <string>
+#include <vector>
 
 // Forward declarations (full includes in .cpp)
 class Player;
@@ -34,6 +38,10 @@ public:
     void pause() override;
     void resume() override;
     GameStateId getStateId() const override { return GameStateId::GAME_PLAY; }
+
+    [[nodiscard]] bool saveCurrentSlot();
+    void requestSavedLoad();
+    void requestNewGame();
 
     bool hasGPUScene() const override { return true; }
     void recordGPUSceneVertices(VoidLight::GPURenderer& gpuRenderer,
@@ -63,6 +71,9 @@ private:
 
     // Track if we need to transition to loading screen on first update
     bool m_needsLoading{false};
+
+    // Deferred return to Main Menu after a saved generate with no world
+    bool m_needsMainMenu{false};
 
     // FPS counter (toggled with F2)
     bool m_fpsVisible{false};
@@ -123,6 +134,20 @@ private:
     bool m_scarcitySubscribed{false};
     TimePeriod m_currentTimePeriod{TimePeriod::Day}; // Track current period for weather changes
     WeatherType m_lastWeatherType{WeatherType::Clear}; // Track to avoid redundant weather processing
+
+    DiscoverySaveBlob m_savedDiscovery{};
+    PlayerStandingSaveBlob m_savedStanding{};
+    TrackedActorSaveBlob m_savedActors{};
+    WorldSaveBlob m_savedWorld{};
+    InventorySaveBlob m_savedInventories{};
+    SessionSaveBlob m_savedSession{};
+    HealthSaveBlob m_savedHealth{};
+    StanceSaveBlob m_savedStance{};
+    std::vector<EntityHandle> m_restoredHandles{};
+    Vector2D m_savedPlayerPosition{};
+    std::string m_savedPlayerStateName{};
+    bool m_savedLoadRequested{false};
+    bool m_savedLoadReady{false};
 };
 
 #endif // GAME_PLAY_STATE_HPP

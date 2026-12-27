@@ -47,13 +47,14 @@ struct IdleStateData {
 };
 
 // ============================================================================
-// WANDER STATE (~68 bytes)
+// WANDER STATE (~76 bytes)
 // ============================================================================
 
 struct WanderStateData {
     Vector2D currentDirection; // 8 bytes
     Vector2D previousVelocity; // 8 bytes
     Vector2D lastStallPosition; // 8 bytes
+    Vector2D homeAnchor; // 8 bytes; spawn/init pose for SeasonHerd
     float directionChangeTimer{0.0f};
     float lastDirectionFlip{0.0f};
     float startDelay{0.0f};

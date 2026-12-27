@@ -8,6 +8,7 @@
 #include "ai/BehaviorExecutors.hpp"
 #include "ai/KinFollow.hpp"
 #include "ai/RoleSchedule.hpp"
+#include "ai/SeasonHerd.hpp"
 #include "ai/internal/Crowd.hpp"
 #include "core/Logger.hpp"
 #include "core/ThreadSystem.hpp"
@@ -23,6 +24,7 @@
 #include "managers/GameTimeManager.hpp"
 #include "managers/PathfinderManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
+#include "managers/SaveGameManager.hpp"
 #include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 #include "world/HarvestCommit.hpp"
@@ -203,6 +205,7 @@ bool AIManager::init() {
         m_settlementCenters.reserve(32);
         m_scarcityClusters.reserve(64);
         m_settlementScratch.reserve(32);
+        m_shelterWalkables.reserve(256);
 
         resetFactionStances();
 
@@ -312,6 +315,7 @@ bool AIManager::init() {
         registerDefaultBehaviors();
         Behaviors::rebuildRoleScheduleTables();
         Behaviors::rebuildKinFollowRoleTables();
+        Behaviors::rebuildSeasonHerdRoleTables();
 
         AI_INFO("AIManager initialized successfully");
         return true;
@@ -549,6 +553,9 @@ void AIManager::update(float deltaTime) {
         const auto cachedScarceAreas = getPublishedScarceAreas();
         const auto cachedSettlementCenters = getPublishedSettlementCenters();
         const auto cachedScarcityClusters = getPublishedScarcityClusters();
+        const WeatherType cachedPublishedWeather = getPublishedWeather();
+        const auto cachedShelterWalkables = getPublishedShelterWalkables();
+        const Season cachedPublishedSeason = getPublishedSeason();
 
         // WorkerBudget manager — used per-type bucket below.
         auto& budgetMgr = VoidLight::WorkerBudgetManager::Instance();
@@ -595,7 +602,8 @@ void AIManager::update(float deltaTime) {
                 cachedPlayerPosition, cachedPlayerVelocity,
                 cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
                 cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
-                cachedScarcityClusters, frameCounter,
+                cachedScarcityClusters, cachedPublishedWeather, cachedShelterWalkables,
+                cachedPublishedSeason, frameCounter,
                 m_singleBatchEvents,
                 m_singleBatchKnockbackClears,
                 m_singleBatchMessages);
@@ -648,13 +656,15 @@ void AIManager::update(float deltaTime) {
                         cachedPlayerHandle, cachedPlayerPosition, cachedPlayerVelocity,
                         cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
                         cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
-                        cachedScarcityClusters, frameCounter]() {
+                        cachedScarcityClusters, cachedPublishedWeather, cachedShelterWalkables,
+                        cachedPublishedSeason, frameCounter]() {
                         processBatch(m_activeIndicesBuffer, bStart, bEnd, deltaTime,
                             worldWidth, worldHeight, cachedPlayerHandle,
                             cachedPlayerPosition, cachedPlayerVelocity,
                             cachedPlayerValid, cachedGameTime, cachedEnvSnapshot,
                             cachedHarvestables, cachedScarceAreas, cachedSettlementCenters,
-                            cachedScarcityClusters, frameCounter,
+                            cachedScarcityClusters, cachedPublishedWeather,
+                            cachedShelterWalkables, cachedPublishedSeason, frameCounter,
                             m_batchEventBuffers[i],
                             m_batchKnockbackClears[i],
                             m_batchMessageBuffers[i]);
@@ -1469,6 +1479,74 @@ void AIManager::clearStanceRecovery() {
     }
 }
 
+void AIManager::captureFactionStances(const std::string& worldId, StanceSaveBlob& out) const {
+    out.worldId = worldId;
+    out.blockVersion = 1;
+    out.stanceCount = MAX_FACTIONS;
+    for (uint8_t fromFaction = 0; fromFaction < MAX_FACTIONS; ++fromFaction) {
+        for (uint8_t towardFaction = 0; towardFaction < MAX_FACTIONS; ++towardFaction) {
+            out.cells[fromFaction][towardFaction] =
+                static_cast<uint8_t>(m_factionStances[fromFaction][towardFaction]);
+            const FactionStanceRecoveryCell& recovery =
+                m_stanceRecovery[fromFaction][towardFaction];
+            out.recovery[fromFaction][towardFaction].lastDisturbGameTime =
+                recovery.lastDisturbGameTime;
+            out.recovery[fromFaction][towardFaction].peaceActs = recovery.peaceActs;
+            out.recovery[fromFaction][towardFaction].armed = recovery.armed ? 1 : 0;
+        }
+    }
+}
+
+void AIManager::restoreFactionStances(const StanceSaveBlob& blob,
+    const std::string& currentWorldId) {
+    if (blob.worldId.empty() || blob.worldId != currentWorldId) {
+        return;
+    }
+    if (blob.stanceCount != MAX_FACTIONS) {
+        return;
+    }
+    for (uint8_t fromFaction = 0; fromFaction < MAX_FACTIONS; ++fromFaction) {
+        for (uint8_t towardFaction = 0; towardFaction < MAX_FACTIONS; ++towardFaction) {
+            const uint8_t cell = blob.cells[fromFaction][towardFaction];
+            if (cell > static_cast<uint8_t>(FactionStance::Hostile)) {
+                return;
+            }
+            if (fromFaction == towardFaction &&
+                cell != static_cast<uint8_t>(FactionStance::Allied)) {
+                return;
+            }
+        }
+    }
+    for (uint8_t fromFaction = 0; fromFaction < MAX_FACTIONS; ++fromFaction) {
+        for (uint8_t towardFaction = 0; towardFaction < MAX_FACTIONS; ++towardFaction) {
+            m_factionStances[fromFaction][towardFaction] =
+                static_cast<FactionStance>(blob.cells[fromFaction][towardFaction]);
+            const StanceRecoverySaveCell& saved =
+                blob.recovery[fromFaction][towardFaction];
+            FactionStanceRecoveryCell& recovery = m_stanceRecovery[fromFaction][towardFaction];
+            recovery.lastDisturbGameTime = saved.lastDisturbGameTime;
+            recovery.peaceActs = saved.peaceActs;
+            recovery.armed = saved.armed == 1;
+        }
+        refreshFactionHasHostile(fromFaction);
+    }
+}
+
+WeatherType AIManager::getCurrentWeather() const {
+    return static_cast<WeatherType>(m_lastWeatherType);
+}
+
+void AIManager::setCurrentWeather(WeatherType weather) {
+    if (weather == WeatherType::Custom) {
+        return;
+    }
+    const auto value = static_cast<uint8_t>(weather);
+    if (value > static_cast<uint8_t>(WeatherType::Windy)) {
+        return;
+    }
+    m_lastWeatherType = value;
+}
+
 void AIManager::resetFactionStances() {
     static_assert(kMonsterFactionId < MAX_FACTIONS,
         "kMonsterFactionId must fit the stance table");
@@ -1821,6 +1899,14 @@ FactionStance AIManager::getPlayerCreatureRelation(size_t edmIndex) const {
     return relationFromStanding(getPlayerCreatureScore(edmIndex));
 }
 
+void AIManager::capturePlayerStanding(EntityHandle player, const std::string& worldId,
+    PlayerStandingSaveBlob& out) const {
+    out.worldId = worldId;
+    for (uint8_t faction = 0; faction < MAX_FACTIONS; ++faction) {
+        out.scores[faction] = getPlayerStanding(player, faction);
+    }
+}
+
 int8_t AIManager::getPlayerStanding(EntityHandle playerHandle, uint8_t faction) const {
     if (!playerHandle.isValid() || faction >= MAX_FACTIONS) {
         return 0;
@@ -2073,6 +2159,9 @@ void AIManager::publishCoarseFrameCaches() {
     m_environmentSnapshot = combineEnvironmentScales(
         hourToTimePeriod(GameTimeManager::Instance().getGameHour()),
         static_cast<WeatherType>(m_lastWeatherType));
+    m_publishedWeather = static_cast<WeatherType>(m_lastWeatherType);
+    m_publishedSeason = GameTimeManager::Instance().getSeason();
+    refreshShelterPublish();
     const size_t rebuildsBefore = m_harvestableSnapshotRebuilds;
     refreshHarvestableSnapshot();
     refreshScarcityPublish(m_harvestableSnapshotRebuilds != rebuildsBefore);
@@ -2734,6 +2823,24 @@ void AIManager::clearHarvestableSnapshot() {
     m_settlementCenters.clear();
     m_scarcityClusters.clear();
     m_settlementScratch.clear();
+    m_shelterWalkables.clear();
+    m_shelterWalkableVersion = UINT64_MAX;
+    m_publishedWeather = WeatherType::Clear;
+    m_publishedSeason = Season::Spring;
+}
+
+void AIManager::refreshShelterPublish() {
+    if (!WorldManager::Instance().isInitialized()) {
+        m_shelterWalkables.clear();
+        m_shelterWalkableVersion = UINT64_MAX;
+        return;
+    }
+    const uint64_t version = WorldManager::Instance().getWorldVersion();
+    if (version == m_shelterWalkableVersion) {
+        return;
+    }
+    WorldManager::Instance().copyBuildingShelterWalkables(m_shelterWalkables);
+    m_shelterWalkableVersion = version;
 }
 
 void AIManager::refreshScarcityPublish(bool snapshotRebuilt) {
@@ -3037,6 +3144,9 @@ void AIManager::processBatch(
     std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceAreas,
     std::span<const ScarcitySettlementCenter> settlementCenters,
     std::span<const ScarcityCluster> scarcityClusters,
+    WeatherType publishedWeather,
+    std::span<const Vector2D> shelterWalkables,
+    Season publishedSeason,
     uint64_t frameCounter,
     std::vector<EventManager::DeferredEvent>& outEvents,
     std::vector<uint32_t>& outKnockbackClears,
@@ -3102,53 +3212,45 @@ void AIManager::processBatch(
             return;
         }
 
-        alignas(16) float posX[4];
-        alignas(16) float posY[4];
-        alignas(16) float velX[4];
-        alignas(16) float velY[4];
-        alignas(16) float minX[4];
-        alignas(16) float maxX[4];
-        alignas(16) float minY[4];
-        alignas(16) float maxY[4];
+        TransformData* t0 = batchTransforms[0];
+        TransformData* t1 = batchTransforms[1];
+        TransformData* t2 = batchTransforms[2];
+        TransformData* t3 = batchTransforms[3];
+        const EntityHotData* h0 = batchHotData[0];
+        const EntityHotData* h1 = batchHotData[1];
+        const EntityHotData* h2 = batchHotData[2];
+        const EntityHotData* h3 = batchHotData[3];
 
-        for (size_t lane = 0; lane < 4; ++lane) {
-            TransformData* transform = batchTransforms[lane];
-            const EntityHotData* hotData = batchHotData[lane];
-            posX[lane] = transform->position.getX();
-            posY[lane] = transform->position.getY();
-            velX[lane] = transform->velocity.getX();
-            velY[lane] = transform->velocity.getY();
-            float laneMinX = hotData->halfWidth;
-            float laneMaxX = worldWidth - hotData->halfWidth;
-            float laneMinY = hotData->halfHeight;
-            float laneMaxY = worldHeight - hotData->halfHeight;
-            if (laneMaxX < laneMinX) {
-                laneMinX = worldWidth * 0.5f;
-                laneMaxX = laneMinX;
+        const Float4 halfWv = set(h0->halfWidth, h1->halfWidth, h2->halfWidth,
+            h3->halfWidth);
+        const Float4 halfHv = set(h0->halfHeight, h1->halfHeight, h2->halfHeight,
+            h3->halfHeight);
+        const Float4 minXv = halfWv;
+        const Float4 maxXv = sub(broadcast(worldWidth), halfWv);
+        const Float4 minYv = halfHv;
+        const Float4 maxYv = sub(broadcast(worldHeight), halfHv);
+        if (movemask(cmplt(maxXv, minXv)) != 0 ||
+            movemask(cmplt(maxYv, minYv)) != 0) {
+            for (size_t lane = 0; lane < 4; ++lane) {
+                updateMovementScalar(*batchTransforms[lane], *batchHotData[lane]);
             }
-            if (laneMaxY < laneMinY) {
-                laneMinY = worldHeight * 0.5f;
-                laneMaxY = laneMinY;
-            }
-            minX[lane] = laneMinX;
-            maxX[lane] = laneMaxX;
-            minY[lane] = laneMinY;
-            maxY[lane] = laneMaxY;
+            batchCount = 0;
+            return;
         }
 
         const Float4 deltaTimeVec = broadcast(deltaTime);
-        Float4 posXv = load4_aligned(posX);
-        Float4 posYv = load4_aligned(posY);
-        const Float4 velXv = load4_aligned(velX);
-        const Float4 velYv = load4_aligned(velY);
+        Float4 posXv = set(t0->position.getX(), t1->position.getX(),
+            t2->position.getX(), t3->position.getX());
+        Float4 posYv = set(t0->position.getY(), t1->position.getY(),
+            t2->position.getY(), t3->position.getY());
+        const Float4 velXv = set(t0->velocity.getX(), t1->velocity.getX(),
+            t2->velocity.getX(), t3->velocity.getX());
+        const Float4 velYv = set(t0->velocity.getY(), t1->velocity.getY(),
+            t2->velocity.getY(), t3->velocity.getY());
 
         posXv = madd(velXv, deltaTimeVec, posXv);
         posYv = madd(velYv, deltaTimeVec, posYv);
 
-        const Float4 minXv = load4_aligned(minX);
-        const Float4 maxXv = load4_aligned(maxX);
-        const Float4 minYv = load4_aligned(minY);
-        const Float4 maxYv = load4_aligned(maxY);
         const Float4 clampedXv = clamp(posXv, minXv, maxXv);
         const Float4 clampedYv = clamp(posYv, minYv, maxYv);
 
@@ -3159,20 +3261,38 @@ void AIManager::processBatch(
         const int clampXMask = movemask(xDiff);
         const int clampYMask = movemask(yDiff);
 
-        store4_aligned(posX, clampedXv);
-        store4_aligned(posY, clampedYv);
+        t0->position.setX(extract_lane<0>(clampedXv));
+        t0->position.setY(extract_lane<0>(clampedYv));
+        t1->position.setX(extract_lane<1>(clampedXv));
+        t1->position.setY(extract_lane<1>(clampedYv));
+        t2->position.setX(extract_lane<2>(clampedXv));
+        t2->position.setY(extract_lane<2>(clampedYv));
+        t3->position.setX(extract_lane<3>(clampedXv));
+        t3->position.setY(extract_lane<3>(clampedYv));
 
-        for (size_t lane = 0; lane < 4; ++lane) {
-            TransformData* transform = batchTransforms[lane];
-            transform->position.setX(posX[lane]);
-            transform->position.setY(posY[lane]);
-
-            if ((clampXMask >> lane) & 0x1) {
-                transform->velocity.setX(0.0f);
-            }
-            if ((clampYMask >> lane) & 0x1) {
-                transform->velocity.setY(0.0f);
-            }
+        if (clampXMask & 0x1) {
+            t0->velocity.setX(0.0f);
+        }
+        if (clampYMask & 0x1) {
+            t0->velocity.setY(0.0f);
+        }
+        if (clampXMask & 0x2) {
+            t1->velocity.setX(0.0f);
+        }
+        if (clampYMask & 0x2) {
+            t1->velocity.setY(0.0f);
+        }
+        if (clampXMask & 0x4) {
+            t2->velocity.setX(0.0f);
+        }
+        if (clampYMask & 0x4) {
+            t2->velocity.setY(0.0f);
+        }
+        if (clampXMask & 0x8) {
+            t3->velocity.setX(0.0f);
+        }
+        if (clampYMask & 0x8) {
+            t3->velocity.setY(0.0f);
         }
 
         batchCount = 0;
@@ -3239,7 +3359,8 @@ void AIManager::processBatch(
             0.0f, 0.0f, worldWidth, worldHeight, true, gameTime,
             stanceRow, hostileTowardPlayer, hasHostileInRow,
             knockbackSidecar, needSidecar, envSnapshot, harvestables,
-            scarceAreas, settlementCenters, scarcityClusters);
+            scarceAreas, settlementCenters, scarcityClusters, publishedWeather,
+            shelterWalkables, publishedSeason);
 
         Behaviors::tickSelectorCooldown(memoryData, deltaTime);
         if ((edmIdx % Behaviors::SELECTOR_STAGGER_MOD) ==

@@ -58,6 +58,13 @@ public:
     [[nodiscard]] WeatherType getCurrentWeather() const { return m_currentWeather; }
 
     /**
+     * @brief Write the weather view. Custom leaves the view unchanged.
+     *        Does not emit Weather. Live view updates otherwise come from
+     *        WeatherCheck.
+     */
+    void setCurrentWeather(WeatherType weather);
+
+    /**
      * @brief Get current weather as string (zero allocation)
      * @return String view: "Clear", "Rainy", etc.
      */

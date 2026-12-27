@@ -19,9 +19,11 @@
 
 void LoadingState::configure(
     GameStateId targetStateId,
-    const VoidLight::WorldGenerationConfig& worldConfig) {
+    const VoidLight::WorldGenerationConfig& worldConfig,
+    WorldLoadKind kind) {
     m_targetStateId = targetStateId;
     m_worldConfig = worldConfig;
+    m_loadKind = kind;
 
     // Reset state for reuse
     m_progress.store(0.0f, std::memory_order_release);
@@ -194,9 +196,10 @@ void LoadingState::startAsyncWorldLoad() {
 
     // Capture necessary data by value for thread safety
     auto worldConfig = m_worldConfig;
+    const WorldLoadKind loadKind = m_loadKind;
 
     // Create lambda that will run on background thread
-    auto loadTask = [this, worldConfig, &worldManager]() -> bool {
+    auto loadTask = [this, worldConfig, loadKind, &worldManager]() -> bool {
         GAMESTATE_INFO("Starting async world generation on background thread");
 
         // Progress callback that updates our atomic progress
@@ -208,8 +211,17 @@ void LoadingState::startAsyncWorldLoad() {
             setStatusText(status);
         };
 
-        // Load world with progress callback
-        bool success = worldManager.loadNewWorld(worldConfig, progressCallback);
+        // Load world with progress callback. Restore stays off this worker.
+        bool success = false;
+        if (loadKind == WorldLoadKind::SavedWorld) {
+            success = worldManager.loadWorld(worldConfig, progressCallback);
+        } else if (loadKind == WorldLoadKind::OlderSlot) {
+            VoidLight::WorldGenerationConfig olderConfig = worldConfig;
+            olderConfig.populate = false;
+            success = worldManager.loadNewWorld(olderConfig, progressCallback);
+        } else {
+            success = worldManager.loadNewWorld(worldConfig, progressCallback);
+        }
 
         if (success) {
             GAMESTATE_INFO("Async world generation completed successfully");

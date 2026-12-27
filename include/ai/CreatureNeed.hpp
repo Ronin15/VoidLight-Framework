@@ -67,6 +67,12 @@ void satisfyNeed(NpcNeedData& need);
 
 [[nodiscard]] NeedMotiveScores scoreNeedMotives(const BehaviorContext& ctx);
 
+// True when Forage is current, or scoreNeedMotives has a live forage or hunt
+// score. The index overload reads published harvestables and the published
+// environment snapshot so coarse and init callers share this owner.
+[[nodiscard]] bool hungerOwnsMotive(const BehaviorContext& ctx);
+[[nodiscard]] bool hungerOwnsMotive(size_t edmIndex);
+
 [[nodiscard]] size_t findNearestPreyIndex(size_t hunterIndex, const Vector2D& center,
     float range);
 
@@ -86,6 +92,11 @@ void satisfyNeed(NpcNeedData& need);
 void refreshScarcityGoal(BehaviorContext& ctx);
 
 [[nodiscard]] bool scarcityTravelOwns(const BehaviorContext& ctx);
+
+// True while scarcity relocation is live for this civilian, including the
+// arrival hold. Reads published scarce areas. Travel helpers still require
+// scarcityGoalActive; this owner covers hold as well.
+[[nodiscard]] bool scarcityOwnsMotive(size_t edmIndex);
 
 [[nodiscard]] bool tryActiveScarcityTravel(BehaviorContext& ctx);
 

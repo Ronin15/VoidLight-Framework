@@ -41,11 +41,11 @@ using AlignedFloatVec = std::vector<float, AlignedAllocator<float, 16>>;
 
 std::string getDetectedSIMDPlatform() {
 #if defined(VOIDLIGHT_SIMD_AVX2)
-    return "AVX2 (x86-64)";
+    return "AVX2 ISA, 4-wide kernels (x86-64)";
 #elif defined(VOIDLIGHT_SIMD_SSE2)
-    return "SSE2 (x86-64)";
+    return "SSE2 ISA, 4-wide kernels (x86-64)";
 #elif defined(VOIDLIGHT_SIMD_NEON)
-    return "NEON (ARM64)";
+    return "NEON, 4-wide kernels (ARM64)";
 #else
     return "Scalar (no SIMD)";
 #endif
@@ -193,46 +193,65 @@ void integrateMovementScalar(std::vector<MovementBody>& bodies, float deltaTime)
 /**
  * @brief SIMD implementation of AIManager movement integrate and clamp
  *
- * Matches AIManager::processBatch flushMovementBatch: gather 4 bodies into
- * aligned scratch, 4-wide madd/clamp, then scatter.
+ * Matches AIManager::processBatch flushMovementBatch: gather 4 bodies with
+ * set(), 4-wide madd/clamp, then scatter with extract_lane.
  */
 void integrateMovementSIMD(std::vector<MovementBody>& bodies, float deltaTime) {
-    alignas(16) float posX[4];
-    alignas(16) float posY[4];
-    alignas(16) float velX[4];
-    alignas(16) float velY[4];
-    alignas(16) float minX[4];
-    alignas(16) float maxX[4];
-    alignas(16) float minY[4];
-    alignas(16) float maxY[4];
-
     const Float4 deltaTimeVec = broadcast(deltaTime);
+    const Float4 worldWidthVec = broadcast(WORLD_WIDTH);
+    const Float4 worldHeightVec = broadcast(WORLD_HEIGHT);
     size_t i = 0;
     const size_t simdEnd = (bodies.size() / 4) * 4;
 
     for (; i < simdEnd; i += 4) {
-        for (size_t lane = 0; lane < 4; ++lane) {
-            const MovementBody& body = bodies[i + lane];
-            posX[lane] = body.position.getX();
-            posY[lane] = body.position.getY();
-            velX[lane] = body.velocity.getX();
-            velY[lane] = body.velocity.getY();
-            clampWorldBounds(body.halfWidth, body.halfHeight,
-                minX[lane], maxX[lane], minY[lane], maxY[lane]);
-        }
+        MovementBody& b0 = bodies[i];
+        MovementBody& b1 = bodies[i + 1];
+        MovementBody& b2 = bodies[i + 2];
+        MovementBody& b3 = bodies[i + 3];
 
-        Float4 posXv = load4_aligned(posX);
-        Float4 posYv = load4_aligned(posY);
-        const Float4 velXv = load4_aligned(velX);
-        const Float4 velYv = load4_aligned(velY);
+        Float4 posXv = set(b0.position.getX(), b1.position.getX(),
+            b2.position.getX(), b3.position.getX());
+        Float4 posYv = set(b0.position.getY(), b1.position.getY(),
+            b2.position.getY(), b3.position.getY());
+        const Float4 velXv = set(b0.velocity.getX(), b1.velocity.getX(),
+            b2.velocity.getX(), b3.velocity.getX());
+        const Float4 velYv = set(b0.velocity.getY(), b1.velocity.getY(),
+            b2.velocity.getY(), b3.velocity.getY());
+        const Float4 halfWv = set(b0.halfWidth, b1.halfWidth, b2.halfWidth,
+            b3.halfWidth);
+        const Float4 halfHv = set(b0.halfHeight, b1.halfHeight, b2.halfHeight,
+            b3.halfHeight);
 
         posXv = madd(velXv, deltaTimeVec, posXv);
         posYv = madd(velYv, deltaTimeVec, posYv);
 
-        const Float4 minXv = load4_aligned(minX);
-        const Float4 maxXv = load4_aligned(maxX);
-        const Float4 minYv = load4_aligned(minY);
-        const Float4 maxYv = load4_aligned(maxY);
+        const Float4 minXv = halfWv;
+        const Float4 maxXv = sub(worldWidthVec, halfWv);
+        const Float4 minYv = halfHv;
+        const Float4 maxYv = sub(worldHeightVec, halfHv);
+        if (movemask(cmplt(maxXv, minXv)) != 0 ||
+            movemask(cmplt(maxYv, minYv)) != 0) {
+            for (size_t lane = 0; lane < 4; ++lane) {
+                MovementBody& body = bodies[i + lane];
+                Vector2D pos = body.position + (body.velocity * deltaTime);
+                float laneMinX = 0.0f;
+                float laneMaxX = 0.0f;
+                float laneMinY = 0.0f;
+                float laneMaxY = 0.0f;
+                clampWorldBounds(body.halfWidth, body.halfHeight,
+                    laneMinX, laneMaxX, laneMinY, laneMaxY);
+                Vector2D clamped(std::clamp(pos.getX(), laneMinX, laneMaxX),
+                    std::clamp(pos.getY(), laneMinY, laneMaxY));
+                body.position = clamped;
+                if (clamped.getX() != pos.getX()) {
+                    body.velocity.setX(0.0f);
+                }
+                if (clamped.getY() != pos.getY()) {
+                    body.velocity.setY(0.0f);
+                }
+            }
+            continue;
+        }
         const Float4 clampedXv = clamp(posXv, minXv, maxXv);
         const Float4 clampedYv = clamp(posYv, minYv, maxYv);
 
@@ -243,20 +262,38 @@ void integrateMovementSIMD(std::vector<MovementBody>& bodies, float deltaTime) {
         const int clampXMask = movemask(xDiff);
         const int clampYMask = movemask(yDiff);
 
-        store4_aligned(posX, clampedXv);
-        store4_aligned(posY, clampedYv);
+        b0.position.setX(extract_lane<0>(clampedXv));
+        b0.position.setY(extract_lane<0>(clampedYv));
+        b1.position.setX(extract_lane<1>(clampedXv));
+        b1.position.setY(extract_lane<1>(clampedYv));
+        b2.position.setX(extract_lane<2>(clampedXv));
+        b2.position.setY(extract_lane<2>(clampedYv));
+        b3.position.setX(extract_lane<3>(clampedXv));
+        b3.position.setY(extract_lane<3>(clampedYv));
 
-        for (size_t lane = 0; lane < 4; ++lane) {
-            MovementBody& body = bodies[i + lane];
-            body.position.setX(posX[lane]);
-            body.position.setY(posY[lane]);
-
-            if ((clampXMask >> lane) & 0x1) {
-                body.velocity.setX(0.0f);
-            }
-            if ((clampYMask >> lane) & 0x1) {
-                body.velocity.setY(0.0f);
-            }
+        if (clampXMask & 0x1) {
+            b0.velocity.setX(0.0f);
+        }
+        if (clampYMask & 0x1) {
+            b0.velocity.setY(0.0f);
+        }
+        if (clampXMask & 0x2) {
+            b1.velocity.setX(0.0f);
+        }
+        if (clampYMask & 0x2) {
+            b1.velocity.setY(0.0f);
+        }
+        if (clampXMask & 0x4) {
+            b2.velocity.setX(0.0f);
+        }
+        if (clampYMask & 0x4) {
+            b2.velocity.setY(0.0f);
+        }
+        if (clampXMask & 0x8) {
+            b3.velocity.setX(0.0f);
+        }
+        if (clampYMask & 0x8) {
+            b3.velocity.setY(0.0f);
         }
     }
 
@@ -375,60 +412,58 @@ void overlapAABBsScalar(
  * @brief SIMD implementation of CollisionManager AABB overlap
  *
  * Matches CollisionManager::narrowphaseSingleThreaded movable-vs-movable:
- * gather 4 pairs into aligned SoA scratch, 4-wide overlap, store.
+ * load 4 AoS AABBs, transpose to SoA, 4-wide overlap, store.
  */
+void transposeAABB4(Float4 r0, Float4 r1, Float4 r2, Float4 r3,
+    Float4& minX, Float4& minY, Float4& maxX, Float4& maxY) {
+    const Float4 t0 = shuffle<0, 1, 0, 1>(r0, r1);
+    const Float4 t1 = shuffle<2, 3, 2, 3>(r0, r1);
+    const Float4 t2 = shuffle<0, 1, 0, 1>(r2, r3);
+    const Float4 t3 = shuffle<2, 3, 2, 3>(r2, r3);
+    minX = shuffle<0, 2, 0, 2>(t0, t2);
+    minY = shuffle<1, 3, 1, 3>(t0, t2);
+    maxX = shuffle<0, 2, 0, 2>(t1, t3);
+    maxY = shuffle<1, 3, 1, 3>(t1, t3);
+}
+
 void overlapAABBsSIMD(
     const std::vector<BenchAABB>& aabbs,
     const std::vector<std::pair<size_t, size_t>>& pairs,
     std::vector<float>& overlapX,
     std::vector<float>& overlapY) {
-    alignas(16) float minXA[4];
-    alignas(16) float minYA[4];
-    alignas(16) float maxXA[4];
-    alignas(16) float maxYA[4];
-    alignas(16) float minXB[4];
-    alignas(16) float minYB[4];
-    alignas(16) float maxXB[4];
-    alignas(16) float maxYB[4];
-    alignas(16) float ox[4];
-    alignas(16) float oy[4];
-
     size_t i = 0;
     const size_t simdEnd = (pairs.size() / 4) * 4;
     for (; i < simdEnd; i += 4) {
-        for (size_t k = 0; k < 4; ++k) {
-            const auto& p = pairs[i + k];
-            const BenchAABB& aA = aabbs[p.first];
-            const BenchAABB& aB = aabbs[p.second];
-            minXA[k] = aA.minX;
-            minYA[k] = aA.minY;
-            maxXA[k] = aA.maxX;
-            maxYA[k] = aA.maxY;
-            minXB[k] = aB.minX;
-            minYB[k] = aB.minY;
-            maxXB[k] = aB.maxX;
-            maxYB[k] = aB.maxY;
-        }
+        const auto& p0 = pairs[i];
+        const auto& p1 = pairs[i + 1];
+        const auto& p2 = pairs[i + 2];
+        const auto& p3 = pairs[i + 3];
 
-        Float4 vMinXA = load4_aligned(minXA);
-        Float4 vMinYA = load4_aligned(minYA);
-        Float4 vMaxXA = load4_aligned(maxXA);
-        Float4 vMaxYA = load4_aligned(maxYA);
-        Float4 vMinXB = load4_aligned(minXB);
-        Float4 vMinYB = load4_aligned(minYB);
-        Float4 vMaxXB = load4_aligned(maxXB);
-        Float4 vMaxYB = load4_aligned(maxYB);
+        Float4 vMinXA;
+        Float4 vMinYA;
+        Float4 vMaxXA;
+        Float4 vMaxYA;
+        Float4 vMinXB;
+        Float4 vMinYB;
+        Float4 vMaxXB;
+        Float4 vMaxYB;
+        transposeAABB4(
+            load4(&aabbs[p0.first].minX),
+            load4(&aabbs[p1.first].minX),
+            load4(&aabbs[p2.first].minX),
+            load4(&aabbs[p3.first].minX),
+            vMinXA, vMinYA, vMaxXA, vMaxYA);
+        transposeAABB4(
+            load4(&aabbs[p0.second].minX),
+            load4(&aabbs[p1.second].minX),
+            load4(&aabbs[p2.second].minX),
+            load4(&aabbs[p3.second].minX),
+            vMinXB, vMinYB, vMaxXB, vMaxYB);
 
-        Float4 overlapXv = sub(min(vMaxXA, vMaxXB), max(vMinXA, vMinXB));
-        Float4 overlapYv = sub(min(vMaxYA, vMaxYB), max(vMinYA, vMinYB));
-
-        store4_aligned(ox, overlapXv);
-        store4_aligned(oy, overlapYv);
-
-        for (size_t k = 0; k < 4; ++k) {
-            overlapX[i + k] = ox[k];
-            overlapY[i + k] = oy[k];
-        }
+        const Float4 overlapXv = sub(min(vMaxXA, vMaxXB), max(vMinXA, vMinXB));
+        const Float4 overlapYv = sub(min(vMaxYA, vMaxYB), max(vMinYA, vMinYB));
+        store4(&overlapX[i], overlapXv);
+        store4(&overlapY[i], overlapYv);
     }
 
     for (; i < pairs.size(); ++i) {

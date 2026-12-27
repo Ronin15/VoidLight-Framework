@@ -30,8 +30,13 @@ loadingState->configure(GameStateId::GAME_PLAY, config);
 mp_stateManager->changeState(GameStateId::LOADING);
 ```
 
-`configure(...)` resets progress, completion, pathfinding-wait, and error state
-so the same registered `LoadingState` instance can be reused.
+The two-argument form stays `WorldLoadKind::NewWorld` and still calls
+`WorldManager::loadNewWorld`. `SavedWorld` calls `WorldManager::loadWorld`.
+`OlderSlot` copies the config, sets `populate = false`, and calls
+`loadNewWorld`. The worker generates only. It does not apply save blobs.
+
+`configure(...)` resets progress, completion, pathfinding-wait, load kind, and
+error state so the same registered `LoadingState` instance can be reused.
 
 ## Lifecycle
 
@@ -95,6 +100,14 @@ bool GamePlayState::enter()
         return true;
     }
 
+    if (savedLoad && !worldMgr.hasActiveWorld()) {
+        m_savedLoadReady = false;
+        m_savedLoadRequested = false;
+        m_worldLoaded = false;
+        m_needsMainMenu = true;
+        return true;
+    }
+
     GameEngine::Instance().setGlobalPause(false);
     // ... normal gameplay initialization inline in enter()
     return true;
@@ -104,9 +117,14 @@ void GamePlayState::update(float)
 {
     if (m_needsLoading) {
         m_needsLoading = false;
-        loadingState->configure(GameStateId::GAME_PLAY, config);
+        loadingState->configure(GameStateId::GAME_PLAY, config, loadKind);
         m_transitioningToLoading = true;
         mp_stateManager->changeState(GameStateId::LOADING);
+        return;
+    }
+    if (m_needsMainMenu) {
+        m_needsMainMenu = false;
+        mp_stateManager->changeState(GameStateId::MAIN_MENU);
         return;
     }
 }

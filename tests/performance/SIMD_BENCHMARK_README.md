@@ -50,9 +50,11 @@ cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C build
 ## Platform Detection
 
 The benchmark automatically detects and reports:
-- **x86-64**: SSE2, AVX2 (with -march=native)
-- **ARM64**: NEON (Apple Silicon)
-- **Scalar**: Fallback if no SIMD available
+- **x86-64 Release / ReleaseSafe**: `AVX2 ISA, 4-wide kernels (x86-64)` — ReleaseSafe uses the same ship ISA as Release and prints the same AVX2 4-wide string; kernels stay 4-wide
+- **x86-64 Debug**: `SSE2 ISA, 4-wide kernels (x86-64)` unless the compiler enables AVX2
+- **x86-64 Profile**: `SSE2 ISA, 4-wide kernels (x86-64)` on the SSE4.2 / `x86-64-v2` pin
+- **ARM64**: `NEON, 4-wide kernels (ARM64)`
+- **Scalar**: `Scalar (no SIMD)` if no SIMD is available
 
 ## Build Configuration Impact
 
@@ -62,7 +64,7 @@ The benchmark automatically detects and reports:
 - Tests pass without requiring speedup
 
 ### Release Build
-- Uses the same Release ISA flags as engine objects (`x86-64-v3` / AVX2 / FMA on non-Apple)
+- Uses the same Release ISA flags as engine objects (`x86-64-v3` / AVX2 / FMA on non-Apple; Apple Silicon uses `-mcpu=apple-m1`)
 - SIMD intrinsics properly optimized
 - Auto-vectorization of scalar code enabled
 - **Required for performance validation**
@@ -72,7 +74,7 @@ The benchmark automatically detects and reports:
 1. **ParticleManager Shows Best SIMD Gains**: 4.8x speedup validates claims
 2. **Compiler Auto-Vectorization Is Excellent**: Simple loops (bounds expansion, masking) achieve near-parity
 3. **Complex Operations Benefit Most**: Multi-step physics (FMA, multiple operations) shows largest SIMD advantage
-4. **Platform Matters**: ARM64 NEON typically shows better speedups than x86-64 SSE2 due to more efficient instruction encoding
+4. **Platform Matters**: ARM64 NEON and x86-64 AVX2 both run 4-wide kernels; measured speedups differ by ISA and instruction encoding
 
 ## Interpreting Results
 
@@ -140,7 +142,7 @@ ninja -C build simd_performance_benchmark && \
 ### SIMD Not Detected
 - **Symptom**: "Detected SIMD: Scalar (no SIMD)"
 - **Cause**: Missing compiler flags or architecture detection
-- **Fix**: Ensure `-march=native` in Release builds
+- **Fix**: Configure a Release build so first-party TUs get `-march=x86-64-v3` through `VoidLightProjectFlags`
 
 ### All Benchmarks Fail in Debug
 - **Expected**: Debug builds disable optimizations
@@ -148,7 +150,7 @@ ninja -C build simd_performance_benchmark && \
 
 ### Lower Speedups Than Claimed
 - **Check**: Build configuration (should be Release with -O3)
-- **Check**: Platform (ARM64 NEON typically faster than x86-64 SSE2)
+- **Check**: Platform (x86-64 AVX2 ISA, 4-wide kernels; ARM64 NEON 4-wide kernels)
 - **Note**: Compiler auto-vectorization reduces SIMD advantage for simple patterns
 
 ## Related Files

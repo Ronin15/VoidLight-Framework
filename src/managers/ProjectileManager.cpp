@@ -542,7 +542,7 @@ void ProjectileManager::processBatch(const std::vector<size_t>& indices,
         if (batchCount < 4) {
             for (size_t lane = 0; lane < batchCount; ++lane) {
                 if (updateMovementScalar(*batchTransforms[lane], *batchHotData[lane])) {
-                    TransformData* transform = batchTransforms[lane];
+                    const TransformData* transform = batchTransforms[lane];
                     Vector2D impactNormal(0.0f, 0.0f);
                     if (transform->position.getX() <= batchHotData[lane]->halfWidth) {
                         impactNormal.setX(-1.0f);
@@ -561,53 +561,66 @@ void ProjectileManager::processBatch(const std::vector<size_t>& indices,
             return;
         }
 
-        alignas(16) float posX[4];
-        alignas(16) float posY[4];
-        alignas(16) float velX[4];
-        alignas(16) float velY[4];
-        alignas(16) float minX[4];
-        alignas(16) float maxX[4];
-        alignas(16) float minY[4];
-        alignas(16) float maxY[4];
+        TransformData* t0 = batchTransforms[0];
+        TransformData* t1 = batchTransforms[1];
+        TransformData* t2 = batchTransforms[2];
+        TransformData* t3 = batchTransforms[3];
+        const EntityHotData* h0 = batchHotData[0];
+        const EntityHotData* h1 = batchHotData[1];
+        const EntityHotData* h2 = batchHotData[2];
+        const EntityHotData* h3 = batchHotData[3];
 
-        for (size_t lane = 0; lane < 4; ++lane) {
-            TransformData* transform = batchTransforms[lane];
-            const EntityHotData* hotData = batchHotData[lane];
-            posX[lane] = transform->position.getX();
-            posY[lane] = transform->position.getY();
-            velX[lane] = transform->velocity.getX();
-            velY[lane] = transform->velocity.getY();
-            float laneMinX = hotData->halfWidth;
-            float laneMaxX = worldWidth - hotData->halfWidth;
-            float laneMinY = hotData->halfHeight;
-            float laneMaxY = worldHeight - hotData->halfHeight;
-            if (laneMaxX < laneMinX) {
-                laneMinX = worldWidth * 0.5f;
-                laneMaxX = laneMinX;
+        const Float4 halfWv = set(h0->halfWidth, h1->halfWidth, h2->halfWidth,
+            h3->halfWidth);
+        const Float4 halfHv = set(h0->halfHeight, h1->halfHeight, h2->halfHeight,
+            h3->halfHeight);
+        const Float4 minXv = halfWv;
+        const Float4 maxXv = sub(broadcast(worldWidth), halfWv);
+        const Float4 minYv = halfHv;
+        const Float4 maxYv = sub(broadcast(worldHeight), halfHv);
+        if (movemask(cmplt(maxXv, minXv)) != 0 ||
+            movemask(cmplt(maxYv, minYv)) != 0) {
+            for (size_t lane = 0; lane < 4; ++lane) {
+                if (updateMovementScalar(*batchTransforms[lane], *batchHotData[lane])) {
+                    const TransformData* transform = batchTransforms[lane];
+                    Vector2D impactNormal(0.0f, 0.0f);
+                    if (transform->position.getX() <= batchHotData[lane]->halfWidth) {
+                        impactNormal.setX(-1.0f);
+                    } else if (transform->position.getX() >= worldWidth - batchHotData[lane]->halfWidth) {
+                        impactNormal.setX(1.0f);
+                    }
+                    if (transform->position.getY() <= batchHotData[lane]->halfHeight) {
+                        impactNormal.setY(-1.0f);
+                    } else if (transform->position.getY() >= worldHeight - batchHotData[lane]->halfHeight) {
+                        impactNormal.setY(1.0f);
+                    }
+                    pendingEmbeds.emplace_back(batchEdmIndices[lane], impactNormal);
+                }
             }
-            if (laneMaxY < laneMinY) {
-                laneMinY = worldHeight * 0.5f;
-                laneMaxY = laneMinY;
-            }
-            minX[lane] = laneMinX;
-            maxX[lane] = laneMaxX;
-            minY[lane] = laneMinY;
-            maxY[lane] = laneMaxY;
+            batchCount = 0;
+            return;
         }
 
+        const float velX0 = t0->velocity.getX();
+        const float velY0 = t0->velocity.getY();
+        const float velX1 = t1->velocity.getX();
+        const float velY1 = t1->velocity.getY();
+        const float velX2 = t2->velocity.getX();
+        const float velY2 = t2->velocity.getY();
+        const float velX3 = t3->velocity.getX();
+        const float velY3 = t3->velocity.getY();
+
         const Float4 deltaTimeVec = broadcast(deltaTime);
-        Float4 posXv = load4_aligned(posX);
-        Float4 posYv = load4_aligned(posY);
-        const Float4 velXv = load4_aligned(velX);
-        const Float4 velYv = load4_aligned(velY);
+        Float4 posXv = set(t0->position.getX(), t1->position.getX(),
+            t2->position.getX(), t3->position.getX());
+        Float4 posYv = set(t0->position.getY(), t1->position.getY(),
+            t2->position.getY(), t3->position.getY());
+        const Float4 velXv = set(velX0, velX1, velX2, velX3);
+        const Float4 velYv = set(velY0, velY1, velY2, velY3);
 
         posXv = madd(velXv, deltaTimeVec, posXv);
         posYv = madd(velYv, deltaTimeVec, posYv);
 
-        const Float4 minXv = load4_aligned(minX);
-        const Float4 maxXv = load4_aligned(maxX);
-        const Float4 minYv = load4_aligned(minY);
-        const Float4 maxYv = load4_aligned(maxY);
         const Float4 clampedXv = clamp(posXv, minXv, maxXv);
         const Float4 clampedYv = clamp(posYv, minYv, maxYv);
 
@@ -618,33 +631,80 @@ void ProjectileManager::processBatch(const std::vector<size_t>& indices,
         const int clampXMask = movemask(xDiff);
         const int clampYMask = movemask(yDiff);
 
-        store4_aligned(posX, clampedXv);
-        store4_aligned(posY, clampedYv);
+        t0->position.setX(extract_lane<0>(clampedXv));
+        t0->position.setY(extract_lane<0>(clampedYv));
+        t1->position.setX(extract_lane<1>(clampedXv));
+        t1->position.setY(extract_lane<1>(clampedYv));
+        t2->position.setX(extract_lane<2>(clampedXv));
+        t2->position.setY(extract_lane<2>(clampedYv));
+        t3->position.setX(extract_lane<3>(clampedXv));
+        t3->position.setY(extract_lane<3>(clampedYv));
+
+        if (clampXMask & 0x1) {
+            t0->velocity.setX(0.0f);
+        }
+        if (clampYMask & 0x1) {
+            t0->velocity.setY(0.0f);
+        }
+        if (clampXMask & 0x2) {
+            t1->velocity.setX(0.0f);
+        }
+        if (clampYMask & 0x2) {
+            t1->velocity.setY(0.0f);
+        }
+        if (clampXMask & 0x4) {
+            t2->velocity.setX(0.0f);
+        }
+        if (clampYMask & 0x4) {
+            t2->velocity.setY(0.0f);
+        }
+        if (clampXMask & 0x8) {
+            t3->velocity.setX(0.0f);
+        }
+        if (clampYMask & 0x8) {
+            t3->velocity.setY(0.0f);
+        }
 
         const int boundaryMask = clampXMask | clampYMask;
-        for (size_t lane = 0; lane < 4; ++lane) {
-            TransformData* transform = batchTransforms[lane];
-            transform->position.setX(posX[lane]);
-            transform->position.setY(posY[lane]);
-
-            if ((clampXMask >> lane) & 0x1) {
-                transform->velocity.setX(0.0f);
+        if (boundaryMask & 0x1) {
+            Vector2D impactNormal(0.0f, 0.0f);
+            if (clampXMask & 0x1) {
+                impactNormal.setX((velX0 > 0.0f) ? 1.0f : -1.0f);
             }
-            if ((clampYMask >> lane) & 0x1) {
-                transform->velocity.setY(0.0f);
+            if (clampYMask & 0x1) {
+                impactNormal.setY((velY0 > 0.0f) ? 1.0f : -1.0f);
             }
-
-            // Embed projectiles that hit the world boundary (deferred)
-            if ((boundaryMask >> lane) & 0x1) {
-                Vector2D impactNormal(0.0f, 0.0f);
-                if ((clampXMask >> lane) & 0x1) {
-                    impactNormal.setX((velX[lane] > 0.0f) ? 1.0f : -1.0f);
-                }
-                if ((clampYMask >> lane) & 0x1) {
-                    impactNormal.setY((velY[lane] > 0.0f) ? 1.0f : -1.0f);
-                }
-                pendingEmbeds.emplace_back(batchEdmIndices[lane], impactNormal);
+            pendingEmbeds.emplace_back(batchEdmIndices[0], impactNormal);
+        }
+        if (boundaryMask & 0x2) {
+            Vector2D impactNormal(0.0f, 0.0f);
+            if (clampXMask & 0x2) {
+                impactNormal.setX((velX1 > 0.0f) ? 1.0f : -1.0f);
             }
+            if (clampYMask & 0x2) {
+                impactNormal.setY((velY1 > 0.0f) ? 1.0f : -1.0f);
+            }
+            pendingEmbeds.emplace_back(batchEdmIndices[1], impactNormal);
+        }
+        if (boundaryMask & 0x4) {
+            Vector2D impactNormal(0.0f, 0.0f);
+            if (clampXMask & 0x4) {
+                impactNormal.setX((velX2 > 0.0f) ? 1.0f : -1.0f);
+            }
+            if (clampYMask & 0x4) {
+                impactNormal.setY((velY2 > 0.0f) ? 1.0f : -1.0f);
+            }
+            pendingEmbeds.emplace_back(batchEdmIndices[2], impactNormal);
+        }
+        if (boundaryMask & 0x8) {
+            Vector2D impactNormal(0.0f, 0.0f);
+            if (clampXMask & 0x8) {
+                impactNormal.setX((velX3 > 0.0f) ? 1.0f : -1.0f);
+            }
+            if (clampYMask & 0x8) {
+                impactNormal.setY((velY3 > 0.0f) ? 1.0f : -1.0f);
+            }
+            pendingEmbeds.emplace_back(batchEdmIndices[3], impactNormal);
         }
 
         batchCount = 0;

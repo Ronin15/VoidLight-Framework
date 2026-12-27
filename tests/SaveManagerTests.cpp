@@ -10,12 +10,15 @@
 #include "entities/Player.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/SaveGameManager.hpp"
+#include "world/HarvestType.hpp"
 #include "world/WorldData.hpp"
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -71,6 +74,23 @@ struct TestFixture {
             std::filesystem::remove("tests/test_data/game_saves/slice25_dead.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice25_v4.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice25_baddead.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice27_world.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice27_v5.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice27_trunc.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice27_badblock.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice27_twoarg.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice28_inventory.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice28_twoarg.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice28_v6.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice28_trunc.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice28_badblock.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice28_dupid.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice29_session.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice29_twoarg.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice29_v7.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice29_trunc.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice29_badblock.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice29_badweather.dat");
         } catch (...) {}
 
         EntityDataManager::Instance().clean();
@@ -1258,4 +1278,1082 @@ BOOST_AUTO_TEST_CASE(TestVersion5DeadBitOtherThanZeroOrOneFailsLoad) {
         loadedActors));
     BOOST_CHECK_CLOSE(loaded.getPosition().getX(), 4.0f, 0.001f);
     BOOST_CHECK_CLOSE(loaded.getPosition().getY(), 5.0f, 0.001f);
+}
+
+void writeVersion6WorldBlob(const std::string& fileName, const Player& player,
+    const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+    const TrackedActorSaveBlob& actors, const WorldSaveBlob& world, bool truncateWorld) {
+    const std::string fullPath = "tests/test_data/game_saves/" + fileName;
+    std::filesystem::create_directories("tests/test_data/game_saves");
+    std::ofstream file(fullPath, std::ios::binary | std::ios::out);
+    BOOST_REQUIRE(file.is_open());
+    file.seekp(sizeof(SaveGameHeader));
+    const std::streampos dataStart = file.tellp();
+    BinarySerial::Writer writer(file);
+    BOOST_REQUIRE(writer.writeSerializable(player.getPosition()));
+    BOOST_REQUIRE(writer.writeString(player.getTextureID()));
+    BOOST_REQUIRE(writer.writeString(player.getCurrentStateName()));
+    BOOST_REQUIRE(writer.writeString("current_level_id"));
+    writeDiscoveryTail(file, writer, discovery);
+    writeStandingTail(writer, standing);
+    BOOST_REQUIRE(writer.writeString(actors.worldId));
+    const uint32_t recordCount = static_cast<uint32_t>(actors.records.size());
+    BOOST_REQUIRE(writer.write(recordCount));
+    for (const TrackedActorSaveRecord& record : actors.records) {
+        BOOST_REQUIRE(writer.write(record.id));
+        BOOST_REQUIRE(writer.write(record.nameLength));
+        if (record.nameLength > 0) {
+            file.write(record.name.data(), static_cast<std::streamsize>(record.nameLength));
+            BOOST_REQUIRE(file.good());
+        }
+        BOOST_REQUIRE(writer.write(record.category));
+        BOOST_REQUIRE(writer.write(record.typeId));
+        BOOST_REQUIRE(writer.write(record.subtypeId));
+        BOOST_REQUIRE(writer.write(record.faction));
+        BOOST_REQUIRE(writer.write(record.posX));
+        BOOST_REQUIRE(writer.write(record.posY));
+        BOOST_REQUIRE(writer.write(record.relationScore));
+        BOOST_REQUIRE(writer.write(record.hasNeed));
+        if (record.hasNeed == 1) {
+            BOOST_REQUIRE(writer.write(record.needPressure));
+        }
+        BOOST_REQUIRE(writer.write(record.dead));
+    }
+    BOOST_REQUIRE(writer.writeString(world.worldId));
+    if (truncateWorld) {
+        stampSaveHeader(file, 6, dataStart);
+        return;
+    }
+    BOOST_REQUIRE(writer.write(world.blockVersion));
+    const int32_t width = static_cast<int32_t>(world.config.width);
+    const int32_t height = static_cast<int32_t>(world.config.height);
+    const int32_t seed = static_cast<int32_t>(world.config.seed);
+    BOOST_REQUIRE(writer.write(width));
+    BOOST_REQUIRE(writer.write(height));
+    BOOST_REQUIRE(writer.write(seed));
+    BOOST_REQUIRE(writer.write(world.config.elevationFrequency));
+    BOOST_REQUIRE(writer.write(world.config.humidityFrequency));
+    BOOST_REQUIRE(writer.write(world.config.waterLevel));
+    BOOST_REQUIRE(writer.write(world.config.mountainLevel));
+    const uint8_t populate = world.config.populate ? 1 : 0;
+    BOOST_REQUIRE(writer.write(populate));
+    const uint32_t harvestableCount = static_cast<uint32_t>(world.harvestables.size());
+    BOOST_REQUIRE(writer.write(harvestableCount));
+    for (const HarvestableDepletionSaveRecord& record : world.harvestables) {
+        BOOST_REQUIRE(writer.write(record.tileX));
+        BOOST_REQUIRE(writer.write(record.tileY));
+        BOOST_REQUIRE(writer.write(record.harvestType));
+        BOOST_REQUIRE(writer.writeString(record.resourceId));
+        BOOST_REQUIRE(writer.write(record.remainingRespawn));
+    }
+    const uint32_t scarceCount = static_cast<uint32_t>(world.scarceCells.size());
+    BOOST_REQUIRE(writer.write(scarceCount));
+    for (const ScarceCellSaveRecord& cell : world.scarceCells) {
+        BOOST_REQUIRE(writer.write(cell.cellX));
+        BOOST_REQUIRE(writer.write(cell.cellY));
+        BOOST_REQUIRE(writer.write(cell.centerX));
+        BOOST_REQUIRE(writer.write(cell.centerY));
+    }
+    BOOST_REQUIRE(writer.write(world.herdRecordVersion));
+    const uint32_t herdCount = static_cast<uint32_t>(world.herds.size());
+    BOOST_REQUIRE(writer.write(herdCount));
+    for (const AnonymousHerdSaveRecord& record : world.herds) {
+        BOOST_REQUIRE(writer.write(record.typeId));
+        BOOST_REQUIRE(writer.write(record.subtypeId));
+        BOOST_REQUIRE(writer.write(record.posX));
+        BOOST_REQUIRE(writer.write(record.posY));
+        BOOST_REQUIRE(writer.write(record.relationScore));
+        for (uint8_t reserved : record.reserved) {
+            BOOST_REQUIRE(writer.write(reserved));
+        }
+    }
+    stampSaveHeader(file, 6, dataStart);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion6SaveLoadRoundTripsWorldBlob) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    TrackedActorSaveRecord wolf{};
+    wolf.id = 7;
+    wolf.category = static_cast<uint8_t>(CreatureCategory::Animal);
+    wolf.dead = 1;
+    actors.records.push_back(wolf);
+
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.config.elevationFrequency = 0.1f;
+    world.config.humidityFrequency = 0.1f;
+    world.config.waterLevel = 0.3f;
+    world.config.mountainLevel = 0.7f;
+    world.config.populate = false;
+    HarvestableDepletionSaveRecord harvest{};
+    harvest.tileX = 4;
+    harvest.tileY = 5;
+    harvest.harvestType = static_cast<uint8_t>(VoidLight::HarvestType::Chopping);
+    harvest.resourceId = "wood";
+    harvest.remainingRespawn = 12.5f;
+    world.harvestables.push_back(harvest);
+    ScarceCellSaveRecord scarce{};
+    scarce.cellX = 1;
+    scarce.cellY = 2;
+    scarce.centerX = 48.0f;
+    scarce.centerY = 80.0f;
+    world.scarceCells.push_back(scarce);
+    world.herdRecordVersion = 1;
+    AnonymousHerdSaveRecord herd{};
+    herd.typeId = 2;
+    herd.subtypeId = 1;
+    herd.posX = 64.0f;
+    herd.posY = 96.0f;
+    herd.relationScore = -3;
+    world.herds.push_back(herd);
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice27_world.dat", player, discovery, standing, actors, world));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    BOOST_REQUIRE(saves.load("slice27_world.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld));
+    BOOST_CHECK_EQUAL(loadedWorld.worldId, "generated_99");
+    BOOST_CHECK_EQUAL(loadedWorld.config.seed, 99);
+    BOOST_CHECK_EQUAL(loadedWorld.config.width, 32);
+    BOOST_CHECK_EQUAL(loadedWorld.config.height, 32);
+    BOOST_REQUIRE_EQUAL(loadedWorld.harvestables.size(), 1u);
+    BOOST_CHECK_EQUAL(loadedWorld.harvestables[0].tileX, 4);
+    BOOST_CHECK_EQUAL(loadedWorld.harvestables[0].tileY, 5);
+    BOOST_CHECK_EQUAL(loadedWorld.harvestables[0].harvestType,
+        static_cast<uint8_t>(VoidLight::HarvestType::Chopping));
+    BOOST_CHECK_EQUAL(loadedWorld.harvestables[0].resourceId, "wood");
+    BOOST_CHECK_CLOSE(loadedWorld.harvestables[0].remainingRespawn, 12.5f, 0.001f);
+    BOOST_REQUIRE_EQUAL(loadedWorld.scarceCells.size(), 1u);
+    BOOST_CHECK_EQUAL(loadedWorld.scarceCells[0].cellX, 1);
+    BOOST_CHECK_EQUAL(loadedWorld.scarceCells[0].cellY, 2);
+    BOOST_CHECK_CLOSE(loadedWorld.scarceCells[0].centerX, 48.0f, 0.001f);
+    BOOST_CHECK_CLOSE(loadedWorld.scarceCells[0].centerY, 80.0f, 0.001f);
+    BOOST_REQUIRE_EQUAL(loadedWorld.herds.size(), 1u);
+    BOOST_CHECK_EQUAL(loadedWorld.herds[0].typeId, 2);
+    BOOST_CHECK_EQUAL(loadedWorld.herds[0].subtypeId, 1);
+    BOOST_CHECK_CLOSE(loadedWorld.herds[0].posX, 64.0f, 0.001f);
+    BOOST_CHECK_CLOSE(loadedWorld.herds[0].posY, 96.0f, 0.001f);
+    BOOST_CHECK_EQUAL(loadedWorld.herds[0].relationScore, -3);
+    for (uint8_t reserved : loadedWorld.herds[0].reserved) {
+        BOOST_CHECK_EQUAL(reserved, 0);
+    }
+
+    Player discarded;
+    DiscoverySaveBlob discardedDiscovery;
+    PlayerStandingSaveBlob discardedStanding;
+    TrackedActorSaveBlob discardedActors;
+    BOOST_REQUIRE(saves.load("slice27_world.dat", discarded, discardedDiscovery,
+        discardedStanding, discardedActors));
+    BOOST_REQUIRE_EQUAL(discardedActors.records.size(), 1u);
+    BOOST_CHECK_EQUAL(discardedActors.records[0].id, 7u);
+    BOOST_CHECK_EQUAL(discardedActors.records[0].dead, 1);
+
+    Player twoArgPlayer;
+    twoArgPlayer.setPosition(Vector2D(9.0f, 8.0f));
+    BOOST_REQUIRE(saves.save("slice27_twoarg.dat", twoArgPlayer));
+    Player twoArgLoaded;
+    DiscoverySaveBlob twoArgDiscovery;
+    PlayerStandingSaveBlob twoArgStanding;
+    TrackedActorSaveBlob twoArgActors;
+    WorldSaveBlob twoArgWorld;
+    BOOST_REQUIRE(saves.load("slice27_twoarg.dat", twoArgLoaded, twoArgDiscovery,
+        twoArgStanding, twoArgActors, twoArgWorld));
+    BOOST_CHECK(twoArgWorld.worldId.empty());
+    BOOST_CHECK(twoArgWorld.harvestables.empty());
+    BOOST_CHECK(twoArgWorld.scarceCells.empty());
+    BOOST_CHECK(twoArgWorld.herds.empty());
+}
+
+WorldSaveBlob makeFiniteVersion6WorldBlob() {
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.config.elevationFrequency = 0.1f;
+    world.config.humidityFrequency = 0.1f;
+    world.config.waterLevel = 0.3f;
+    world.config.mountainLevel = 0.7f;
+    world.config.populate = false;
+    HarvestableDepletionSaveRecord harvest{};
+    harvest.tileX = 4;
+    harvest.tileY = 5;
+    harvest.harvestType = static_cast<uint8_t>(VoidLight::HarvestType::Chopping);
+    harvest.resourceId = "wood";
+    harvest.remainingRespawn = 12.5f;
+    world.harvestables.push_back(harvest);
+    ScarceCellSaveRecord scarce{};
+    scarce.cellX = 1;
+    scarce.cellY = 2;
+    scarce.centerX = 48.0f;
+    scarce.centerY = 80.0f;
+    world.scarceCells.push_back(scarce);
+    world.herdRecordVersion = 1;
+    AnonymousHerdSaveRecord herd{};
+    herd.typeId = 2;
+    herd.subtypeId = 1;
+    herd.posX = 64.0f;
+    herd.posY = 96.0f;
+    herd.relationScore = -3;
+    world.herds.push_back(herd);
+    return world;
+}
+
+bool loadVersion6WorldBlob(SaveGameManager& saves, const std::string& fileName) {
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    return saves.load(fileName, loaded, loadedDiscovery, loadedStanding, loadedActors,
+        loadedWorld);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion6NonFiniteGenerationFloatFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+
+    const float nanValue = std::numeric_limits<float>::quiet_NaN();
+    const char* files[4] = {
+        "slice27_nan_elev.dat",
+        "slice27_nan_humid.dat",
+        "slice27_nan_water.dat",
+        "slice27_nan_mountain.dat",
+    };
+    for (int i = 0; i < 4; ++i) {
+        WorldSaveBlob world = makeFiniteVersion6WorldBlob();
+        if (i == 0) {
+            world.config.elevationFrequency = nanValue;
+        } else if (i == 1) {
+            world.config.humidityFrequency = nanValue;
+        } else if (i == 2) {
+            world.config.waterLevel = nanValue;
+        } else {
+            world.config.mountainLevel = nanValue;
+        }
+        Player player;
+        player.setPosition(Vector2D(40.0f, 72.0f));
+        BOOST_REQUIRE(saves.save(files[i], player, discovery, standing, actors, world));
+        BOOST_CHECK(!loadVersion6WorldBlob(saves, files[i]));
+        std::filesystem::remove(std::string("tests/test_data/game_saves/") + files[i]);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion6NonFiniteScarceCenterFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+
+    WorldSaveBlob nanX = makeFiniteVersion6WorldBlob();
+    nanX.scarceCells[0].centerX = std::numeric_limits<float>::quiet_NaN();
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice27_nan_scarce_x.dat", player, discovery, standing, actors,
+        nanX));
+    BOOST_CHECK(!loadVersion6WorldBlob(saves, "slice27_nan_scarce_x.dat"));
+
+    WorldSaveBlob infY = makeFiniteVersion6WorldBlob();
+    infY.scarceCells[0].centerY = std::numeric_limits<float>::infinity();
+    BOOST_REQUIRE(saves.save("slice27_inf_scarce_y.dat", player, discovery, standing, actors,
+        infY));
+    BOOST_CHECK(!loadVersion6WorldBlob(saves, "slice27_inf_scarce_y.dat"));
+
+    std::filesystem::remove("tests/test_data/game_saves/slice27_nan_scarce_x.dat");
+    std::filesystem::remove("tests/test_data/game_saves/slice27_inf_scarce_y.dat");
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion6NonFiniteHerdPoseFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+
+    WorldSaveBlob nanX = makeFiniteVersion6WorldBlob();
+    nanX.herds[0].posX = std::numeric_limits<float>::quiet_NaN();
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice27_nan_herd_x.dat", player, discovery, standing, actors,
+        nanX));
+    BOOST_CHECK(!loadVersion6WorldBlob(saves, "slice27_nan_herd_x.dat"));
+
+    WorldSaveBlob infY = makeFiniteVersion6WorldBlob();
+    infY.herds[0].posY = std::numeric_limits<float>::infinity();
+    BOOST_REQUIRE(saves.save("slice27_inf_herd_y.dat", player, discovery, standing, actors,
+        infY));
+    BOOST_CHECK(!loadVersion6WorldBlob(saves, "slice27_inf_herd_y.dat"));
+
+    std::filesystem::remove("tests/test_data/game_saves/slice27_nan_herd_x.dat");
+    std::filesystem::remove("tests/test_data/game_saves/slice27_inf_herd_y.dat");
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion5SaveLoadsPlayerActorsWithoutWorld) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    VoidLight::WorldData world;
+    world.worldId = "generated_99";
+    world.allocateDiscovery(32, 32);
+    BOOST_REQUIRE(world.markExploredNeighborhood(8, 8));
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    discovery.chunksX = static_cast<uint16_t>(world.discoveryChunksX);
+    discovery.chunksY = static_cast<uint16_t>(world.discoveryChunksY);
+    discovery.bytes = world.discovery;
+
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion5ActorDeadBit("slice27_v5.dat", source, discovery, standing, 1);
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    BOOST_REQUIRE(saves.load("slice27_v5.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld));
+    BOOST_CHECK(loadedWorld.worldId.empty());
+    BOOST_CHECK(loadedWorld.harvestables.empty());
+    BOOST_CHECK(loadedWorld.scarceCells.empty());
+    BOOST_CHECK(loadedWorld.herds.empty());
+    BOOST_REQUIRE_EQUAL(loadedActors.records.size(), 1u);
+    BOOST_CHECK_EQUAL(loadedActors.records[0].dead, 1);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion6TruncatedWorldTailFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion6WorldBlob("slice27_trunc.dat", source, discovery, standing, actors, world,
+        true);
+
+    Player truncated;
+    truncated.setPosition(Vector2D(4.0f, 5.0f));
+    DiscoverySaveBlob truncatedDiscovery;
+    PlayerStandingSaveBlob truncatedStanding;
+    TrackedActorSaveBlob truncatedActors;
+    WorldSaveBlob truncatedWorld;
+    BOOST_CHECK(!saves.load("slice27_trunc.dat", truncated, truncatedDiscovery,
+        truncatedStanding, truncatedActors, truncatedWorld));
+    BOOST_CHECK_CLOSE(truncated.getPosition().getX(), 4.0f, 0.001f);
+    BOOST_CHECK_CLOSE(truncated.getPosition().getY(), 5.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion6BadBlockVersionFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 2;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.herdRecordVersion = 1;
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion6WorldBlob("slice27_badblock.dat", source, discovery, standing, actors, world,
+        false);
+
+    Player loaded;
+    loaded.setPosition(Vector2D(4.0f, 5.0f));
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    BOOST_CHECK(!saves.load("slice27_badblock.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld));
+    BOOST_CHECK_CLOSE(loaded.getPosition().getX(), 4.0f, 0.001f);
+    BOOST_CHECK_CLOSE(loaded.getPosition().getY(), 5.0f, 0.001f);
+}
+
+void fillEmptyInventorySlots(std::vector<InventorySlotSaveRecord>& slots, uint16_t count) {
+    slots.assign(count, InventorySlotSaveRecord{});
+}
+
+void writeVersion7InventoryTail(const std::string& fileName, const Player& player,
+    const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+    const TrackedActorSaveBlob& actors, const WorldSaveBlob& world,
+    const InventorySaveBlob& inventories, bool truncateInventory) {
+    writeVersion6WorldBlob(fileName, player, discovery, standing, actors, world, false);
+    const std::string fullPath = "tests/test_data/game_saves/" + fileName;
+    std::ofstream file(fullPath, std::ios::binary | std::ios::in | std::ios::out);
+    BOOST_REQUIRE(file.is_open());
+    file.seekp(0, std::ios::end);
+    const std::streampos dataStart = static_cast<std::streamoff>(sizeof(SaveGameHeader));
+    BinarySerial::Writer writer(file);
+    BOOST_REQUIRE(writer.writeString(inventories.worldId));
+    if (truncateInventory) {
+        stampSaveHeader(file, 7, dataStart);
+        return;
+    }
+    BOOST_REQUIRE(writer.write(inventories.blockVersion));
+    BOOST_REQUIRE(writer.write(inventories.hasPlayer));
+    if (inventories.hasPlayer == 1) {
+        const uint16_t playerSlotCount =
+            static_cast<uint16_t>(inventories.playerSlots.size());
+        BOOST_REQUIRE(writer.write(playerSlotCount));
+        for (const InventorySlotSaveRecord& slot : inventories.playerSlots) {
+            BOOST_REQUIRE(writer.writeString(slot.resourceId));
+            BOOST_REQUIRE(writer.write(slot.quantity));
+        }
+    }
+    const uint32_t recordCount = static_cast<uint32_t>(inventories.records.size());
+    BOOST_REQUIRE(writer.write(recordCount));
+    for (const InventoryActorSaveRecord& record : inventories.records) {
+        BOOST_REQUIRE(writer.write(record.actorId));
+        const uint16_t slotCount = static_cast<uint16_t>(record.slots.size());
+        BOOST_REQUIRE(writer.write(slotCount));
+        for (const InventorySlotSaveRecord& slot : record.slots) {
+            BOOST_REQUIRE(writer.writeString(slot.resourceId));
+            BOOST_REQUIRE(writer.write(slot.quantity));
+        }
+    }
+    stampSaveHeader(file, 7, dataStart);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion7SaveLoadRoundTripsInventoryBlob) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.herdRecordVersion = 1;
+
+    InventorySaveBlob inventories;
+    inventories.worldId = "generated_99";
+    inventories.blockVersion = 1;
+    inventories.hasPlayer = 1;
+    fillEmptyInventorySlots(inventories.playerSlots, 20);
+    inventories.playerSlots[0].resourceId = "gold_coins";
+    inventories.playerSlots[0].quantity = 40;
+    inventories.playerSlots[2].resourceId = "health_potion";
+    inventories.playerSlots[2].quantity = 1;
+    InventoryActorSaveRecord merchant{};
+    merchant.actorId = 7;
+    fillEmptyInventorySlots(merchant.slots, 20);
+    merchant.slots[0].resourceId = "bread";
+    merchant.slots[0].quantity = 4;
+    inventories.records.push_back(merchant);
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice28_inventory.dat", player, discovery, standing, actors,
+        world, inventories));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    BOOST_REQUIRE(saves.load("slice28_inventory.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories));
+    BOOST_CHECK_EQUAL(loadedInventories.worldId, "generated_99");
+    BOOST_CHECK_EQUAL(loadedInventories.hasPlayer, 1);
+    BOOST_REQUIRE_EQUAL(loadedInventories.playerSlots.size(), 20u);
+    BOOST_CHECK_EQUAL(loadedInventories.playerSlots[0].resourceId, "gold_coins");
+    BOOST_CHECK_EQUAL(loadedInventories.playerSlots[0].quantity, 40);
+    BOOST_CHECK(loadedInventories.playerSlots[1].resourceId.empty());
+    BOOST_CHECK_EQUAL(loadedInventories.playerSlots[1].quantity, 0);
+    BOOST_CHECK_EQUAL(loadedInventories.playerSlots[2].resourceId, "health_potion");
+    BOOST_CHECK_EQUAL(loadedInventories.playerSlots[2].quantity, 1);
+    BOOST_REQUIRE_EQUAL(loadedInventories.records.size(), 1u);
+    BOOST_CHECK_EQUAL(loadedInventories.records[0].actorId, 7u);
+    BOOST_REQUIRE_EQUAL(loadedInventories.records[0].slots.size(), 20u);
+    BOOST_CHECK_EQUAL(loadedInventories.records[0].slots[0].resourceId, "bread");
+    BOOST_CHECK_EQUAL(loadedInventories.records[0].slots[0].quantity, 4);
+
+    Player discarded;
+    DiscoverySaveBlob discardedDiscovery;
+    PlayerStandingSaveBlob discardedStanding;
+    TrackedActorSaveBlob discardedActors;
+    WorldSaveBlob discardedWorld;
+    BOOST_REQUIRE(saves.load("slice28_inventory.dat", discarded, discardedDiscovery,
+        discardedStanding, discardedActors, discardedWorld));
+    BOOST_CHECK_EQUAL(discardedWorld.worldId, "generated_99");
+    BOOST_CHECK_EQUAL(discardedWorld.config.seed, 99);
+
+    Player twoArgPlayer;
+    twoArgPlayer.setPosition(Vector2D(9.0f, 8.0f));
+    BOOST_REQUIRE(saves.save("slice28_twoarg.dat", twoArgPlayer));
+    Player twoArgLoaded;
+    DiscoverySaveBlob twoArgDiscovery;
+    PlayerStandingSaveBlob twoArgStanding;
+    TrackedActorSaveBlob twoArgActors;
+    WorldSaveBlob twoArgWorld;
+    InventorySaveBlob twoArgInventories;
+    BOOST_REQUIRE(saves.load("slice28_twoarg.dat", twoArgLoaded, twoArgDiscovery,
+        twoArgStanding, twoArgActors, twoArgWorld, twoArgInventories));
+    BOOST_CHECK(twoArgInventories.worldId.empty());
+    BOOST_CHECK_EQUAL(twoArgInventories.hasPlayer, 0);
+    BOOST_CHECK(twoArgInventories.records.empty());
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion6SaveLoadsPlayerWorldWithoutInventory) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.herdRecordVersion = 1;
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion6WorldBlob("slice28_v6.dat", source, discovery, standing, actors, world,
+        false);
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    BOOST_REQUIRE(saves.load("slice28_v6.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories));
+    BOOST_CHECK_EQUAL(loadedWorld.worldId, "generated_99");
+    BOOST_CHECK_EQUAL(loadedWorld.config.seed, 99);
+    BOOST_CHECK(loadedInventories.worldId.empty());
+    BOOST_CHECK_EQUAL(loadedInventories.hasPlayer, 0);
+    BOOST_CHECK(loadedInventories.records.empty());
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion7TruncatedInventoryTailFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    InventorySaveBlob inventories;
+    inventories.worldId = "generated_99";
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion7InventoryTail("slice28_trunc.dat", source, discovery, standing, actors,
+        world, inventories, true);
+
+    Player truncated;
+    truncated.setPosition(Vector2D(4.0f, 5.0f));
+    DiscoverySaveBlob truncatedDiscovery;
+    PlayerStandingSaveBlob truncatedStanding;
+    TrackedActorSaveBlob truncatedActors;
+    WorldSaveBlob truncatedWorld;
+    InventorySaveBlob truncatedInventories;
+    BOOST_CHECK(!saves.load("slice28_trunc.dat", truncated, truncatedDiscovery,
+        truncatedStanding, truncatedActors, truncatedWorld, truncatedInventories));
+    BOOST_CHECK_CLOSE(truncated.getPosition().getX(), 4.0f, 0.001f);
+    BOOST_CHECK_CLOSE(truncated.getPosition().getY(), 5.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion7BadInventoryBlockVersionFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.herdRecordVersion = 1;
+    InventorySaveBlob inventories;
+    inventories.worldId = "generated_99";
+    inventories.blockVersion = 2;
+    inventories.hasPlayer = 0;
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion7InventoryTail("slice28_badblock.dat", source, discovery, standing, actors,
+        world, inventories, false);
+
+    Player loaded;
+    loaded.setPosition(Vector2D(4.0f, 5.0f));
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    BOOST_CHECK(!saves.load("slice28_badblock.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories));
+    BOOST_CHECK_CLOSE(loaded.getPosition().getX(), 4.0f, 0.001f);
+    BOOST_CHECK_CLOSE(loaded.getPosition().getY(), 5.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion7DuplicateInventoryActorIdFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.herdRecordVersion = 1;
+
+    InventorySaveBlob inventories;
+    inventories.worldId = "generated_99";
+    inventories.blockVersion = 1;
+    InventoryActorSaveRecord first{};
+    first.actorId = 7;
+    fillEmptyInventorySlots(first.slots, 20);
+    InventoryActorSaveRecord second = first;
+    inventories.records.push_back(first);
+    inventories.records.push_back(second);
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    BOOST_CHECK(!saves.save("slice28_dupid.dat", source, discovery, standing, actors, world,
+        inventories));
+}
+
+void fillDefaultStanceBlob(StanceSaveBlob& stance) {
+    stance.stanceCount = 16;
+    for (uint8_t i = 0; i < 16; ++i) {
+        stance.cells[i][i] = 0;
+    }
+}
+
+void writeVersion8SessionTail(const std::string& fileName, const Player& player,
+    const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+    const TrackedActorSaveBlob& actors, const WorldSaveBlob& world,
+    const InventorySaveBlob& inventories, const SessionSaveBlob& session,
+    bool truncateSession) {
+    writeVersion7InventoryTail(fileName, player, discovery, standing, actors, world,
+        inventories, false);
+    const std::string fullPath = "tests/test_data/game_saves/" + fileName;
+    std::ofstream file(fullPath, std::ios::binary | std::ios::in | std::ios::out);
+    BOOST_REQUIRE(file.is_open());
+    file.seekp(0, std::ios::end);
+    const std::streampos dataStart = static_cast<std::streamoff>(sizeof(SaveGameHeader));
+    BinarySerial::Writer writer(file);
+    BOOST_REQUIRE(writer.writeString(session.worldId));
+    if (truncateSession) {
+        stampSaveHeader(file, 8, dataStart);
+        return;
+    }
+    BOOST_REQUIRE(writer.write(session.blockVersion));
+    BOOST_REQUIRE(writer.write(session.hour));
+    BOOST_REQUIRE(writer.write(session.day));
+    BOOST_REQUIRE(writer.write(session.totalGameSeconds));
+    BOOST_REQUIRE(writer.write(session.season));
+    BOOST_REQUIRE(writer.write(session.weather));
+    stampSaveHeader(file, 8, dataStart);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion8SaveLoadRoundTripsSessionHealthStance) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.herdRecordVersion = 1;
+    InventorySaveBlob inventories;
+    inventories.worldId = "generated_99";
+    inventories.blockVersion = 1;
+    inventories.hasPlayer = 1;
+    fillEmptyInventorySlots(inventories.playerSlots, 20);
+    inventories.playerSlots[0].resourceId = "gold_coins";
+    inventories.playerSlots[0].quantity = 40;
+
+    SessionSaveBlob session;
+    session.worldId = "generated_99";
+    session.blockVersion = 1;
+    session.hour = 22.0f;
+    session.day = 1;
+    session.totalGameSeconds = 79200.0f;
+    session.season = 0;
+    session.weather = 2;
+
+    HealthSaveBlob health;
+    health.worldId = "generated_99";
+    health.blockVersion = 1;
+    health.hasPlayer = 1;
+    health.playerHealth = 50.0f;
+    HealthActorSaveRecord wolf{};
+    wolf.actorId = 7;
+    wolf.health = 30.0f;
+    health.records.push_back(wolf);
+
+    StanceSaveBlob stance;
+    stance.worldId = "generated_99";
+    stance.blockVersion = 1;
+    fillDefaultStanceBlob(stance);
+    stance.cells[2][3] = 2;
+    stance.recovery[2][3].lastDisturbGameTime = 79200.0f;
+    stance.recovery[2][3].armed = 1;
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice29_session.dat", player, discovery, standing, actors,
+        world, inventories, session, health, stance));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    SessionSaveBlob loadedSession;
+    HealthSaveBlob loadedHealth;
+    StanceSaveBlob loadedStance;
+    BOOST_REQUIRE(saves.load("slice29_session.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories, loadedSession, loadedHealth,
+        loadedStance));
+    BOOST_CHECK_EQUAL(loadedSession.worldId, "generated_99");
+    BOOST_CHECK_CLOSE(loadedSession.hour, 22.0f, 0.001f);
+    BOOST_CHECK_EQUAL(loadedSession.day, 1);
+    BOOST_CHECK_CLOSE(loadedSession.totalGameSeconds, 79200.0f, 0.001f);
+    BOOST_CHECK_EQUAL(loadedSession.season, 0);
+    BOOST_CHECK_EQUAL(loadedSession.weather, 2);
+    BOOST_CHECK_EQUAL(loadedHealth.hasPlayer, 1);
+    BOOST_CHECK_CLOSE(loadedHealth.playerHealth, 50.0f, 0.001f);
+    BOOST_REQUIRE_EQUAL(loadedHealth.records.size(), 1u);
+    BOOST_CHECK_EQUAL(loadedHealth.records[0].actorId, 7u);
+    BOOST_CHECK_CLOSE(loadedHealth.records[0].health, 30.0f, 0.001f);
+    BOOST_CHECK_EQUAL(loadedStance.cells[2][3], 2);
+    BOOST_CHECK_CLOSE(loadedStance.recovery[2][3].lastDisturbGameTime, 79200.0f, 0.001f);
+    BOOST_CHECK_EQUAL(loadedStance.recovery[2][3].armed, 1);
+
+    Player discarded;
+    DiscoverySaveBlob discardedDiscovery;
+    PlayerStandingSaveBlob discardedStanding;
+    TrackedActorSaveBlob discardedActors;
+    WorldSaveBlob discardedWorld;
+    InventorySaveBlob discardedInventories;
+    BOOST_REQUIRE(saves.load("slice29_session.dat", discarded, discardedDiscovery,
+        discardedStanding, discardedActors, discardedWorld, discardedInventories));
+    BOOST_CHECK_EQUAL(discardedInventories.worldId, "generated_99");
+    BOOST_CHECK_EQUAL(discardedInventories.hasPlayer, 1);
+
+    Player twoArgPlayer;
+    twoArgPlayer.setPosition(Vector2D(9.0f, 8.0f));
+    BOOST_REQUIRE(saves.save("slice29_twoarg.dat", twoArgPlayer));
+    Player twoArgLoaded;
+    DiscoverySaveBlob twoArgDiscovery;
+    PlayerStandingSaveBlob twoArgStanding;
+    TrackedActorSaveBlob twoArgActors;
+    WorldSaveBlob twoArgWorld;
+    InventorySaveBlob twoArgInventories;
+    SessionSaveBlob twoArgSession;
+    HealthSaveBlob twoArgHealth;
+    StanceSaveBlob twoArgStance;
+    BOOST_REQUIRE(saves.load("slice29_twoarg.dat", twoArgLoaded, twoArgDiscovery,
+        twoArgStanding, twoArgActors, twoArgWorld, twoArgInventories, twoArgSession,
+        twoArgHealth, twoArgStance));
+    BOOST_CHECK(twoArgSession.worldId.empty());
+    BOOST_CHECK(twoArgHealth.worldId.empty());
+    BOOST_CHECK_EQUAL(twoArgHealth.hasPlayer, 0);
+    BOOST_CHECK(twoArgStance.worldId.empty());
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion7SaveLoadsPlayerInventoryWithoutSession) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.herdRecordVersion = 1;
+    InventorySaveBlob inventories;
+    inventories.worldId = "generated_99";
+    inventories.blockVersion = 1;
+    inventories.hasPlayer = 1;
+    fillEmptyInventorySlots(inventories.playerSlots, 20);
+    inventories.playerSlots[0].resourceId = "gold_coins";
+    inventories.playerSlots[0].quantity = 40;
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion7InventoryTail("slice29_v7.dat", source, discovery, standing, actors, world,
+        inventories, false);
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    SessionSaveBlob loadedSession;
+    HealthSaveBlob loadedHealth;
+    StanceSaveBlob loadedStance;
+    BOOST_REQUIRE(saves.load("slice29_v7.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories, loadedSession, loadedHealth,
+        loadedStance));
+    BOOST_CHECK_EQUAL(loadedInventories.worldId, "generated_99");
+    BOOST_CHECK_EQUAL(loadedInventories.hasPlayer, 1);
+    BOOST_CHECK(loadedSession.worldId.empty());
+    BOOST_CHECK(loadedHealth.worldId.empty());
+    BOOST_CHECK_EQUAL(loadedHealth.hasPlayer, 0);
+    BOOST_CHECK(loadedStance.worldId.empty());
+    BOOST_CHECK_EQUAL(loadedStance.recovery[2][3].armed, 0);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion8TruncatedSessionTailFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    InventorySaveBlob inventories;
+    inventories.worldId = "generated_99";
+    SessionSaveBlob session;
+    session.worldId = "generated_99";
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion8SessionTail("slice29_trunc.dat", source, discovery, standing, actors, world,
+        inventories, session, true);
+
+    Player truncated;
+    truncated.setPosition(Vector2D(4.0f, 5.0f));
+    DiscoverySaveBlob truncatedDiscovery;
+    PlayerStandingSaveBlob truncatedStanding;
+    TrackedActorSaveBlob truncatedActors;
+    WorldSaveBlob truncatedWorld;
+    InventorySaveBlob truncatedInventories;
+    SessionSaveBlob truncatedSession;
+    HealthSaveBlob truncatedHealth;
+    StanceSaveBlob truncatedStance;
+    BOOST_CHECK(!saves.load("slice29_trunc.dat", truncated, truncatedDiscovery,
+        truncatedStanding, truncatedActors, truncatedWorld, truncatedInventories,
+        truncatedSession, truncatedHealth, truncatedStance));
+    BOOST_CHECK_CLOSE(truncated.getPosition().getX(), 4.0f, 0.001f);
+    BOOST_CHECK_CLOSE(truncated.getPosition().getY(), 5.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion8BadSessionBlockVersionFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.herdRecordVersion = 1;
+    InventorySaveBlob inventories;
+    inventories.worldId = "generated_99";
+    SessionSaveBlob session;
+    session.worldId = "generated_99";
+    session.blockVersion = 2;
+    session.hour = 22.0f;
+    session.day = 1;
+    session.totalGameSeconds = 79200.0f;
+    session.season = 0;
+    session.weather = 2;
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion8SessionTail("slice29_badblock.dat", source, discovery, standing, actors,
+        world, inventories, session, false);
+
+    Player loaded;
+    loaded.setPosition(Vector2D(4.0f, 5.0f));
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    SessionSaveBlob loadedSession;
+    HealthSaveBlob loadedHealth;
+    StanceSaveBlob loadedStance;
+    BOOST_CHECK(!saves.load("slice29_badblock.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories, loadedSession, loadedHealth,
+        loadedStance));
+    BOOST_CHECK_CLOSE(loaded.getPosition().getX(), 4.0f, 0.001f);
+    BOOST_CHECK_CLOSE(loaded.getPosition().getY(), 5.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion8BadWeatherFailsLoad) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.herdRecordVersion = 1;
+    InventorySaveBlob inventories;
+    inventories.worldId = "generated_99";
+    SessionSaveBlob session;
+    session.worldId = "generated_99";
+    session.blockVersion = 1;
+    session.hour = 22.0f;
+    session.day = 1;
+    session.totalGameSeconds = 79200.0f;
+    session.season = 0;
+    session.weather = 7;
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion8SessionTail("slice29_badweather.dat", source, discovery, standing, actors,
+        world, inventories, session, false);
+
+    Player loaded;
+    loaded.setPosition(Vector2D(4.0f, 5.0f));
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    SessionSaveBlob loadedSession;
+    HealthSaveBlob loadedHealth;
+    StanceSaveBlob loadedStance;
+    BOOST_CHECK(!saves.load("slice29_badweather.dat", loaded, loadedDiscovery,
+        loadedStanding, loadedActors, loadedWorld, loadedInventories, loadedSession,
+        loadedHealth, loadedStance));
+    BOOST_CHECK_CLOSE(loaded.getPosition().getX(), 4.0f, 0.001f);
+    BOOST_CHECK_CLOSE(loaded.getPosition().getY(), 5.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(TestCurrentPlaySlotIsOne) {
+    BOOST_CHECK_EQUAL(SaveGameManager::kCurrentPlaySlot, 1);
 }

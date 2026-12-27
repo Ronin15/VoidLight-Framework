@@ -266,15 +266,6 @@ void refreshScarcityGoalWithViews(size_t edmIndex, const Vector2D& position,
     }
 }
 
-[[nodiscard]] bool hungerOwnsMotive(const BehaviorContext& ctx) {
-    auto& edm = EntityDataManager::Instance();
-    if (edm.getBehaviorConfigRef(ctx.edmIndex).type == BehaviorType::Forage) {
-        return true;
-    }
-    const Behaviors::NeedMotiveScores motives = Behaviors::scoreNeedMotives(ctx);
-    return motives.forageRaw > 0.0f || motives.huntRaw > 0.0f;
-}
-
 [[nodiscard]] bool combatOrFleeOwnsMotive(const BehaviorContext& ctx) {
     auto& edm = EntityDataManager::Instance();
     const BehaviorType current = edm.getBehaviorConfigRef(ctx.edmIndex).type;
@@ -343,6 +334,52 @@ void walkActiveTowardGoal(BehaviorContext& ctx, const Vector2D& target) {
     ctx.transform.velocity = dist > 0.001f ? toTarget * (speed / dist) : Vector2D(0.0f, 0.0f);
 }
 
+[[nodiscard]] bool forageCandidateAt(size_t edmIndex, const Vector2D& position,
+    const HarvestableSnapshotView& harvestables) {
+    const NpcNeedData* need =
+        EntityDataManager::Instance().npcNeedSidecar().get(static_cast<uint32_t>(edmIndex));
+    if (!need) {
+        return false;
+    }
+    return Behaviors::findForageTarget(harvestables, position,
+               VoidLight::HarvestCommit::SCARCITY_RADIUS, EntityHandle{}, *need) != SIZE_MAX;
+}
+
+[[nodiscard]] Behaviors::NeedMotiveScores scoreNeedMotivesAt(size_t edmIndex,
+    const Vector2D& position, CreatureCategory category,
+    const HarvestableSnapshotView& harvestables, float detectionScale) {
+    Behaviors::NeedMotiveScores scores;
+    auto& edm = EntityDataManager::Instance();
+    const BehaviorType currentType = edm.getBehaviorConfigRef(edmIndex).type;
+
+    if (!Behaviors::creatureHunts(edmIndex) && category == CreatureCategory::NPC) {
+        if (const NpcNeedData* need =
+                edm.npcNeedSidecar().get(static_cast<uint32_t>(edmIndex))) {
+            if (need->pressure >= Behaviors::FORAGE_ENTER_THRESHOLD &&
+                need->retryCooldown <= 0.0f) {
+                if (forageCandidateAt(edmIndex, position, harvestables)) {
+                    scores.forageRaw = need->pressure;
+                } else if (currentType == BehaviorType::Forage) {
+                    scores.forageRaw = need->pressure;
+                }
+            }
+        }
+    }
+
+    if (!Behaviors::huntReady(edmIndex)) {
+        return scores;
+    }
+
+    const float range = Behaviors::HOSTILE_ENGAGE_RANGE * detectionScale;
+    if (Behaviors::findNearestPreyIndex(edmIndex, position, range) != SIZE_MAX) {
+        scores.huntRaw = 1.0f;
+    } else if (Behaviors::findNearestFreshPreyDeath(position, Behaviors::HOSTILE_ENGAGE_RANGE) !=
+        SIZE_MAX) {
+        scores.huntRaw = 1.0f;
+    }
+    return scores;
+}
+
 } // namespace
 
 namespace Behaviors {
@@ -355,13 +392,7 @@ void tickNeed(NpcNeedData& need, float deltaTime) {
 }
 
 bool hasForageCandidate(const BehaviorContext& ctx) {
-    const NpcNeedData* need = ctx.needs.get(static_cast<uint32_t>(ctx.edmIndex));
-    if (!need) {
-        return false;
-    }
-    return findForageTarget(ctx.harvestables, ctx.transform.position,
-               VoidLight::HarvestCommit::SCARCITY_RADIUS, EntityHandle{}, *need) !=
-        SIZE_MAX;
+    return forageCandidateAt(ctx.edmIndex, ctx.transform.position, ctx.harvestables);
 }
 
 bool shouldStartForage(BehaviorContext& ctx, BehaviorType currentType) {
@@ -500,36 +531,30 @@ bool huntReady(size_t edmIndex) {
 }
 
 NeedMotiveScores scoreNeedMotives(const BehaviorContext& ctx) {
-    NeedMotiveScores scores;
+    return scoreNeedMotivesAt(ctx.edmIndex, ctx.transform.position, ctx.characterData.category,
+        ctx.harvestables, ctx.envSnapshot.detectionScale);
+}
+
+bool hungerOwnsMotive(const BehaviorContext& ctx) {
     auto& edm = EntityDataManager::Instance();
-    const BehaviorType currentType = edm.getBehaviorConfigRef(ctx.edmIndex).type;
-
-    if (!creatureHunts(ctx.edmIndex) &&
-        ctx.characterData.category == CreatureCategory::NPC) {
-        if (const NpcNeedData* need =
-                ctx.needs.get(static_cast<uint32_t>(ctx.edmIndex))) {
-            if (need->pressure >= FORAGE_ENTER_THRESHOLD && need->retryCooldown <= 0.0f) {
-                if (hasForageCandidate(ctx)) {
-                    scores.forageRaw = need->pressure;
-                } else if (currentType == BehaviorType::Forage) {
-                    scores.forageRaw = need->pressure;
-                }
-            }
-        }
+    if (edm.getBehaviorConfigRef(ctx.edmIndex).type == BehaviorType::Forage) {
+        return true;
     }
+    const NeedMotiveScores motives = scoreNeedMotives(ctx);
+    return motives.forageRaw > 0.0f || motives.huntRaw > 0.0f;
+}
 
-    if (!huntReady(ctx.edmIndex)) {
-        return scores;
+bool hungerOwnsMotive(size_t edmIndex) {
+    auto& edm = EntityDataManager::Instance();
+    if (edm.getBehaviorConfigRef(edmIndex).type == BehaviorType::Forage) {
+        return true;
     }
-
-    const float range = HOSTILE_ENGAGE_RANGE * ctx.envSnapshot.detectionScale;
-    if (findNearestPreyIndex(ctx.edmIndex, ctx.transform.position, range) != SIZE_MAX) {
-        scores.huntRaw = 1.0f;
-    } else if (findNearestFreshPreyDeath(ctx.transform.position, HOSTILE_ENGAGE_RANGE) !=
-        SIZE_MAX) {
-        scores.huntRaw = 1.0f;
-    }
-    return scores;
+    auto& ai = AIManager::Instance();
+    const CharacterData& character = edm.getCharacterDataByIndex(edmIndex);
+    const NeedMotiveScores motives = scoreNeedMotivesAt(edmIndex,
+        edm.getTransformByIndex(edmIndex).position, character.category,
+        ai.getHarvestableSnapshotView(), ai.getEnvironmentSnapshot().detectionScale);
+    return motives.forageRaw > 0.0f || motives.huntRaw > 0.0f;
 }
 
 size_t findNearestFreshPreyDeath(const Vector2D& center, float range) {
@@ -712,6 +737,19 @@ bool scarcityTravelOwns(const BehaviorContext& ctx) {
     auto& edm = EntityDataManager::Instance();
     const BehaviorType current = edm.getBehaviorConfigRef(ctx.edmIndex).type;
     return current == BehaviorType::Idle || current == BehaviorType::Wander;
+}
+
+bool scarcityOwnsMotive(size_t edmIndex) {
+    auto& edm = EntityDataManager::Instance();
+    const NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(edmIndex));
+    if (!need || !scarcityRelocationLive(*need)) {
+        return false;
+    }
+    if (edm.getCharacterDataByIndex(edmIndex).category != CreatureCategory::NPC ||
+        creatureHunts(edmIndex)) {
+        return false;
+    }
+    return civilianHomeIsScarce(*need, AIManager::Instance().getPublishedScarceAreas());
 }
 
 bool tryActiveScarcityTravel(BehaviorContext& ctx) {

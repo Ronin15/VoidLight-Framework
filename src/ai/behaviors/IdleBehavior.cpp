@@ -4,6 +4,9 @@
  */
 
 #include "ai/BehaviorExecutors.hpp"
+#include "ai/RoleSchedule.hpp"
+#include "ai/SeasonHerd.hpp"
+#include "managers/AIManager.hpp"
 #include "managers/EntityDataManager.hpp"
 #include <cmath>
 #include <random>
@@ -52,13 +55,14 @@ void updateStationary(BehaviorContext& ctx) {
 }
 
 void updateIdleBurstMotion(BehaviorContext& ctx, VoidLight::IdleStateData& idle,
-    float movementFrequency, float idleRadius, float moveSpeed) {
+    float movementFrequency, float idleRadius, float moveSpeed, const Vector2D& origin) {
     // Drive toward a random offset inside idleRadius, then stop until the next interval.
-    // Uses IdleStateData::currentOffset as the active target relative to originalPosition.
+    // Uses IdleStateData::currentOffset as the active target relative to origin.
+    // origin is originalPosition unless SeasonHerd owns a live herd home.
     constexpr float kArrivalRadius = 2.0f;
     constexpr float kArrivalRadiusSq = kArrivalRadius * kArrivalRadius;
 
-    const Vector2D target = idle.originalPosition + idle.currentOffset;
+    const Vector2D target = origin + idle.currentOffset;
     const Vector2D toTarget = target - ctx.transform.position;
     const float distSq = toTarget.lengthSquared();
     const bool hasTarget = idle.currentOffset.lengthSquared() > 0.0001f;
@@ -84,7 +88,7 @@ void updateIdleBurstMotion(BehaviorContext& ctx, VoidLight::IdleStateData& idle,
     idle.movementTimer = 0.0f;
     idle.movementInterval = getRandomMovementInterval(movementFrequency);
 
-    const Vector2D newTarget = idle.originalPosition + idle.currentOffset;
+    const Vector2D newTarget = origin + idle.currentOffset;
     const Vector2D toNew = newTarget - ctx.transform.position;
     const float newDistSq = toNew.lengthSquared();
     if (newDistSq > kArrivalRadiusSq) {
@@ -96,8 +100,9 @@ void updateIdleBurstMotion(BehaviorContext& ctx, VoidLight::IdleStateData& idle,
 }
 
 void updateSubtleSway(BehaviorContext& ctx, const VoidLight::IdleBehaviorConfig& config,
-    VoidLight::IdleStateData& idle) {
-    updateIdleBurstMotion(ctx, idle, config.movementFrequency, config.idleRadius, config.swaySpeed);
+    VoidLight::IdleStateData& idle, const Vector2D& origin) {
+    updateIdleBurstMotion(ctx, idle, config.movementFrequency, config.idleRadius, config.swaySpeed,
+        origin);
 }
 
 void updateOccasionalTurn(BehaviorContext& ctx, const VoidLight::IdleBehaviorConfig& config,
@@ -114,8 +119,9 @@ void updateOccasionalTurn(BehaviorContext& ctx, const VoidLight::IdleBehaviorCon
 }
 
 void updateLightFidget(BehaviorContext& ctx, const VoidLight::IdleBehaviorConfig& config,
-    VoidLight::IdleStateData& idle) {
-    updateIdleBurstMotion(ctx, idle, config.movementFrequency, config.idleRadius, config.fidgetSpeed);
+    VoidLight::IdleStateData& idle, const Vector2D& origin) {
+    updateIdleBurstMotion(ctx, idle, config.movementFrequency, config.idleRadius, config.fidgetSpeed,
+        origin);
 
     idle.turnTimer += ctx.deltaTime;
     if (config.turnFrequency > 0.0f && idle.turnTimer >= idle.turnInterval) {
@@ -133,17 +139,18 @@ void initIdle(size_t edmIndex, const VoidLight::IdleBehaviorConfig& config, Void
     auto& edm = EntityDataManager::Instance();
     edm.initBehaviorData(edmIndex, BehaviorType::Idle);
     auto& sharedState = edm.getBehaviorData(edmIndex);
-    const auto& hotData = edm.getHotDataByIndex(edmIndex);
     const auto& charData = edm.getCharacterDataByIndex(edmIndex);
 
     // Cache moveSpeed from CharacterData (one-time cost)
     sharedState.moveSpeed = charData.moveSpeed;
 
-    Vector2D anchor = hotData.transform.position;
+    Vector2D anchor = Behaviors::seasonHerdInitAnchor(edmIndex);
     // Merchant return-to-post: after home restore, walk Idle burst motion toward
     // need.home when leashed (Slice 7). After scarcity arrival, keep the current
     // position so the merchant does not walk back into a still-scarce home.
-    if (charData.isMerchant()) {
+    // Shelter keeps the current position so a storm does not snap Idle back home.
+    if (charData.isMerchant() &&
+        !scheduleShelterOwns(edmIndex, AIManager::Instance().getPublishedWeather())) {
         if (const NpcNeedData* need = edm.npcNeedSidecar().get(static_cast<uint32_t>(edmIndex))) {
             if (Behaviors::merchantIdleAnchorsToHome(*need)) {
                 anchor = need->home;
@@ -160,7 +167,7 @@ void executeIdle(BehaviorContext& ctx, const VoidLight::IdleBehaviorConfig& conf
     if (!shared.isValid()) return;
 
     if (!shared.isInitialized()) {
-        initializeIdleState(ctx.transform.position, state, config);
+        initializeIdleState(Behaviors::seasonHerdInitAnchor(ctx.edmIndex), state, config);
         shared.setInitialized(true);
     }
 
@@ -212,6 +219,16 @@ void executeIdle(BehaviorContext& ctx, const VoidLight::IdleBehaviorConfig& conf
     if (tryActiveScarcityTravel(ctx)) {
         return;
     }
+    if (tryActiveShelterTravel(ctx)) {
+        return;
+    }
+    releaseShelterAnchor(ctx.edmIndex);
+
+    Vector2D burstOrigin = state.originalPosition;
+    Vector2D seasonHome{};
+    if (Behaviors::trySeasonHerdHome(ctx.edmIndex, ctx.publishedSeason, seasonHome)) {
+        burstOrigin = seasonHome;
+    }
 
     // Execute behavior based on current mode
     switch (static_cast<VoidLight::IdleBehaviorConfig::IdleMode>(config.mode)) {
@@ -219,13 +236,13 @@ void executeIdle(BehaviorContext& ctx, const VoidLight::IdleBehaviorConfig& conf
             updateStationary(ctx);
             break;
         case VoidLight::IdleBehaviorConfig::IdleMode::SUBTLE_SWAY:
-            updateSubtleSway(ctx, config, state);
+            updateSubtleSway(ctx, config, state, burstOrigin);
             break;
         case VoidLight::IdleBehaviorConfig::IdleMode::OCCASIONAL_TURN:
             updateOccasionalTurn(ctx, config, state);
             break;
         case VoidLight::IdleBehaviorConfig::IdleMode::LIGHT_FIDGET:
-            updateLightFidget(ctx, config, state);
+            updateLightFidget(ctx, config, state, burstOrigin);
             break;
     }
 }

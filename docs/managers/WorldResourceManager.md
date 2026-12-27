@@ -113,10 +113,53 @@ notifyHarvestableStateChanged();  // bump only; WRM stores no availability state
 `removeWorld`, `prepareForStateTransition`, `clean`, and
 `notifyHarvestableStateChanged` (called by `HarvestCommit` after the EDM
 depletion write, and by `HarvestRespawn` after a restore). `update` forwards
-to `HarvestRespawn::tick` and stores no timer, depleted index, or scarce cell.
-`HarvestRespawn` keeps the edge-triggered scarce-cell record.
+to `HarvestRespawn::tick` and stores no timer, depleted index, scarce cell,
+season, or scale. WRM `update` is a no-op when this manager is not
+initialized.
+
+`HarvestRespawn` owns the depleted list, the respawn countdown, and a
+4-slot season refill-rate table indexed by `Season` (`Spring=0` …
+`Winter=3`): Spring `1`, Summer `2`, Fall `1`, Winter `0.5`. Winter is a
+table row. The scale is a rate multiplier: a value above `1` refills
+sooner. A missing or invalid scale (out-of-range season, non-finite slot,
+or slot `<= 0`) is `1`. `HarvestRespawn::seasonRespawnScale(Season)` is
+the table lookup. `HarvestRespawn::seasonRespawnScale()` reads live
+`GameTimeManager::getSeason()` on the main thread. Slice 65 crop growth
+reads this same owner. Crop plot refill stays outside `HarvestRespawn`.
+
+`HarvestRespawn::tick` returns on `deltaTime <= 0` or
+`EventManager::isGloballyPaused()`. Otherwise it reads the live season
+scale once and subtracts `deltaTime * scale` from EDM `currentRespawn`.
+Remaining time stays unscaled EDM seconds. Depletion still seeds
+`currentRespawn` from the node's unscaled `respawnTime`. A season change
+this frame is visible to the next respawn tick, because
+`WorldResourceManager::update` still runs before `GamePlayState` advances
+the clock. Workers still read the AI published season. `HarvestRespawn`
+reads `GameTimeManager::getSeason()`.
+
+`HarvestRespawn` keeps the edge-triggered scarce-cell record. After a
+restore, a scarce cell whose live
+`countAvailableHarvestablesInRadius` is at least
+`HarvestCommit::SCARCITY_THRESHOLD` is dropped. Scaled refill uses that
+same live-reserve recount.
 `HarvestRespawn::copyScarceAreas` copies that record on the main thread.
+`HarvestRespawn::copyDepletedSaveRecords` copies depleted harvestable
+keys `(tileX, tileY, harvestType, resourceId)` and remaining respawn
+times. Handles are not saved. There is no save field for the season
+scale. `HarvestRespawn::restoreWorldHarvest`
+runs on the main thread. An empty or mismatched `worldId` writes
+nothing. A matching restore rematches live WRM indices by that key,
+writes EDM depletion, snapshots the live obstacle with `trackDepleted`
+before the tile clear, overwrites remaining respawn time from the saved
+seconds, clears a depleted obstacle tile through
+`WorldManager::handleHarvestResource`,
+refills scarce cells, and bumps the harvestable version through
+`notifyHarvestableStateChanged`. `GamePlayState::enter` restores harvest
+remaining time before the session clock. Restore writes the saved
+remaining seconds. Restore skips `HarvestCommit::commit`. WRM still
+stores no availability.
 `HarvestRespawn::clear` runs from WRM `clean` and `prepareForStateTransition`.
+The scale table is process-lifetime authored data.
 `AIManager` reads the version before copying indices and rebuilds its
 worker harvestable snapshot only when it changes.
 

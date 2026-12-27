@@ -53,6 +53,13 @@ BOOST_AUTO_TEST_CASE(TestGetCurrentWeatherDefault) {
     BOOST_CHECK(weather == WeatherType::Clear);
 }
 
+BOOST_AUTO_TEST_CASE(TestSetCurrentWeatherWritesViewWithoutWeatherCheck) {
+    BOOST_CHECK(m_controller.getCurrentWeather() == WeatherType::Clear);
+    m_controller.setCurrentWeather(WeatherType::Rainy);
+    BOOST_CHECK(m_controller.getCurrentWeather() == WeatherType::Rainy);
+    BOOST_CHECK_EQUAL(std::string(m_controller.getCurrentWeatherString()), "Rainy");
+}
+
 BOOST_AUTO_TEST_CASE(TestGetCurrentWeatherString) {
     // Default weather string should be "Clear"
     std::string_view weatherStr = m_controller.getCurrentWeatherString();

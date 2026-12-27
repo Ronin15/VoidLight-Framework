@@ -707,6 +707,20 @@ public:
         size_t targetSlot);
 
     /**
+     * @brief Replace ordered physical inventory slots
+     * @param inventoryIndex Target inventory
+     * @param slots Ordered physical slots starting at slot 0
+     * @return true when the inventory is valid and the span fits, false otherwise
+     *
+     * Main thread. Clears every physical slot, then writes slots[i] into
+     * physical slot i. Remaining slots stay empty when slots.size() < maxSlots.
+     * Does not stack and does not call addToInventory. Occupied slots keep the
+     * given handle and quantity. Recomputes usedSlots and marks the inventory dirty.
+     */
+    [[nodiscard]] bool replaceInventorySlots(uint32_t inventoryIndex,
+        std::span<const InventorySlotData> slots);
+
+    /**
      * @brief Get inventory data by index
      * @param inventoryIndex Target inventory
      * @return Reference to inventory data
@@ -1026,6 +1040,11 @@ public:
         float attackDamage,
         float attackRange,
         float moveSpeed);
+    /**
+     * @brief Write CharacterData.health. Finite values > 0 clamp to maxHealth.
+     *        Invalid handle, non-finite, or health <= 0 is a no-op.
+     */
+    void setCharacterHealth(EntityHandle handle, float health);
     void setCharacterInventoryIndex(EntityHandle handle, uint32_t inventoryIndex);
 
     /**

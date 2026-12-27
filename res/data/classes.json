@@ -120,7 +120,9 @@
                 "Morning": "Idle",
                 "Day": "Idle",
                 "Evening": "Idle",
-                "Night": "Idle"
+                "Night": "Idle",
+                "Stormy": "Shelter",
+                "Snowy": "Shelter"
             },
             "startingItems": [
                 {"id": "iron_sword", "quantity": 3},
@@ -146,7 +148,9 @@
                 "Morning": "Idle",
                 "Day": "Idle",
                 "Evening": "Idle",
-                "Night": "Idle"
+                "Night": "Idle",
+                "Stormy": "Shelter",
+                "Snowy": "Shelter"
             },
             "startingItems": [
                 {"id": "leather_armor", "quantity": 2},
@@ -173,7 +177,9 @@
                 "Morning": "Idle",
                 "Day": "Idle",
                 "Evening": "Idle",
-                "Night": "Idle"
+                "Night": "Idle",
+                "Stormy": "Shelter",
+                "Snowy": "Shelter"
             },
             "startingItems": [
                 {"id": "health_potion", "quantity": 10},
@@ -199,7 +205,9 @@
                 "Morning": "Idle",
                 "Day": "Idle",
                 "Evening": "Idle",
-                "Night": "Idle"
+                "Night": "Idle",
+                "Stormy": "Shelter",
+                "Snowy": "Shelter"
             },
             "startingItems": [
                 {"id": "bread", "quantity": 20},
@@ -225,7 +233,9 @@
                 "Morning": "Idle",
                 "Day": "Idle",
                 "Evening": "Idle",
-                "Night": "Idle"
+                "Night": "Idle",
+                "Stormy": "Shelter",
+                "Snowy": "Shelter"
             },
             "startingItems": [
                 {"id": "ale", "quantity": 20},
@@ -251,7 +261,9 @@
                 "Morning": "Idle",
                 "Day": "Idle",
                 "Evening": "Idle",
-                "Night": "Idle"
+                "Night": "Idle",
+                "Stormy": "Shelter",
+                "Snowy": "Shelter"
             },
             "startingItems": [
                 {"id": "health_potion", "quantity": 5},
@@ -277,7 +289,9 @@
                 "Morning": "Idle",
                 "Day": "Idle",
                 "Evening": "Idle",
-                "Night": "Idle"
+                "Night": "Idle",
+                "Stormy": "Shelter",
+                "Snowy": "Shelter"
             },
             "startingItems": [
                 {"id": "emerald", "quantity": 2},
@@ -321,7 +335,9 @@
                 "Morning": "Wander",
                 "Day": "Wander",
                 "Evening": "Wander",
-                "Night": "Idle"
+                "Night": "Idle",
+                "Stormy": "Shelter",
+                "Snowy": "Shelter"
             },
             "startingItems": [
                 {"id": "wheat", "quantity": 30},
@@ -347,7 +363,9 @@
                 "Morning": "Wander",
                 "Day": "Wander",
                 "Evening": "Wander",
-                "Night": "Idle"
+                "Night": "Idle",
+                "Stormy": "Shelter",
+                "Snowy": "Shelter"
             },
             "startingItems": [
                 {"id": "iron_ore", "quantity": 20},
@@ -373,7 +391,9 @@
                 "Morning": "Wander",
                 "Day": "Wander",
                 "Evening": "Wander",
-                "Night": "Idle"
+                "Night": "Idle",
+                "Stormy": "Shelter",
+                "Snowy": "Shelter"
             },
             "startingItems": [
                 {"id": "wood", "quantity": 50},

@@ -6,6 +6,8 @@
 #include "managers/GameTimeManager.hpp"
 #include "events/TimeEvent.hpp"
 #include "managers/EventManager.hpp"
+#include "managers/SaveGameManager.hpp"
+#include "utils/FloatBits.hpp"
 #include <cmath>
 #include <format>
 #include <numeric>
@@ -386,6 +388,37 @@ void GameTimeManager::setGameDay(int day) {
     // This ensures advanceTime() doesn't overwrite the day on next update()
     m_totalGameSeconds = (static_cast<float>(m_currentDay - 1) * 24.0f + m_currentHour) * 3600.0f;
     updateCalendarState();
+}
+
+void GameTimeManager::setTotalGameTimeSeconds(float totalGameSeconds) {
+    if (!VoidLight::isFiniteFloat(totalGameSeconds) || totalGameSeconds < 0.0f) {
+        return;
+    }
+    m_totalGameSeconds = totalGameSeconds;
+}
+
+void GameTimeManager::captureSessionClock(SessionSaveBlob& out) const {
+    out.blockVersion = 1;
+    out.hour = getGameHour();
+    out.day = getGameDay();
+    out.totalGameSeconds = getTotalGameTimeSeconds();
+    out.season = static_cast<uint8_t>(getSeason());
+}
+
+void GameTimeManager::restoreSessionClock(float hour, int day, float totalGameSeconds) {
+    if (!VoidLight::isFiniteFloat(hour) || hour < 0.0f || hour >= 24.0f) {
+        return;
+    }
+    if (day < 1) {
+        return;
+    }
+    if (!VoidLight::isFiniteFloat(totalGameSeconds) || totalGameSeconds < 0.0f) {
+        return;
+    }
+    setGameDay(day);
+    setGameHour(hour);
+    m_totalGameSeconds = totalGameSeconds;
+    m_lastWeatherCheckHour = hour;
 }
 
 bool GameTimeManager::isDaytime() const {

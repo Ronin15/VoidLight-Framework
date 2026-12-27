@@ -39,35 +39,40 @@ endif()
 
 # Release build settings - keep minimal safe flags for dependencies (SDL3 etc.)
 # Aggressive optimizations like -ffast-math are applied only to our targets below
-set(CMAKE_C_FLAGS_RELEASE "-O3 -flto -fno-strict-aliasing -fomit-frame-pointer")
-set(CMAKE_CXX_FLAGS_RELEASE "-O3 -flto -fno-strict-aliasing -fomit-frame-pointer")
+# -DNDEBUG strips assert() in the shipping build. Debug and ReleaseSafe keep asserts.
+set(CMAKE_C_FLAGS_RELEASE "-O3 -flto -fno-strict-aliasing -fomit-frame-pointer -DNDEBUG")
+set(CMAKE_CXX_FLAGS_RELEASE "-O3 -flto -fno-strict-aliasing -fomit-frame-pointer -DNDEBUG")
 set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} -flto")
 set(CMAKE_SHARED_LINKER_FLAGS_RELEASE "${CMAKE_SHARED_LINKER_FLAGS_RELEASE} -flto")
 
+# Ship ISA for first-party TUs only. SDL3 and the other FetchContent deps stay
+# on the safe global Release flags above. Apple Intel keeps the compiler default.
 if(APPLE)
-    # Apple Silicon specific optimizations
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64")
-        set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -mcpu=native")
-        set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -mcpu=native")
+        set(VOIDLIGHT_SHIP_ISA_FLAGS "-mcpu=apple-m1")
+    else()
+        set(VOIDLIGHT_SHIP_ISA_FLAGS "")
     endif()
 
     # Aggressive flags for our project targets only (not SDL3)
     set(VOIDLIGHT_AGGRESSIVE_FLAGS
-        "-ffunction-sections -fdata-sections -ffast-math -ftree-vectorize -funroll-loops")
+        "-ffunction-sections -fdata-sections -ffast-math -ftree-vectorize -funroll-loops ${VOIDLIGHT_SHIP_ISA_FLAGS}")
+    set(VOIDLIGHT_GC_LINK_FLAGS "")
 else()
     # x86-64 linker plugin for LTO
     set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} -fuse-linker-plugin")
     set(CMAKE_SHARED_LINKER_FLAGS_RELEASE "${CMAKE_SHARED_LINKER_FLAGS_RELEASE} -fuse-linker-plugin")
 
+    set(VOIDLIGHT_SHIP_ISA_FLAGS "-march=x86-64-v3 -mtune=generic")
     # Aggressive flags for our project targets only (not SDL3)
     set(VOIDLIGHT_AGGRESSIVE_FLAGS
-        "-ffunction-sections -fdata-sections -Wl,--gc-sections -ffast-math -ftree-vectorize \
-        -funroll-loops -march=x86-64-v3 -mtune=generic -msse4.2 -mavx -mavx2 -mfma")
+        "-ffunction-sections -fdata-sections -ffast-math -ftree-vectorize -funroll-loops ${VOIDLIGHT_SHIP_ISA_FLAGS}")
+    set(VOIDLIGHT_GC_LINK_FLAGS "-Wl,--gc-sections")
 endif()
 
 # ReleaseSafe build settings - optimized but with assertions and STL bounds checks preserved
-# Deliberately omits -DNDEBUG so assert()/BOOST_REQUIRE-style checks stay live, and skips
-# the aggressive Release-only flags (-ffast-math, unrolling, wide SIMD) below.
+# Soak keeps asserts and STL hardening, uses the same ship ISA as Release, and still skips
+# -ffast-math and the other Release-only aggressive opts.
 # STL hardening (VOIDLIGHT_HARDENING_FLAGS) is applied only to our project targets further
 # below, not here, to keep FetchContent dependencies (SDL3, SDL3_ttf, SDL3_mixer) unaffected -
 # same reasoning as VOIDLIGHT_AGGRESSIVE_FLAGS for Release.
@@ -463,20 +468,30 @@ if(TARGET compile_shaders)
     add_dependencies(VoidLightObjects compile_shaders)
 endif()
 
-# Apply aggressive optimization flags to our project targets only (not SDL3)
-# These flags like -ffast-math conflict with SDL3's audio code
+# First-party flags travel with the library. SIMDMath is header-only, so every
+# TU that compiles project code must see the same ISA and math flags as the
+# shipping objects. SDL3 and the other FetchContent deps stay on the safe
+# global Release flags.
+add_library(VoidLightProjectFlags INTERFACE)
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     separate_arguments(_voidlight_opt_flags NATIVE_COMMAND "${VOIDLIGHT_AGGRESSIVE_FLAGS}")
-    target_compile_options(VoidLightObjects PRIVATE ${_voidlight_opt_flags})
+    target_compile_options(VoidLightProjectFlags INTERFACE ${_voidlight_opt_flags})
 elseif(CMAKE_BUILD_TYPE STREQUAL "Profile")
     # Profile build: Valgrind-compatible optimization (no AVX, SSE4.2 max)
     separate_arguments(_voidlight_opt_flags NATIVE_COMMAND "${VOIDLIGHT_PROFILE_FLAGS}")
-    target_compile_options(VoidLightObjects PRIVATE ${_voidlight_opt_flags})
+    target_compile_options(VoidLightProjectFlags INTERFACE ${_voidlight_opt_flags})
 elseif(CMAKE_BUILD_TYPE STREQUAL "ReleaseSafe")
-    # ReleaseSafe build: STL hardening (bounds/precondition checks) for our code only
-    separate_arguments(_voidlight_opt_flags NATIVE_COMMAND "${VOIDLIGHT_HARDENING_FLAGS}")
-    target_compile_options(VoidLightObjects PRIVATE ${_voidlight_opt_flags})
+    # ReleaseSafe build: STL hardening plus the same ship ISA as Release
+    set(_voidlight_releasesafe_flags "${VOIDLIGHT_HARDENING_FLAGS} ${VOIDLIGHT_SHIP_ISA_FLAGS}")
+    separate_arguments(_voidlight_opt_flags NATIVE_COMMAND "${_voidlight_releasesafe_flags}")
+    target_compile_options(VoidLightProjectFlags INTERFACE ${_voidlight_opt_flags})
 endif()
+if((CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "Profile")
+        AND VOIDLIGHT_GC_LINK_FLAGS)
+    separate_arguments(_voidlight_gc_flags NATIVE_COMMAND "${VOIDLIGHT_GC_LINK_FLAGS}")
+    target_link_options(VoidLightProjectFlags INTERFACE ${_voidlight_gc_flags})
+endif()
+target_link_libraries(VoidLightObjects PUBLIC VoidLightProjectFlags)
 
 # Create static library for tests
 add_library(VoidLightLib STATIC $<TARGET_OBJECTS:VoidLightObjects>)

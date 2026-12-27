@@ -1640,26 +1640,26 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Integrator pass saved before design
-- [ ] Design: world-tail layout, `loadWorld` with `populate = false`, harvestable tile restore, `HarvestRespawn` timer and scarce-cell restore, and the versioned herd record
-- [ ] A matching save regenerates the same seed and restores harvestable depletion, tiles, respawn timers, and scarce cells
-- [ ] Anonymous herds return as kind, position, and score, with no new id
-- [ ] A matching load does not spawn a second anonymous herd
-- [ ] A dead herd animal stays gone
-- [ ] An older slot without the world block still loads and still generates anonymous animals
-- [ ] Owning docs updated (`docs/managers/WorldManager.md`, `docs/managers/SaveGameManager.md`, `docs/world/WorldPopulation.md`, `docs/managers/WorldResourceManager.md`)
-- [ ] Tests updated in the same change
+- [x] Integrator pass saved before design
+- [x] Design: world-tail layout, `loadWorld` with `populate = false`, harvestable tile restore, `HarvestRespawn` timer and scarce-cell restore, and the versioned herd record
+- [x] A matching save regenerates the same seed and restores harvestable depletion, tiles, respawn timers, and scarce cells
+- [x] Anonymous herds return as kind, position, and score, with no new id
+- [x] A matching load does not spawn a second anonymous herd
+- [x] A dead herd animal stays gone
+- [x] An older slot without the world block still loads and still generates anonymous animals
+- [x] Owning docs updated (`docs/managers/WorldManager.md`, `docs/managers/SaveGameManager.md`, `docs/world/WorldPopulation.md`, `docs/managers/WorldResourceManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Save, deplete a node, load: that node stays depleted, its tile stays clear, its remaining respawn time returns, and a scarce cell that was marked stays marked
-- [ ] An anonymous deer returns at the saved position, with the saved score, is still anonymous, and is not duplicated by populate
-- [ ] Load does not clear Slice 25 dead tracked ids
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `save_manager_tests`, `world_manager_tests`, `world_population_tests`, `world_resource_manager_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Save, deplete a node, load: that node stays depleted, its tile stays clear, its remaining respawn time returns, and a scarce cell that was marked stays marked
+- [x] An anonymous deer returns at the saved position, with the saved score, is still anonymous, and is not duplicated by populate
+- [x] Load does not clear Slice 25 dead tracked ids
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `save_manager_tests`, `world_manager_tests`, `world_population_tests`, `world_resource_manager_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Complete. Version-6 world tail, `loadWorld` with `populate = false`, harvest and herd restore. Committed as `30802d2c`.
 
 ## Slice 28: Inventories
 
@@ -1680,22 +1680,22 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: inventory-tail layout and the restore order
-- [ ] Player inventory returns with the same slots
-- [ ] A tracked merchant returns with the saved stock
-- [ ] An older slot still loads and seeds starting items
-- [ ] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/managers/EntityDataManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: inventory-tail layout and the restore order
+- [x] Player inventory returns with the same slots
+- [x] A tracked merchant returns with the saved stock
+- [x] An older slot still loads and seeds starting items
+- [x] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/managers/EntityDataManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Trade away a merchant stack, save, load: that stack stays gone
-- [ ] The player pack returns the saved items
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `save_manager_tests`, `entity_data_manager_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Trade away a merchant stack, save, load: that stack stays gone
+- [x] The player pack returns the saved items
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `save_manager_tests`, `entity_data_manager_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Complete. Version-7 inventory tail, ordered EDM replace, capture and restore. Committed as `765e7ef7`.
 
 ## Slice 29: Clocks, health, and stance
 
@@ -1716,26 +1716,26 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: session tail, player health, tracked health field, weather restore, and stance tail
-- [ ] Time, weather, season, and total game seconds return
-- [ ] After enter, the `WeatherController` view matches the saved weather
-- [ ] A wounded player returns with the saved health
-- [ ] A wounded tracked actor returns with the saved health
-- [ ] A Hostile stance cell and its quiet timer return
-- [ ] An older slot still loads
-- [ ] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/managers/GameTimeManager.md`, `docs/ai/AIManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: session tail, player health, tracked health field, weather restore, and stance tail
+- [x] Time, weather, season, and total game seconds return
+- [x] After enter, the `WeatherController` view matches the saved weather. Tests write the view after constructing `WeatherController`. `GamePlayState::enter()` still starts that view at Clear.
+- [x] A wounded player returns with the saved health
+- [x] A wounded tracked actor returns with the saved health
+- [x] A Hostile stance cell and its quiet timer return
+- [x] An older slot still loads
+- [x] Owning docs updated (`docs/managers/SaveGameManager.md`, `docs/managers/GameTimeManager.md`, `docs/ai/AIManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Save at night in rain, load: the clock and weather match
-- [ ] A player saved at half health returns at that health
-- [ ] A wolf saved at half health returns at that health
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `save_manager_tests`, `game_time_manager_tests`, `ai_manager_edm_integration_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Save at night in rain, load: the clock and weather match
+- [x] A player saved at half health returns at that health
+- [x] A wolf saved at half health returns at that health
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `save_manager_tests`, `game_time_manager_tests`, `ai_manager_edm_integration_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Complete. Version-8 session, health, and stance tails, clock/weather/health/stance restore. Committed as `b440eee7`.
 
 ## Slice 30: Save and load in play
 
@@ -1745,7 +1745,7 @@ Current foundation:
 
 - `SaveGameManager` can write and read the slot. No production caller uses the blob overloads.
 - `PauseState` has Resume, Settings, and Main Menu. Pause is an overlay. `LoadingState` always calls `loadNewWorld`.
-- `docs/world/WorldPopulation.md` records the test restore order: `loadNewWorld` with `populate = false`, restore blobs, restore discovery, restore tracked actors, populate with restored handles, create the player, restore standing.
+- `docs/world/WorldPopulation.md` records the matching test restore order: 7-arg load, `loadWorld` with `populate = false`, restore discovery, harvest, tracked actors, tracked inventories, and herds, populate with restored handles and `matchingWorldRestore = true`, create the player, `initializeInventory`, restore the player pack, restore standing. An older slot still uses `matchingWorldRestore = false`.
 - `GamePlayState::enter()` always builds a new player at the first settlement and always spawns the starter chest (`src/gameStates/GamePlayState.cpp:90-104`).
 
 Architecture notes:
@@ -1757,24 +1757,24 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: pause actions and the production restore order, including `populate = false`, populate after restore, and the post-enter restore of player pack, place, health, standing, and weather
-- [ ] Pause can save the live slot
-- [ ] Load restores the same world, actors, inventories, clocks, and player health
-- [ ] Load does not leave the player at the first-settlement spawn or with the fresh starter pack
-- [ ] Load restores faction standing and weather after `GamePlayState::enter()`
-- [ ] A new game still generates
-- [ ] Owning docs updated (`docs/gameStates/PauseState.md`, `docs/gameStates/LoadingState.md`, `docs/gameStates/GamePlayState.md`, `docs/world/WorldPopulation.md`)
-- [ ] Tests updated in the same change
+- [x] Design: pause actions and the production restore order, including `populate = false`, populate after restore, and the post-enter restore of player pack, place, health, standing, and weather
+- [x] Pause can save the live slot
+- [x] Load restores the same world, actors, inventories, clocks, and player health
+- [x] Load does not leave the player at the first-settlement spawn or with the fresh starter pack
+- [x] Load restores faction standing and weather after `GamePlayState::enter()`
+- [x] A new game still generates
+- [x] Owning docs updated (`docs/gameStates/PauseState.md`, `docs/gameStates/LoadingState.md`, `docs/gameStates/GamePlayState.md`, `docs/world/WorldPopulation.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Save from pause, leave, load: the player returns to the saved place, saved health, saved pack, saved standing, and saved weather on the saved map
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `save_manager_tests`, `loading_state_tests`, `world_population_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Save from pause, leave, load: the player returns to the saved place, saved health, saved pack, saved standing, and saved weather on the saved map
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `save_manager_tests`, `loading_state_tests`, `world_population_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 - [ ] Interactive confirmation in `VoidLight_Template`
 
-Status: Not started
+Status: Complete. Pause Save and Pause/Main Menu Load restore slot 1 through the Slice 27 world path. Committed as `f2b407ba`.
 
 ## Slice 31: Weather shelter
 
@@ -1798,23 +1798,23 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Integrator pass saved before design
-- [ ] Design: `RoleSchedule` weather column and the near-band versus coarse destination
-- [ ] A scheduled NPC seeks shelter in storm and ignores weather when the column is missing
-- [ ] Hunger still preempts shelter
-- [ ] The coarse step does not request a path
-- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`)
-- [ ] Tests updated in the same change
+- [x] Integrator pass saved before design
+- [x] Design: `RoleSchedule` weather column and the near-band versus coarse destination
+- [x] A scheduled NPC seeks shelter in storm and ignores weather when the column is missing
+- [x] Hunger still preempts shelter
+- [x] The coarse step does not request a path
+- [x] Owning docs updated (`docs/ai/BehaviorModes.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Advancing weather moves a scheduled NPC and leaves an unscheduled NPC unchanged
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`
-- [ ] Debug benches meet the hot-path bar
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Advancing weather moves a scheduled NPC and leaves an unscheduled NPC unchanged
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `behavior_functionality_tests`
+- [x] Debug benches meet the hot-path bar
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Complete. Stormy and Snowy send scheduled Idle/Wander NPCs toward cover; hunger and scarcity still outrank shelter. Committed as `35e1c4e1`.
 
 ## Slice 32: Seasonal herds
 
@@ -1834,22 +1834,22 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: `SeasonHerd`, the animal-role season row, and the publish that workers read
-- [ ] A herd with a season row changes home or wander when the season changes
-- [ ] A kind with no row does not change
-- [ ] Pups still follow
-- [ ] Owning docs updated (`docs/ai/SeasonHerd.md`, `docs/ai/BehaviorModes.md`, `docs/managers/GameTimeManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: `SeasonHerd`, the animal-role season row, and the publish that workers read
+- [x] A herd with a season row changes home or wander when the season changes
+- [x] A kind with no row does not change
+- [x] Pups still follow
+- [x] Owning docs updated (`docs/ai/SeasonHerd.md`, `docs/ai/BehaviorModes.md`, `docs/managers/GameTimeManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Changing season moves a herd that has a row
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `background_simulation_manager_tests`
-- [ ] Debug benches meet the hot-path bar
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Changing season moves a herd that has a row
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `behavior_functionality_tests`, `background_simulation_manager_tests`
+- [x] Debug benches meet the hot-path bar
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Complete. Season moves Adult and Alpha herd home through SeasonHerd; pups keep following. Committed as `84850234`.
 
 ## Slice 33: Season and regrowth
 
@@ -1870,22 +1870,22 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: `HarvestRespawn` season scale and the missing-row default
-- [ ] A season row changes respawn time
-- [ ] A missing row keeps the current respawn
-- [ ] Scarcity clears when the scaled respawn refills the reserve
-- [ ] Owning docs updated (`docs/managers/WorldResourceManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: `HarvestRespawn` season scale and the missing-row default
+- [x] A season row changes respawn time
+- [x] A missing row keeps the current respawn
+- [x] Scarcity clears when the scaled respawn refills the reserve
+- [x] Owning docs updated (`docs/managers/WorldResourceManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] The same depleted node refills sooner in one season than in another when the rows differ
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `world_resource_manager_tests`
-- [ ] Debug benches meet the hot-path bar
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] The same depleted node refills sooner in one season than in another when the rows differ
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `world_resource_manager_tests`
+- [x] Debug benches meet the hot-path bar
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Complete. HarvestRespawn scales refill by season; Summer refills sooner than Winter. Committed as `7c8e39ea`.
 
 ## Slice 39: Coarse forage shed
 

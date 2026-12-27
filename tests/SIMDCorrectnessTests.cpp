@@ -7,10 +7,10 @@
 #include <boost/test/unit_test.hpp>
 
 #include <cmath>
-#include <limits>
 #include <random>
 #include <vector>
 
+#include "utils/FloatBits.hpp"
 #include "utils/SIMDMath.hpp"
 #include "utils/Vector2D.hpp"
 
@@ -38,7 +38,7 @@ bool approxEqual(float a, float b, float epsilon = ABS_EPSILON) {
 
 // Helper to check if a float is finite (not NaN or infinity)
 bool isFinite(float value) {
-    return std::isfinite(value);
+    return VoidLight::isFiniteFloat(value);
 }
 
 // ============================================================================
@@ -541,16 +541,9 @@ BOOST_AUTO_TEST_CASE(TestCmplt) {
     Float4 b = set(10.0f, 10.0f, 10.0f, 10.0f);
     Float4 result = cmplt(a, b);
 
-    alignas(16) float values[4];
-    store4(values, result);
-
-    // Lane 0: 5 < 10 = true (all 1s in IEEE), Lane 1: 15 < 10 = false
-    // Lane 2: 10 < 10 = false, Lane 3: 20 < 10 = false
-    // Check that lane 0 is non-zero (true) and others are zero (false)
-    BOOST_CHECK(values[0] != 0.0f); // True: 5 < 10
-    BOOST_CHECK(values[1] == 0.0f); // False: 15 >= 10
-    BOOST_CHECK(values[2] == 0.0f); // False: 10 >= 10
-    BOOST_CHECK(values[3] == 0.0f); // False: 20 >= 10
+    // Compare masks are consumed with movemask in production. Lane bits are
+    // not IEEE floats, so do not inspect them with float compares.
+    BOOST_CHECK_EQUAL(movemask(result) & 0xF, 0x1);
 }
 
 BOOST_AUTO_TEST_CASE(TestBitwiseOr) {
@@ -559,14 +552,8 @@ BOOST_AUTO_TEST_CASE(TestBitwiseOr) {
     Float4 b = cmplt(set(15.0f, 5.0f, 15.0f, 5.0f), broadcast(10.0f)); // false, true, false, true
     Float4 result = bitwise_or(a, b);
 
-    alignas(16) float values[4];
-    store4(values, result);
-
     // All lanes should be true (OR of alternating patterns)
-    BOOST_CHECK(values[0] != 0.0f);
-    BOOST_CHECK(values[1] != 0.0f);
-    BOOST_CHECK(values[2] != 0.0f);
-    BOOST_CHECK(values[3] != 0.0f);
+    BOOST_CHECK_EQUAL(movemask(result) & 0xF, 0xF);
 }
 
 BOOST_AUTO_TEST_CASE(TestMovemask) {

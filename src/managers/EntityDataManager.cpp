@@ -10,6 +10,7 @@
 #include "managers/AIManager.hpp" // For auto-registering NPCs with AI
 #include "managers/ResourceTemplateManager.hpp" // For getMaxStackSize in inventory
 #include "managers/WorldResourceManager.hpp" // For unregister on harvestable destruction
+#include "utils/FloatBits.hpp"
 #include "utils/JsonReader.hpp" // For loading NPC types from JSON
 #include "utils/ResourcePath.hpp" // For path resolution in JSON loading
 #include "utils/UniqueID.hpp"
@@ -17,6 +18,8 @@
 using VoidLight::JsonReader;
 using VoidLight::JsonValue;
 #include "ai/FactionStance.hpp"
+#include "ai/RoleSchedule.hpp"
+#include "events/WeatherEvent.hpp"
 #include <array>
 #include <algorithm>
 #include <cassert>
@@ -26,6 +29,7 @@ using VoidLight::JsonValue;
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string_view>
 
 static_assert(PlayerFactionStanding::FACTION_COUNT == kFactionStanceRowSize,
@@ -85,6 +89,51 @@ void loadClassSchedule(const JsonValue& classJson, ClassInfo& info) {
     readSlot("Day", 1);
     readSlot("Evening", 2);
     readSlot("Night", 3);
+
+    const auto readWeather = [&](const char* key, size_t index) {
+        if (!schedule.hasKey(key) || !schedule[key].isString()) {
+            return;
+        }
+        info.hasWeatherColumn = true;
+        if (schedule[key].asString() == "Shelter") {
+            info.scheduleByWeather[index] = Behaviors::ScheduleWeatherBias::Shelter;
+        }
+    };
+    readWeather("Clear", 0);
+    readWeather("Cloudy", 1);
+    readWeather("Rainy", 2);
+    readWeather("Stormy", 3);
+    readWeather("Foggy", 4);
+    readWeather("Snowy", 5);
+    readWeather("Windy", 6);
+    readWeather("Custom", 7);
+}
+
+void loadAnimalRoleSeasonHome(const JsonValue& roleJson, AnimalRoleInfo& info) {
+    if (!roleJson.hasKey("seasonHome") || !roleJson["seasonHome"].isObject()) {
+        return;
+    }
+    info.hasSeasonRow = true;
+    const JsonValue& seasonHome = roleJson["seasonHome"];
+    const auto readOffset = [&](const char* key, size_t index) {
+        if (!seasonHome.hasKey(key) || !seasonHome[key].isObject()) {
+            return;
+        }
+        const JsonValue& slot = seasonHome[key];
+        float x = 0.0f;
+        float y = 0.0f;
+        if (slot.hasKey("x") && slot["x"].isNumber()) {
+            x = static_cast<float>(slot["x"].asNumber());
+        }
+        if (slot.hasKey("y") && slot["y"].isNumber()) {
+            y = static_cast<float>(slot["y"].asNumber());
+        }
+        info.seasonHomeOffset[index] = Vector2D(x, y);
+    };
+    readOffset("Spring", 0);
+    readOffset("Summer", 1);
+    readOffset("Fall", 2);
+    readOffset("Winter", 3);
 }
 
 AtlasRegion lookupAtlasRegion(const std::string& regionId) {
@@ -3488,6 +3537,59 @@ bool EntityDataManager::swapInventorySlots(uint32_t inventoryIndex,
     return true;
 }
 
+bool EntityDataManager::replaceInventorySlots(uint32_t inventoryIndex,
+    std::span<const InventorySlotData> slots) {
+    std::lock_guard<std::mutex> lock(m_inventoryMutex);
+
+    if (!isValidInventoryIndexLocked(inventoryIndex) || slots.empty()) {
+        return false;
+    }
+
+    auto& inv = m_inventoryData[inventoryIndex];
+    if (slots.size() > inv.maxSlots) {
+        return false;
+    }
+
+    std::optional<std::reference_wrapper<InventoryOverflow>> overflow;
+    if (inv.needsOverflow()) {
+        if (inv.overflowId == 0) {
+            return false;
+        }
+
+        const auto it = m_inventoryOverflow.find(inv.overflowId);
+        if (it == m_inventoryOverflow.end() ||
+            it->second.extraSlots.size() !=
+                inv.maxSlots - InventoryData::INLINE_SLOT_COUNT) {
+            return false;
+        }
+        overflow = std::ref(it->second);
+    }
+
+    for (size_t i = 0; i < inv.maxSlots; ++i) {
+        auto slot = getInventorySlotRef(inv, overflow, i);
+        if (!slot.has_value()) {
+            return false;
+        }
+        slot->get().clear();
+    }
+
+    uint16_t usedSlots = 0;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        auto slot = getInventorySlotRef(inv, overflow, i);
+        if (!slot.has_value()) {
+            return false;
+        }
+        slot->get() = slots[i];
+        if (!slots[i].isEmpty()) {
+            ++usedSlots;
+        }
+    }
+
+    inv.usedSlots = usedSlots;
+    inv.flags |= InventoryData::FLAG_DIRTY;
+    return true;
+}
+
 InventoryData& EntityDataManager::getInventoryData(uint32_t inventoryIndex) {
     assert(inventoryIndex < m_inventoryData.size() && "Inventory index out of bounds");
     return m_inventoryData[inventoryIndex];
@@ -4067,6 +4169,31 @@ void EntityDataManager::setCharacterBaseStats(EntityHandle handle,
     charData.baseAttackRange = std::max(0.0f, attackRange);
     charData.baseMoveSpeed = std::max(1.0f, moveSpeed);
     recalculateCharacterEquipmentStats(typeIndex);
+}
+
+void EntityDataManager::setCharacterHealth(EntityHandle handle, float health) {
+    if (!handle.isValid() || !handle.hasHealth()) {
+        ENTITY_ERROR("setCharacterHealth: Invalid character handle");
+        return;
+    }
+    if (!VoidLight::isFiniteFloat(health) || health <= 0.0f) {
+        return;
+    }
+
+    const size_t index = getIndex(handle);
+    if (index == SIZE_MAX) {
+        ENTITY_ERROR("setCharacterHealth: Character not found in EDM");
+        return;
+    }
+
+    const uint32_t typeIndex = m_hotData[index].typeLocalIndex;
+    if (typeIndex >= m_characterData.size()) {
+        ENTITY_ERROR("setCharacterHealth: Type index out of bounds");
+        return;
+    }
+
+    auto& charData = m_characterData[typeIndex];
+    charData.health = std::min(health, charData.maxHealth);
 }
 
 void EntityDataManager::setCharacterInventoryIndex(EntityHandle handle,
@@ -5158,6 +5285,11 @@ void EntityDataManager::initializeClassRegistry() {
     m_classRegistry["GeneralMerchant"].hasSchedule = true;
     m_classRegistry["GeneralMerchant"].scheduleByPeriod = {
         BehaviorType::Idle, BehaviorType::Idle, BehaviorType::Idle, BehaviorType::Idle};
+    m_classRegistry["GeneralMerchant"].hasWeatherColumn = true;
+    m_classRegistry["GeneralMerchant"].scheduleByWeather[static_cast<size_t>(WeatherType::Stormy)] =
+        Behaviors::ScheduleWeatherBias::Shelter;
+    m_classRegistry["GeneralMerchant"].scheduleByWeather[static_cast<size_t>(WeatherType::Snowy)] =
+        Behaviors::ScheduleWeatherBias::Shelter;
     m_classNameToId["GeneralMerchant"] = 2;
     m_classIdToName.push_back("GeneralMerchant");
 
@@ -5173,6 +5305,11 @@ void EntityDataManager::initializeClassRegistry() {
     m_classRegistry["Farmer"].hasSchedule = true;
     m_classRegistry["Farmer"].scheduleByPeriod = {
         BehaviorType::Wander, BehaviorType::Wander, BehaviorType::Wander, BehaviorType::Idle};
+    m_classRegistry["Farmer"].hasWeatherColumn = true;
+    m_classRegistry["Farmer"].scheduleByWeather[static_cast<size_t>(WeatherType::Stormy)] =
+        Behaviors::ScheduleWeatherBias::Shelter;
+    m_classRegistry["Farmer"].scheduleByWeather[static_cast<size_t>(WeatherType::Snowy)] =
+        Behaviors::ScheduleWeatherBias::Shelter;
     m_classNameToId["Farmer"] = 5;
     m_classIdToName.push_back("Farmer");
 
@@ -5463,6 +5600,7 @@ void EntityDataManager::initializeAnimalRoleRegistry() {
                 info.suggestedBehavior = r.hasKey("suggestedBehavior") ? r["suggestedBehavior"].asString() : "Wander";
                 info.basePriority = r.hasKey("basePriority") ? static_cast<uint8_t>(r["basePriority"].asInt()) : 5;
                 info.defaultFaction = r.hasKey("defaultFaction") ? static_cast<uint8_t>(r["defaultFaction"].asInt()) : kAnimalFactionId;
+                loadAnimalRoleSeasonHome(r, info);
 
                 uint8_t roleId = static_cast<uint8_t>(m_animalRoleIdToName.size());
                 m_animalRoleRegistry[id] = info;

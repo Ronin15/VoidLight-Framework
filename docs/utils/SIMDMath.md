@@ -7,13 +7,12 @@ SIMDMath is a cross-platform SIMD (Single Instruction, Multiple Data) abstractio
 ## Supported Platforms
 
 ### x86-64 Platforms
-- **SSE2**: Baseline SIMD support (4-wide float/int operations)
-- **SSE4.1**: Enhanced operations (blend, dot product)
-- **AVX2**: Advanced operations (FMA, 8-wide operations)
+- **SSE2**: 4-wide baseline for `Debug` / `Profile`
+- **AVX2**: x86 `Release` / `ReleaseSafe` ship ISA. FMA for `madd()`. Kernels stay 4-wide
 - **Targets**: Intel/AMD CPUs on Linux, Windows, Intel Macs
 
 ### ARM64 Platforms
-- **NEON**: ARM's SIMD instruction set (4-wide operations)
+- **NEON**: 4-wide operations, detected by `__ARM_NEON`
 - **Targets**: Apple Silicon Macs (M1/M2/M3)
 
 ### Scalar Fallback
@@ -25,24 +24,19 @@ SIMDMath is a cross-platform SIMD (Single Instruction, Multiple Data) abstractio
 
 ### Compile-Time Detection
 ```cpp
-// SSE2 (x86-64 baseline)
+// SSE2 (x86-64 4-wide baseline)
 #if defined(VOIDLIGHT_SIMD_SSE2)
-    // SSE2 code path
+    // SSE2 4-wide code path
 #endif
 
-// SSE4.1 (x86-64 enhanced)
-#if defined(VOIDLIGHT_SIMD_SSE4)
-    // SSE4 code path
-#endif
-
-// AVX2 (x86-64 advanced)
+// AVX2 (x86-64 ship ISA). Selects FMA for madd(); kernels stay 4-wide.
 #if defined(VOIDLIGHT_SIMD_AVX2)
-    // AVX2 code path
+    // AVX2 ship ISA / FMA; still 4-wide kernels
 #endif
 
-// ARM NEON (Apple Silicon)
+// ARM NEON (4-wide, __ARM_NEON)
 #if defined(VOIDLIGHT_SIMD_NEON)
-    // NEON code path
+    // NEON 4-wide code path
 #endif
 ```
 
@@ -160,7 +154,7 @@ Float4 c = mul(a, b); // [5.0, 12.0, 21.0, 32.0]
 
 #### `Float4 madd(Float4 a, Float4 b, Float4 c)`
 Fused multiply-add: `result = a * b + c`.
-- **Performance**: Single instruction on AVX2/NEON (more efficient than separate mul + add)
+- **Performance**: One FMA on AVX2+FMA and on NEON; SSE2 is mul+add. Still 4-wide.
 ```cpp
 Float4 result = madd(a, b, c); // a * b + c
 ```
@@ -456,13 +450,16 @@ for (size_t i = 0; i + 3 < count; i += 4) {
     store4(&data[i], v);
 }
 
-// GOOD: Use masking instead
+// GOOD: same arithmetic on every lane. SIMDMath has no blend().
+// Compares produce a mask; movemask() can test the 4-lane group.
 for (size_t i = 0; i + 3 < count; i += 4) {
     Float4 v = load4(&data[i]);
-    Float4 mask = some_simd_condition(v);
-    Float4 scaled = mul(v, broadcast(2.0f));
-    v = blend(v, scaled, mask); // Conditional move, no branch
+    Float4 mask = cmplt(v, broadcast(0.0f));
+    v = mul(v, broadcast(2.0f));
     store4(&data[i], v);
+    if (movemask(mask) != 0) {
+        // 4-lane group decision after the uniform SIMD work
+    }
 }
 ```
 
@@ -489,9 +486,9 @@ if (count < 16) {
 - **Performance**: Baseline SIMD, good for most operations
 
 #### x86-64 AVX2
-- **Availability**: Intel Haswell+ (2013), AMD Excavator+ (2015)
-- **Width**: 8 floats or 8 ints (not exposed by SIMDMath yet)
-- **Performance**: FMA support for madd(), 2x throughput
+- **Availability**: Intel Haswell+ (2013), AMD Excavator+ (2015); ship ISA for `Release` / `ReleaseSafe`
+- **Width**: 4 floats or 4 ints (kernels stay 4-wide)
+- **Performance**: FMA support for `madd()`
 
 #### ARM NEON
 - **Availability**: All ARM64 CPUs (Apple Silicon M1/M2/M3)
@@ -510,11 +507,11 @@ Based on VoidLight-Framework benchmarks:
 
 #### Before (Platform-Specific)
 ```cpp
-#ifdef __AVX2__
-    // x86 AVX2 code
-    __m256 v = _mm256_loadu_ps(data);
-    v = _mm256_mul_ps(v, _mm256_set1_ps(2.0f));
-    _mm256_storeu_ps(data, v);
+#ifdef __SSE2__
+    // x86 SSE2 code
+    __m128 v = _mm_loadu_ps(data);
+    v = _mm_mul_ps(v, _mm_set1_ps(2.0f));
+    _mm_storeu_ps(data, v);
 #elif __ARM_NEON
     // ARM NEON code
     float32x4_t v = vld1q_f32(data);
@@ -586,11 +583,8 @@ void updateParticles(ParticleSystem& ps, float dt) {
 
 ## Debugging Tips
 
-### Enable Scalar Fallback
-```bash
-# Compile without SIMD flags to test scalar path
-cmake -B build/ -DCMAKE_CXX_FLAGS="" # No -march=native
-```
+### Debug Compiler-Default SSE2
+Debug is compiler default. A Debug x86-64 build selects the SSE2 path unless the compiler enables AVX2.
 
 ### Print SIMD Vectors
 ```cpp
@@ -608,11 +602,11 @@ printFloat4("v", v); // Prints: v: [5.00, 5.00, 5.00, 5.00]
 ### Verify SIMD Path Selection
 ```cpp
 #if defined(VOIDLIGHT_SIMD_AVX2)
-    GAMEENGINE_INFO("Using AVX2 SIMD path");
+    GAMEENGINE_INFO("Using AVX2 ship ISA; 4-wide kernels, FMA for madd()");
 #elif defined(VOIDLIGHT_SIMD_SSE2)
-    GAMEENGINE_INFO("Using SSE2 SIMD path");
+    GAMEENGINE_INFO("Using SSE2 4-wide SIMD path");
 #elif defined(VOIDLIGHT_SIMD_NEON)
-    GAMEENGINE_INFO("Using NEON SIMD path");
+    GAMEENGINE_INFO("Using NEON 4-wide SIMD path");
 #else
     GAMEENGINE_INFO("Using scalar fallback path");
 #endif

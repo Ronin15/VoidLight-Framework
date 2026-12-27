@@ -23,6 +23,7 @@
 #include "entities/Player.hpp"
 #include "events/EntityEvents.hpp"
 #include "utils/Vector2D.hpp"
+#include <array>
 #include <memory>
 #include <cmath>
 #include <limits>
@@ -1800,6 +1801,85 @@ BOOST_AUTO_TEST_CASE(TestMerchantStartingEquipmentRemainsInventoryStock) {
     BOOST_CHECK_EQUAL(
         edm->getInventoryQuantity(edm->getNPCInventoryIndex(blacksmith), ironSword),
         3);
+}
+
+BOOST_AUTO_TEST_CASE(TestReplaceInventorySlotsKeepsPhysicalOrder) {
+    const auto bread = ResourceTemplateManager::Instance().getHandleById("bread");
+    const auto potion = ResourceTemplateManager::Instance().getHandleById("health_potion");
+    const auto gold = ResourceTemplateManager::Instance().getHandleById("gold_coins");
+    BOOST_REQUIRE(bread.isValid());
+    BOOST_REQUIRE(potion.isValid());
+    BOOST_REQUIRE(gold.isValid());
+
+    const uint32_t inventory = edm->createInventory(20, false);
+    BOOST_REQUIRE_NE(inventory, INVALID_INVENTORY_INDEX);
+
+    std::array<InventorySlotData, 20> slots{};
+    slots[0].resourceHandle = bread;
+    slots[0].quantity = 3;
+    slots[2].resourceHandle = gold;
+    slots[2].quantity = 7;
+    slots[9].resourceHandle = potion;
+    slots[9].quantity = 2;
+    BOOST_REQUIRE(edm->replaceInventorySlots(inventory, slots));
+
+    const InventorySlotData slot0 = edm->getInventorySlot(inventory, 0);
+    BOOST_CHECK(slot0.resourceHandle == bread);
+    BOOST_CHECK_EQUAL(slot0.quantity, 3);
+    BOOST_CHECK(edm->getInventorySlot(inventory, 1).isEmpty());
+    const InventorySlotData slot2 = edm->getInventorySlot(inventory, 2);
+    BOOST_CHECK(slot2.resourceHandle == gold);
+    BOOST_CHECK_EQUAL(slot2.quantity, 7);
+    const InventorySlotData slot9 = edm->getInventorySlot(inventory, 9);
+    BOOST_CHECK(slot9.resourceHandle == potion);
+    BOOST_CHECK_EQUAL(slot9.quantity, 2);
+
+    std::array<InventorySlotData, 20> swapped{};
+    swapped[0].resourceHandle = potion;
+    swapped[0].quantity = 2;
+    swapped[1].resourceHandle = bread;
+    swapped[1].quantity = 3;
+    BOOST_REQUIRE(edm->replaceInventorySlots(inventory, swapped));
+    const InventorySlotData restored0 = edm->getInventorySlot(inventory, 0);
+    BOOST_CHECK(restored0.resourceHandle == potion);
+    BOOST_CHECK_EQUAL(restored0.quantity, 2);
+    const InventorySlotData restored1 = edm->getInventorySlot(inventory, 1);
+    BOOST_CHECK(restored1.resourceHandle == bread);
+    BOOST_CHECK_EQUAL(restored1.quantity, 3);
+}
+
+BOOST_AUTO_TEST_CASE(TestReplaceInventorySlotsRejectsInvalidIndex) {
+    std::array<InventorySlotData, 20> slots{};
+    BOOST_CHECK(!edm->replaceInventorySlots(INVALID_INVENTORY_INDEX, slots));
+}
+
+BOOST_AUTO_TEST_CASE(TestReplaceInventorySlotsClearsUnspecifiedTail) {
+    const auto bread = ResourceTemplateManager::Instance().getHandleById("bread");
+    const auto potion = ResourceTemplateManager::Instance().getHandleById("health_potion");
+    BOOST_REQUIRE(bread.isValid());
+    BOOST_REQUIRE(potion.isValid());
+
+    const uint32_t inventory = edm->createInventory(20, false);
+    BOOST_REQUIRE_NE(inventory, INVALID_INVENTORY_INDEX);
+
+    std::array<InventorySlotData, 20> filled{};
+    filled[0].resourceHandle = bread;
+    filled[0].quantity = 3;
+    filled[1].resourceHandle = potion;
+    filled[1].quantity = 2;
+    BOOST_REQUIRE(edm->replaceInventorySlots(inventory, filled));
+    BOOST_CHECK_EQUAL(edm->getInventoryData(inventory).usedSlots, 2);
+
+    std::array<InventorySlotData, 1> shorter{};
+    shorter[0].resourceHandle = bread;
+    shorter[0].quantity = 1;
+    BOOST_REQUIRE(edm->replaceInventorySlots(inventory, shorter));
+    const InventorySlotData slot0 = edm->getInventorySlot(inventory, 0);
+    BOOST_CHECK(slot0.resourceHandle == bread);
+    BOOST_CHECK_EQUAL(slot0.quantity, 1);
+    BOOST_CHECK(edm->getInventorySlot(inventory, 1).isEmpty());
+    BOOST_CHECK(edm->getInventorySlot(inventory, 9).isEmpty());
+    BOOST_CHECK_EQUAL(edm->getInventoryData(inventory).usedSlots, 1);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -14,6 +14,8 @@
 #include "gameStates/LoadingState.hpp"
 #include "core/GameEngine.hpp"
 #include "core/ThreadSystem.hpp"
+#include "entities/Player.hpp"
+#include "events/EntityEvents.hpp"
 #include "managers/CollisionManager.hpp"
 #include "managers/EntityDataManager.hpp"
 #include "managers/EventManager.hpp"
@@ -22,6 +24,7 @@
 #include "managers/PathfinderManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
 #include "managers/UIManager.hpp"
+#include "managers/AIManager.hpp"
 #include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
 
@@ -226,6 +229,149 @@ BOOST_AUTO_TEST_CASE(TestAbandonedExitUnloadsWorld) {
     WorldManager::Instance().clean();
     PathfinderManager::Instance().clean();
     CollisionManager::Instance().clean();
+    ResourceTemplateManager::Instance().clean();
+    WorldResourceManager::Instance().clean();
+    EntityDataManager::Instance().clean();
+    GameEngine::Instance().setGlobalPause(false);
+    GameTimeManager::Instance().setGlobalPause(false);
+    UIManager::Instance().prepareForStateTransition();
+    EventManager::Instance().clean();
+}
+
+BOOST_AUTO_TEST_CASE(TestSavedWorldConfigureGeneratesWithoutPopulate) {
+    TestMainMenuState::reset();
+
+    BOOST_REQUIRE(VoidLight::ThreadSystem::Instance().init());
+    BOOST_REQUIRE(EventManager::Instance().init());
+    BOOST_REQUIRE(GameTimeManager::Instance().init());
+    BOOST_REQUIRE(UIManager::Instance().init());
+    BOOST_REQUIRE(EntityDataManager::Instance().init());
+    BOOST_REQUIRE(WorldResourceManager::Instance().init());
+    BOOST_REQUIRE(ResourceTemplateManager::Instance().init());
+    BOOST_REQUIRE(CollisionManager::Instance().init());
+    BOOST_REQUIRE(PathfinderManager::Instance().init());
+    BOOST_REQUIRE(WorldManager::Instance().init());
+
+    VoidLight::WorldGenerationConfig config{};
+    config.width = 32;
+    config.height = 32;
+    config.seed = 4242;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.1f;
+    config.waterLevel = 0.3f;
+    config.mountainLevel = 0.7f;
+
+    GameStateManager stateManager;
+    auto loadingState = std::make_unique<LoadingState>();
+    auto* loadingStatePtr = loadingState.get();
+    stateManager.addState(std::move(loadingState));
+    stateManager.addState(std::make_unique<TestMainMenuState>());
+
+    loadingStatePtr->configure(GameStateId::MAIN_MENU, config,
+        LoadingState::WorldLoadKind::SavedWorld);
+    stateManager.pushState(GameStateId::LOADING);
+
+    for (int i = 0; i < 200 && !TestMainMenuState::entered(); ++i) {
+        stateManager.update(0.016f);
+        EventManager::Instance().update();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    BOOST_REQUIRE(TestMainMenuState::entered());
+    BOOST_CHECK_EQUAL(WorldManager::Instance().getCurrentWorldId(), "generated_4242");
+    BOOST_CHECK(!WorldManager::Instance().isWorldPopulated("generated_4242"));
+
+    stateManager.clearAllStates();
+    WorldManager::Instance().clean();
+    PathfinderManager::Instance().clean();
+    CollisionManager::Instance().clean();
+    ResourceTemplateManager::Instance().clean();
+    WorldResourceManager::Instance().clean();
+    EntityDataManager::Instance().clean();
+    GameEngine::Instance().setGlobalPause(false);
+    GameTimeManager::Instance().setGlobalPause(false);
+    UIManager::Instance().prepareForStateTransition();
+    EventManager::Instance().clean();
+}
+
+BOOST_AUTO_TEST_CASE(TestOlderSlotConfigureSkipsPopulateAndDeadIdClear) {
+    TestMainMenuState::reset();
+
+    BOOST_REQUIRE(VoidLight::ThreadSystem::Instance().init());
+    BOOST_REQUIRE(EventManager::Instance().init());
+    BOOST_REQUIRE(GameTimeManager::Instance().init());
+    BOOST_REQUIRE(UIManager::Instance().init());
+    BOOST_REQUIRE(EntityDataManager::Instance().init());
+    BOOST_REQUIRE(WorldResourceManager::Instance().init());
+    BOOST_REQUIRE(ResourceTemplateManager::Instance().init());
+    BOOST_REQUIRE(CollisionManager::Instance().init());
+    BOOST_REQUIRE(PathfinderManager::Instance().init());
+    BOOST_REQUIRE(AIManager::Instance().init());
+    BOOST_REQUIRE(WorldManager::Instance().init());
+
+    VoidLight::WorldGenerationConfig populated{};
+    populated.width = 64;
+    populated.height = 64;
+    populated.seed = 77;
+    populated.elevationFrequency = 0.1f;
+    populated.humidityFrequency = 0.1f;
+    populated.waterLevel = 0.3f;
+    populated.mountainLevel = 0.7f;
+    BOOST_REQUIRE(WorldManager::Instance().loadNewWorld(populated));
+
+    auto& edm = EntityDataManager::Instance();
+    EntityHandle tracked{};
+    uint32_t trackedId = 0;
+    for (size_t idx : edm.getIndicesByKind(EntityKind::NPC)) {
+        if (edm.isTrackedActor(idx)) {
+            tracked = edm.getHandle(idx);
+            trackedId = edm.getActorIdentity(idx)->id;
+            break;
+        }
+    }
+    BOOST_REQUIRE(tracked.isValid());
+    BOOST_REQUIRE_NE(trackedId, 0u);
+    Player player;
+    auto hit = std::make_shared<DamageEvent>(
+        EntityEventType::DamageIntent, player.getHandle(), tracked, 10000.0f);
+    EventManager::Instance().dispatchEvent(hit, EventManager::DispatchMode::Immediate);
+    BOOST_REQUIRE(hit->wasLethal());
+    edm.processDestructionQueue();
+    BOOST_REQUIRE(edm.isTrackedActorDead(trackedId));
+    player.clean();
+    WorldManager::Instance().unloadWorld();
+    BOOST_REQUIRE(edm.isTrackedActorDead(trackedId));
+
+    VoidLight::WorldGenerationConfig config = populated;
+    config.seed = 88;
+    config.populate = true;
+
+    GameStateManager stateManager;
+    auto loadingState = std::make_unique<LoadingState>();
+    auto* loadingStatePtr = loadingState.get();
+    stateManager.addState(std::move(loadingState));
+    stateManager.addState(std::make_unique<TestMainMenuState>());
+
+    loadingStatePtr->configure(GameStateId::MAIN_MENU, config,
+        LoadingState::WorldLoadKind::OlderSlot);
+    stateManager.pushState(GameStateId::LOADING);
+
+    for (int i = 0; i < 200 && !TestMainMenuState::entered(); ++i) {
+        stateManager.update(0.016f);
+        EventManager::Instance().update();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    BOOST_REQUIRE(TestMainMenuState::entered());
+    BOOST_CHECK(WorldManager::Instance().hasActiveWorld());
+    BOOST_CHECK_EQUAL(edm.getEntityCount(EntityKind::NPC), 0u);
+    BOOST_CHECK(edm.isTrackedActorDead(trackedId));
+
+    stateManager.clearAllStates();
+    WorldManager::Instance().clean();
+    PathfinderManager::Instance().clean();
+    CollisionManager::Instance().clean();
+    AIManager::Instance().clean();
     ResourceTemplateManager::Instance().clean();
     WorldResourceManager::Instance().clean();
     EntityDataManager::Instance().clean();

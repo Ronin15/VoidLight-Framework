@@ -394,6 +394,38 @@ BOOST_AUTO_TEST_CASE(TestSetGameDayMinimum) {
     BOOST_CHECK_EQUAL(gameTime->getGameDay(), 1);
 }
 
+BOOST_AUTO_TEST_CASE(TestRestoreSessionClockNightAndTotal) {
+    BOOST_REQUIRE(gameTime->init(12.0f, 1.0f));
+
+    // Live hour 23 is after the restored hour 22, so setGameDay/setGameHour wrap
+    // and would leave a total other than the saved 79200.
+    gameTime->setGameHour(23.0f);
+    BOOST_REQUIRE(!approxEqual(gameTime->getTotalGameTimeSeconds(), 79200.0f));
+
+    gameTime->restoreSessionClock(22.0f, 1, 79200.0f);
+    BOOST_CHECK(approxEqual(gameTime->getGameHour(), 22.0f));
+    BOOST_CHECK_EQUAL(gameTime->getGameDay(), 1);
+    BOOST_CHECK(approxEqual(gameTime->getTotalGameTimeSeconds(), 79200.0f));
+    BOOST_CHECK(gameTime->isNighttime());
+    BOOST_CHECK(gameTime->getSeason() == Season::Spring);
+}
+
+BOOST_AUTO_TEST_CASE(TestRestoreSessionClockDerivesSummer) {
+    BOOST_REQUIRE(gameTime->init(12.0f, 1.0f));
+
+    // Live hour 18 is after the restored hour 12, so setGameDay/setGameHour wrap
+    // and would leave a total other than the saved noon-of-day-31 total.
+    gameTime->setGameHour(18.0f);
+    float const savedTotal = (30 * 24 + 12) * 3600.0f;
+    BOOST_REQUIRE(!approxEqual(gameTime->getTotalGameTimeSeconds(), savedTotal));
+
+    gameTime->restoreSessionClock(12.0f, 31, savedTotal);
+    BOOST_CHECK(approxEqual(gameTime->getGameHour(), 12.0f));
+    BOOST_CHECK_EQUAL(gameTime->getGameDay(), 31);
+    BOOST_CHECK(approxEqual(gameTime->getTotalGameTimeSeconds(), savedTotal));
+    BOOST_CHECK(gameTime->getSeason() == Season::Summer);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // ============================================================================

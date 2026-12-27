@@ -22,6 +22,7 @@
 #include "world/WorldPopulation.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <format>
 
 #include "gpu/SpriteBatch.hpp"
@@ -87,6 +88,7 @@ void WorldManager::clean() {
         }
 
         unloadedWorldId = unloadWorldLocked();
+        m_shelterSeen.clear();
         m_tileRenderer.reset();
         m_initialized.store(false, std::memory_order_release);
         m_isShutdown = true;
@@ -107,23 +109,18 @@ void WorldManager::prepareForStateTransition() {
         return;
     }
 
+    {
+        std::lock_guard<std::shared_mutex> lock(m_worldMutex);
+        m_shelterSeen.clear();
+    }
+
     // TileRenderer's season handler is persistent — no unsubscribe needed.
 }
 
-bool WorldManager::loadNewWorld(
+bool WorldManager::loadGeneratedWorld(
     const VoidLight::WorldGenerationConfig& config,
-    const VoidLight::WorldGenerationProgressCallback& progressCallback) {
-    if (!m_initialized.load(std::memory_order_acquire)) {
-        WORLD_MANAGER_ERROR("WorldManager not initialized");
-        return false;
-    }
-
-    std::lock_guard<std::mutex> operationLock(m_loadMutex);
-    if (m_isShutdown) {
-        WORLD_MANAGER_ERROR("WorldManager is shut down");
-        return false;
-    }
-
+    const VoidLight::WorldGenerationProgressCallback& progressCallback,
+    bool applyPopulate) {
     std::optional<std::string> unloadedWorldId;
 
     try {
@@ -169,7 +166,7 @@ bool WorldManager::loadNewWorld(
 
             // Initialize world resources based on world data
             initializeWorldResources();
-            if (config.populate) {
+            if (applyPopulate && config.populate) {
                 EntityDataManager::Instance().clearDeadTrackedActors();
                 populateWorldEntities();
             }
@@ -205,20 +202,54 @@ bool WorldManager::loadNewWorld(
         return true;
     } catch (const std::exception& ex) {
         WORLD_MANAGER_ERROR(
-            std::format("WorldManager::loadNewWorld - Exception: {}", ex.what()));
+            std::format("WorldManager::loadGeneratedWorld - Exception: {}", ex.what()));
         return false;
     }
 }
 
-bool WorldManager::loadWorld(const std::string& /*worldId*/) {
+bool WorldManager::loadNewWorld(
+    const VoidLight::WorldGenerationConfig& config,
+    const VoidLight::WorldGenerationProgressCallback& progressCallback) {
     if (!m_initialized.load(std::memory_order_acquire)) {
         WORLD_MANAGER_ERROR("WorldManager not initialized");
         return false;
     }
 
-    WORLD_MANAGER_WARN(
-        "WorldManager::loadWorld - Loading saved worlds not yet implemented");
-    return false;
+    std::lock_guard<std::mutex> operationLock(m_loadMutex);
+    if (m_isShutdown) {
+        WORLD_MANAGER_ERROR("WorldManager is shut down");
+        return false;
+    }
+
+    return loadGeneratedWorld(config, progressCallback, true);
+}
+
+bool WorldManager::loadWorld(
+    const VoidLight::WorldGenerationConfig& config,
+    const VoidLight::WorldGenerationProgressCallback& progressCallback) {
+    if (!m_initialized.load(std::memory_order_acquire)) {
+        WORLD_MANAGER_ERROR("WorldManager not initialized");
+        return false;
+    }
+
+    std::lock_guard<std::mutex> operationLock(m_loadMutex);
+    if (m_isShutdown) {
+        WORLD_MANAGER_ERROR("WorldManager is shut down");
+        return false;
+    }
+
+    VoidLight::WorldGenerationConfig restored = config;
+    restored.populate = false;
+    return loadGeneratedWorld(restored, progressCallback, false);
+}
+
+bool WorldManager::copyGenerationConfig(VoidLight::WorldGenerationConfig& out) const {
+    std::shared_lock<std::shared_mutex> lock(m_worldMutex);
+    if (!m_currentWorld) {
+        return false;
+    }
+    out = m_currentWorld->generationConfig;
+    return true;
 }
 
 void WorldManager::unloadWorld() {
@@ -252,6 +283,7 @@ void WorldManager::clearPopulatedNpcs(const std::string& worldId) {
 
 std::optional<std::string> WorldManager::unloadWorldLocked() {
     // Internal method - caller must already hold m_worldMutex.
+    m_shelterSeen.clear();
     if (!m_currentWorld) {
         return std::nullopt;
     }
@@ -646,6 +678,60 @@ void WorldManager::copySettlements(std::vector<VoidLight::SettlementRecord>& out
     out = m_currentWorld->settlements;
 }
 
+void WorldManager::copyBuildingShelterWalkables(std::vector<Vector2D>& out) const {
+    std::unique_lock<std::shared_mutex> lock(m_worldMutex);
+    out.clear();
+    if (!m_currentWorld) {
+        return;
+    }
+
+    const auto& grid = m_currentWorld->grid;
+    const int height = static_cast<int>(grid.size());
+    const int width = height > 0 ? static_cast<int>(grid[0].size()) : 0;
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+
+    constexpr int kNeighborDx[4] = {0, 1, 0, -1};
+    constexpr int kNeighborDy[4] = {-1, 0, 1, 0};
+    const size_t cellCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+    m_shelterSeen.resize(cellCount);
+    std::fill(m_shelterSeen.begin(), m_shelterSeen.end(), static_cast<uint8_t>(0));
+
+    const auto walkable = [](const VoidLight::Tile& tile) noexcept {
+        return !tile.isWater && tile.obstacleType == VoidLight::ObstacleType::NONE &&
+            tile.buildingId == 0;
+    };
+
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            if (grid[y][x].obstacleType != VoidLight::ObstacleType::BUILDING) {
+                continue;
+            }
+            for (int n = 0; n < 4; ++n) {
+                const int nx = x + kNeighborDx[n];
+                const int ny = y + kNeighborDy[n];
+                if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+                    continue;
+                }
+                if (!walkable(grid[ny][nx])) {
+                    continue;
+                }
+                const size_t key =
+                    static_cast<size_t>(ny) * static_cast<size_t>(width) + static_cast<size_t>(nx);
+                if (m_shelterSeen[key] != 0) {
+                    break;
+                }
+                m_shelterSeen[key] = 1;
+                out.emplace_back(
+                    (static_cast<float>(nx) + 0.5f) * VoidLight::TILE_SIZE,
+                    (static_cast<float>(ny) + 0.5f) * VoidLight::TILE_SIZE);
+                break;
+            }
+        }
+    }
+}
+
 bool WorldManager::markPlayerDiscovery(int tileX, int tileY) {
     std::lock_guard<std::shared_mutex> lock(m_worldMutex);
     if (!m_currentWorld) {
@@ -715,7 +801,8 @@ void WorldManager::populateWorldEntities() {
     populateWorldEntities({});
 }
 
-void WorldManager::populateWorldEntities(std::span<const EntityHandle> restoredHandles) {
+void WorldManager::populateWorldEntities(std::span<const EntityHandle> restoredHandles,
+    bool matchingWorldRestore) {
     if (!m_currentWorld) {
         return;
     }
@@ -741,7 +828,7 @@ void WorldManager::populateWorldEntities(std::span<const EntityHandle> restoredH
             handles.push_back(handle);
         }
     }
-    VoidLight::WorldPopulation::populate(*m_currentWorld, handles);
+    VoidLight::WorldPopulation::populate(*m_currentWorld, handles, matchingWorldRestore);
     m_populatedNpcsByWorldId[worldId] = std::move(handles);
 
     WORLD_MANAGER_INFO(std::format(

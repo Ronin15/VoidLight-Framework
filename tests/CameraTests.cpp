@@ -8,9 +8,9 @@
 
 #include <memory>
 #include <cmath>
-#include <limits>
 
 #include "utils/Camera.hpp"
+#include "utils/FloatBits.hpp"
 #include "utils/Vector2D.hpp"
 
 using namespace VoidLight;
@@ -25,7 +25,7 @@ bool approxEqual(float a, float b, float epsilon = EPSILON) {
 
 // Helper to check if a float is finite (not NaN or infinity)
 bool isFinite(float value) {
-    return std::isfinite(value);
+    return VoidLight::isFiniteFloat(value);
 }
 
 // ============================================================================

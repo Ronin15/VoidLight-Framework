@@ -28,7 +28,9 @@
 #include "core/Logger.hpp"
 #include "entities/EntityHandle.hpp"
 #include "managers/EntityDataManager.hpp"
+#include "events/WeatherEvent.hpp"
 #include "managers/EventManager.hpp"
+#include "managers/Season.hpp"
 #include "world/HarvestRespawn.hpp"
 #include "world/WorldData.hpp"
 #include <array>
@@ -44,6 +46,8 @@
 
 // PathfinderManager available for centralized pathfinding services
 class PathfinderManager;
+struct StanceSaveBlob;
+struct PlayerStandingSaveBlob;
 
 // BehaviorType enum is defined in EntityDataManager.hpp
 
@@ -239,6 +243,28 @@ public:
      *        Main-thread lifecycle reset.
      */
     void resetFactionStances();
+    /**
+     * @brief Copy the 16×16 stance cells and quiet-recovery cells into a save blob.
+     *        Reuses the caller blob. Main thread.
+     */
+    void captureFactionStances(const std::string& worldId, StanceSaveBlob& out) const;
+    /**
+     * @brief Write saved stance and recovery cells. Empty or mismatched worldId
+     *        restores nothing. Direct writes; does not call setStance; emits
+     *        nothing. Main thread, after prepareForStateTransition reset.
+     */
+    void restoreFactionStances(const StanceSaveBlob& blob,
+        const std::string& currentWorldId);
+
+    /**
+     * @brief Current weather fact stored by the persistent Weather handler.
+     */
+    [[nodiscard]] WeatherType getCurrentWeather() const;
+    /**
+     * @brief Write the current weather fact. Custom leaves the fact unchanged.
+     *        Does not emit. Restore re-emits through EventManager::changeWeather.
+     */
+    void setCurrentWeather(WeatherType weather);
 
     // Player relations. The player has no faction (CharacterData::NO_FACTION).
     // Humanoid standing is the EDM PlayerFactionStanding sidecar. Monster and
@@ -293,6 +319,12 @@ public:
    */
     void adjustPlayerStanding(EntityHandle playerHandle, uint8_t towardFaction, int8_t delta);
     [[nodiscard]] int8_t getPlayerStanding(EntityHandle playerHandle, uint8_t faction) const;
+    /**
+     * @brief Copy worldId and the 16 player standing scores into a save blob.
+     *        Reuses the caller blob. Main thread.
+     */
+    void capturePlayerStanding(EntityHandle player, const std::string& worldId,
+        PlayerStandingSaveBlob& out) const;
     /**
      * @brief Replace player faction standing from a saved blob. Main thread only.
      * @details No-op unless player is a live EntityKind::Player and scores.size()
@@ -478,6 +510,15 @@ public:
     }
     [[nodiscard]] std::span<const ScarcityCluster> getPublishedScarcityClusters() const {
         return m_scarcityClusters;
+    }
+    [[nodiscard]] WeatherType getPublishedWeather() const noexcept {
+        return m_publishedWeather;
+    }
+    [[nodiscard]] Season getPublishedSeason() const noexcept {
+        return m_publishedSeason;
+    }
+    [[nodiscard]] std::span<const Vector2D> getPublishedShelterWalkables() const {
+        return m_shelterWalkables;
     }
     [[nodiscard]] const std::array<FactionStance, MAX_FACTIONS>& getFactionStanceRow(
         uint8_t faction) const;
@@ -672,6 +713,8 @@ private:
     EventManager::HandlerToken m_weatherHandlerToken{};
     bool m_weatherHandlerRegistered{false};
     uint8_t m_lastWeatherType{0};
+    WeatherType m_publishedWeather{WeatherType::Clear};
+    Season m_publishedSeason{Season::Spring};
     EnvironmentSnapshot m_environmentSnapshot{};
 
     // Incrementally maintained behavior/faction indices for O(G)/O(F) radius scans.
@@ -716,6 +759,10 @@ private:
     std::vector<ScarcitySettlementCenter> m_settlementCenters;
     std::vector<ScarcityCluster> m_scarcityClusters;
     std::vector<VoidLight::SettlementRecord> m_settlementScratch;
+    // Shelter walkables published from WorldManager. Rebuilds when world version
+    // changes. Workers read the span after publish.
+    std::vector<Vector2D> m_shelterWalkables;
+    uint64_t m_shelterWalkableVersion{UINT64_MAX};
 
     void addToIndices(size_t edmIndex, BehaviorType behaviorType);
     void removeFromIndices(size_t edmIndex, BehaviorType oldBehaviorType);
@@ -745,6 +792,7 @@ private:
     [[nodiscard]] HarvestableSnapshotView harvestableSnapshotView() const;
     void clearHarvestableSnapshot();
     void refreshScarcityPublish(bool snapshotRebuilt);
+    void refreshShelterPublish();
     void rebuildScarcityClusters();
     void syncNeedForRole(size_t edmIndex, BehaviorType behaviorType, bool defaultConfig);
     void rebuildNpcSpatialGrid();
@@ -772,6 +820,9 @@ private:
         std::span<const VoidLight::HarvestRespawn::ScarceAreaRecord> scarceAreas,
         std::span<const ScarcitySettlementCenter> settlementCenters,
         std::span<const ScarcityCluster> scarcityClusters,
+        WeatherType publishedWeather,
+        std::span<const Vector2D> shelterWalkables,
+        Season publishedSeason,
         uint64_t frameCounter,
         std::vector<EventManager::DeferredEvent>& outEvents,
         std::vector<uint32_t>& outKnockbackClears,

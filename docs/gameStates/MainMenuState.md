@@ -8,9 +8,13 @@
 `GameEngine::setGlobalPause(true)`, creates the main menu UI, and routes button
 callbacks to typed `GameStateId` transitions.
 
-Buttons: Start Game, AI Demo (load test), Event Demo (power bench), Settings,
-Exit. Debug-build shortcuts (`VOIDLIGHT_DEBUG_ONLY`) `A` / `E` / `S` jump to AI
-Demo / Event Demo / Settings.
+Buttons: Start Game, Load Game, AI Demo (load test), Event Demo (power bench),
+Settings, Exit. Start Game calls `GamePlayState::requestNewGame()` then
+`changeState(GAME_PLAY)`. Load Game calls `GamePlayState::requestSavedLoad()`
+then `changeState(GAME_PLAY)`. Load Game is disabled when slot
+`SaveGameManager::kCurrentPlaySlot` (1) is empty. Debug-build shortcuts
+(`VOIDLIGHT_DEBUG_ONLY`) `A` / `E` / `S` jump to AI Demo / Event Demo /
+Settings.
 
 ## UI and Input
 
@@ -46,6 +50,7 @@ uses the scene-texture pixel size, not a possibly-stale `GameEngine` window size
 
 ## Related Docs
 
+- [GamePlayState](GamePlayState.md)
 - [MenuNavigation](../utils/MenuNavigation.md)
 - [UIManager Guide](../ui/UIManager_Guide.md)
 - [GameStateManager](../managers/GameStateManager.md)

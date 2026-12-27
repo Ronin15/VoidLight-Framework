@@ -6,7 +6,7 @@
 
 ## Overview
 
-`GameTimeManager` is the singleton that manages all time-related functionality in the game, including day/night cycles, a fantasy calendar system, seasons with environmental configurations, and automatic weather triggering. It provides event-driven notifications for time changes that controllers and game states can subscribe to.
+`GameTimeManager` is the singleton that manages all time-related functionality in the game, including day/night cycles, a fantasy calendar system, seasons with environmental configurations, and automatic weather triggering. It provides event-driven notifications for time changes that controllers and game states can subscribe to. Season is a clock fact this manager owns. Main-thread `HarvestRespawn` reads `getSeason()` for harvest refill scale ([WorldResourceManager](WorldResourceManager.md)). `AIManager` publishes that season on the main thread for herds ([SeasonHerd](../ai/SeasonHerd.md)). Workers do not call `GameTimeManager`.
 
 ## Table of Contents
 
@@ -362,8 +362,25 @@ std::string_view formatCurrentTime(bool use24Hour = true);  // "14:30" or "2:30 
 void setTimeScale(float scale);
 void setGameHour(float hour);                   // 0-23.999
 void setGameDay(int day);                       // Updates calendar state
+void setTotalGameTimeSeconds(float total);      // Finite, >= 0; otherwise no-op
+void restoreSessionClock(float hour, int day, float totalGameSeconds);
+void captureSessionClock(SessionSaveBlob& out) const;
 void setDaylightHours(float sunrise, float sunset);
 ```
+
+`restoreSessionClock` writes day through `setGameDay` (calendar and season),
+then hour through `setGameHour`, then the saved total seconds, then stamps
+`m_lastWeatherCheckHour` to the restored hour. Invalid hour, day, or total
+is a no-op. Season on disk is a recorded fact; restore derives season from
+the restored day. `captureSessionClock` writes hour, day, total seconds, and
+season into the caller blob. The caller writes `worldId` and weather.
+`GamePlayState::enter` calls `restoreSessionClock` only when the session
+`worldId` matches the live world. After restored animals exist, and after
+that optional clock restore, it calls `Behaviors::restoreSeasonHerdHome`
+with `getSeason()`. A matching session makes that season the restored
+clock. An absent or mismatched session tail keeps the live in-process
+clock, and un-offset uses that live season
+([SeasonHerd](../ai/SeasonHerd.md)).
 
 ### Calendar Methods
 
@@ -414,6 +431,10 @@ m_controllers.clear();
 ```
 
 See: `docs/controllers/README.md` for Controller pattern details.
+
+### With AIManager (Season publish)
+
+`GameTimeManager` owns `getSeason()`. Main-thread `HarvestRespawn` reads that live season for harvest refill scale ([WorldResourceManager](WorldResourceManager.md)). `AIManager::publishCoarseFrameCaches()` copies that season on the main thread beside `EnvironmentSnapshot` and published weather. Herd home and wander bias live in `Behaviors::` SeasonHerd. Workers read the published season. They do not call `GameTimeManager`. See [SeasonHerd](../ai/SeasonHerd.md) and [AIManager](../ai/AIManager.md#environment-snapshot).
 
 ### With WorldManager (Seasonal Textures)
 
@@ -573,6 +594,9 @@ void setupDebugTimeControls() {
 - **DayNightController:** `docs/controllers/DayNightController.md` - Visual time periods
 - **EventManager:** `docs/events/EventManager.md` - Event system reference
 - **TimeEvents:** `docs/events/TimeEvents.md` - Time event type reference
+- **SeasonHerd:** `docs/ai/SeasonHerd.md` - Seasonal herd home published from this clock season
+- **AIManager:** `docs/ai/AIManager.md` - Main-thread season publish beside the environment snapshot
+- **WorldResourceManager:** `docs/managers/WorldResourceManager.md` - Main-thread harvest respawn reads this clock season
 
 ---
 
