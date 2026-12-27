@@ -101,9 +101,22 @@ bool GamePlayState::enter() {
 
     const std::string liveWorldId = worldMgr.getCurrentWorldId();
     if (savedLoad) {
-        worldMgr.restoreDiscovery(m_savedDiscovery.worldId,
+        const bool discoveryRestored = worldMgr.restoreDiscovery(
+            m_savedDiscovery.worldId,
             static_cast<int>(m_savedDiscovery.chunksX),
-            static_cast<int>(m_savedDiscovery.chunksY), m_savedDiscovery.bytes);
+            static_cast<int>(m_savedDiscovery.chunksY),
+            m_savedDiscovery.bytes);
+        if (!discoveryRestored && !m_savedDiscovery.worldId.empty() &&
+            m_savedDiscovery.worldId == liveWorldId) {
+            GAMEPLAY_ERROR(std::format(
+                "Saved discovery restore failed for world '{}'",
+                m_savedDiscovery.worldId));
+            m_savedLoadReady = false;
+            m_savedLoadRequested = false;
+            m_worldLoaded = false;
+            m_needsMainMenu = true;
+            return true;
+        }
         VoidLight::HarvestRespawn::restoreWorldHarvest(m_savedWorld, liveWorldId);
         VoidLight::restoreTrackedActors(m_savedActors, liveWorldId, m_restoredHandles);
         VoidLight::restoreTrackedHealth(m_savedHealth, liveWorldId);

@@ -581,6 +581,12 @@ BOOST_AUTO_TEST_CASE(TestSavedLoadRestoresPlaySession) {
     const float savedHour = time.getGameHour();
     const int savedDay = time.getGameDay();
     const std::string savedWorldId = WorldManager::Instance().getCurrentWorldId();
+    std::string savedDiscoveryWorldId;
+    int savedChunksX = 0;
+    int savedChunksY = 0;
+    std::vector<uint8_t> savedDiscoveryBytes;
+    copyDiscoveryOrFail(savedDiscoveryWorldId, savedChunksX, savedChunksY,
+        savedDiscoveryBytes);
 
     m_stateManager.pushState(GameStateId::PAUSE);
     BOOST_REQUIRE(mp_playState->saveCurrentSlot());
@@ -600,6 +606,17 @@ BOOST_AUTO_TEST_CASE(TestSavedLoadRestoresPlaySession) {
     BOOST_CHECK_CLOSE(time.getGameHour(), savedHour, 0.001f);
     BOOST_CHECK_EQUAL(time.getGameDay(), savedDay);
     BOOST_CHECK_EQUAL(WorldManager::Instance().getCurrentWorldId(), savedWorldId);
+
+    std::string restoredDiscoveryWorldId;
+    int restoredChunksX = 0;
+    int restoredChunksY = 0;
+    std::vector<uint8_t> restoredDiscoveryBytes;
+    copyDiscoveryOrFail(restoredDiscoveryWorldId, restoredChunksX, restoredChunksY,
+        restoredDiscoveryBytes);
+    BOOST_CHECK_EQUAL(restoredDiscoveryWorldId, savedDiscoveryWorldId);
+    BOOST_CHECK_EQUAL(restoredChunksX, savedChunksX);
+    BOOST_CHECK_EQUAL(restoredChunksY, savedChunksY);
+    BOOST_CHECK(restoredDiscoveryBytes == savedDiscoveryBytes);
 
     const EntityHandle restoredMerchant = findTrackedActorById(savedMerchantId);
     BOOST_REQUIRE(restoredMerchant.isValid());

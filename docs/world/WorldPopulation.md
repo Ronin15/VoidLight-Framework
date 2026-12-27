@@ -285,7 +285,9 @@ load, and in `world_population_tests`
 3. If the world blob `worldId` is empty or does not match, skip world
    restore. Empty or mismatched inventory or health `worldId` skips that
    restore.
-4. `WorldManager::restoreDiscovery`.
+4. `WorldManager::restoreDiscovery`. The owner returns false for an empty
+   `worldId` and leaves the bits, or clears the bits on a mismatch. A matching
+   `worldId` that still returns false fails the saved load.
 5. `HarvestRespawn::restoreWorldHarvest`.
 6. `restoreTrackedActors` (clears then fills handles).
 7. `restoreTrackedHealth` (after those actors exist; matching `worldId`).

@@ -33,7 +33,9 @@ When the world is ready, `enter()`:
 - on a saved load, restores discovery, harvest, tracked actors, tracked
   health, tracked inventories, and herds, then
   `populateWorldEntities(handles, matching)` where matching is true only
-  when the world blob `worldId` equals the live `worldId`
+  when the world blob `worldId` equals the live `worldId`.
+  `restoreDiscovery` runs on every saved load. A matching discovery
+  `worldId` that fails restore returns to Main Menu
 - restores the session clock and AI weather when the session `worldId`
   matches. Then, if restored handles exist, calls
   `Behaviors::restoreSeasonHerdHome` with `GameTimeManager::getSeason()` for
