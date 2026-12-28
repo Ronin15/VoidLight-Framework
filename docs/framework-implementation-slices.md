@@ -1921,7 +1921,7 @@ Acceptance checks:
 - [x] Debug benches meet the hot-path bar
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Slice-complete gate passed. Far tracked Hibernated full-pack forage uses the existing `commitQueuedHarvests` shed. Awaiting commit.
+Status: Complete. Far tracked Hibernated full-pack forage uses the existing `commitQueuedHarvests` shed. Committed as `911a2d1a`.
 
 ## Slice 34: Breeding
 
