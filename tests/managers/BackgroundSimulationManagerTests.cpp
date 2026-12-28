@@ -1473,6 +1473,97 @@ BOOST_AUTO_TEST_CASE(TestCoarseForageCommitsOnceWithoutPath) {
     edm->processDestructionQueue();
 }
 
+BOOST_AUTO_TEST_CASE(TestFarTrackedFullPackForageShedsAndHarvests) {
+    BOOST_REQUIRE(GameTimeManager::Instance().init());
+    BOOST_REQUIRE(EventManager::Instance().init());
+    BOOST_REQUIRE(ResourceTemplateManager::Instance().init());
+    BOOST_REQUIRE(CollisionManager::Instance().init());
+    BOOST_REQUIRE(PathfinderManager::Instance().init());
+    BOOST_REQUIRE(AIManager::Instance().init());
+    BOOST_REQUIRE(WorldResourceManager::Instance().init());
+    BOOST_REQUIRE(WorldResourceManager::Instance().createWorld("slice39"));
+    WorldResourceManager::Instance().setActiveWorld("slice39");
+
+    forceFarTiers(*bgsm);
+
+    const auto ore = ResourceTemplateManager::Instance().getHandleById("iron_ore");
+    const auto gold = ResourceTemplateManager::Instance().getHandleById("gold_coins");
+    BOOST_REQUIRE(ore.isValid());
+    BOOST_REQUIRE(gold.isValid());
+    const Vector2D start(1500.0f, 0.0f);
+    const EntityHandle node = edm->createHarvestable(start, ore, 1, 1, 30.0f);
+    const EntityHandle reserve =
+        edm->createHarvestable(start + Vector2D(-300.0f, 0.0f), ore, 1, 1, 30.0f);
+    BOOST_REQUIRE(node.isValid());
+    BOOST_REQUIRE(reserve.isValid());
+
+    EntityHandle handle = VoidLight::spawnNpc(start, "Human", "Villager");
+    BOOST_REQUIRE(handle.isValid());
+    BOOST_REQUIRE(edm->isTrackedActor(edm->getIndex(handle)));
+    BOOST_REQUIRE(edm->hasNpcNeed(edm->getIndex(handle)));
+    const size_t index = plantBehavior(*edm, handle, VoidLight::BehaviorConfigData::makeForage());
+    const uint32_t inventoryIndex = edm->getCharacterDataByIndex(index).inventoryIndex;
+    BOOST_REQUIRE(inventoryIndex != INVALID_INVENTORY_INDEX);
+    for (int chunk = 4096; chunk > 0; chunk /= 2) {
+        while (edm->canAddToInventory(inventoryIndex, ore, chunk)) {
+            BOOST_REQUIRE(edm->addToInventory(inventoryIndex, ore, chunk));
+        }
+    }
+    BOOST_REQUIRE(!edm->canAddToInventory(inventoryIndex, ore, 1));
+    const int oreFull = edm->getInventoryQuantity(inventoryIndex, ore);
+    const int goldBefore = edm->getInventoryQuantity(inventoryIndex, gold);
+
+    const BehaviorConfigRef ref = edm->getBehaviorConfigRef(index);
+    VoidLight::ForageStateData& forage = edm->getForageState(ref.index);
+    forage.phase = VoidLight::ForagePhase::Harvesting;
+    forage.harvestTimer = 1.5f;
+    forage.targetHandle = node;
+    forage.targetStaticIndex = static_cast<uint32_t>(edm->getIndex(node));
+    forage.targetPos = start;
+
+    bgsm->invalidateTiers();
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.0f);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(edm->getHotData(handle).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    runFarSecond(*bgsm);
+
+    BOOST_CHECK(edm->getHarvestableData(node).isDepleted);
+    BOOST_CHECK(!edm->getHarvestableData(reserve).isDepleted);
+    BOOST_CHECK_EQUAL(edm->getInventoryQuantity(inventoryIndex, ore), oreFull);
+    BOOST_CHECK_EQUAL(edm->getInventoryQuantity(inventoryIndex, gold), goldBefore);
+
+    NpcNeedData* need = edm->npcNeedSidecar().get(static_cast<uint32_t>(index));
+    BOOST_REQUIRE(need != nullptr);
+    BOOST_CHECK_EQUAL(need->pressure, 0.0f);
+    BOOST_CHECK_EQUAL(need->failCount, 0u);
+    BOOST_CHECK_EQUAL(need->retryCooldown, 0.0f);
+    BOOST_CHECK(edm->getBehaviorConfigRef(index).type == BehaviorType::Wander);
+    BOOST_CHECK(!edm->getPathData(index).hasPath);
+    BOOST_CHECK_EQUAL(edm->getPathData(index).pathRequestPending.load(), 0);
+    BOOST_CHECK_EQUAL(static_cast<int>(edm->getHotData(handle).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    bgsm->update(Vector2D(0.0f, 0.0f), 0.1f);
+    AIManager::Instance().update(0.1f);
+
+    BOOST_CHECK(edm->getHarvestableData(node).isDepleted);
+    BOOST_CHECK_EQUAL(edm->getInventoryQuantity(inventoryIndex, ore), oreFull);
+
+    WorldResourceManager::Instance().clean();
+    AIManager::Instance().clean();
+    PathfinderManager::Instance().clean();
+    CollisionManager::Instance().clean();
+    ResourceTemplateManager::Instance().clean();
+    EventManager::Instance().clean();
+    BOOST_REQUIRE(GameTimeManager::Instance().init());
+
+    edm->destroyEntity(handle);
+    edm->destroyEntity(node);
+    edm->destroyEntity(reserve);
+    edm->processDestructionQueue();
+}
+
 BOOST_AUTO_TEST_CASE(TestCoarseStepContagionUsesStepDt) {
     BOOST_REQUIRE(CollisionManager::Instance().init());
     BOOST_REQUIRE(PathfinderManager::Instance().init());

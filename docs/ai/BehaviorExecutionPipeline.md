@@ -88,7 +88,9 @@ the shed; a full restore emits nothing. A failed restore after reject emits
 not fit, the forager abandons without depleting (240 s cap). A full rollback
 of that shed emits nothing. A failed restore of that shed emits `"consumed"`
 only for units that stayed removed.
-Background simulation does not consume or deplete. The reserve
+Coarse forage enqueues on the worker; `BackgroundSimulationManager` then
+calls `commitQueuedHarvests()`, which sheds Material on a capacity miss and
+depletes through `HarvestCommit`. Workers do not consume or deplete. The reserve
 stays 1; respawn does not change the candidate filter or the depletion check.
 Same-frame duplicates on one node are rejected by the depleted check, so the
 lowest harvester index wins; the losing forager retargets.

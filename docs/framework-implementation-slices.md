@@ -1907,21 +1907,21 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: re-read the live coarse shed path and name any remaining gap
-- [ ] A full far forager sheds and completes a later forage
-- [ ] The near-band shed is unchanged
-- [ ] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/managers/BackgroundSimulationManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: re-read the live coarse shed path and name any remaining gap
+- [x] A full far forager sheds and completes a later forage
+- [x] The near-band shed is unchanged
+- [x] Owning docs updated (`docs/ai/BehaviorModes.md`, `docs/managers/BackgroundSimulationManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] A far forager with a full Material pack sheds and harvests
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`, `background_simulation_manager_tests`
-- [ ] Debug benches meet the hot-path bar
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] A far forager with a full Material pack sheds and harvests
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `behavior_functionality_tests`, `background_simulation_manager_tests`
+- [x] Debug benches meet the hot-path bar
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Slice-complete gate passed. Far tracked Hibernated full-pack forage uses the existing `commitQueuedHarvests` shed. Awaiting commit.
 
 ## Slice 34: Breeding
 

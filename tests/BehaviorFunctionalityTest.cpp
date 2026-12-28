@@ -1278,6 +1278,99 @@ BOOST_AUTO_TEST_CASE(ForageOreFullInventoryConsumesAndHarvests) {
     BOOST_CHECK_EQUAL(oreQuantity(villager), oreBefore);
 }
 
+BOOST_AUTO_TEST_CASE(ForageFarFullInventoryConsumesAndHarvests) {
+    clearGeneratedHarvestables();
+    auto& bgsm = BackgroundSimulationManager::Instance();
+    // Live fixture world is 30 tiles * TILE_SIZE 32 = 960 px. Coarse moves clamp
+    // to those pathfinder bounds, so the far band uses smaller radii than a
+    // 1920 px world and every node stays inside 960.
+    bgsm.setActiveRadius(150.0f);
+    bgsm.setBackgroundRadius(280.0f);
+    bgsm.invalidateTiers();
+    // ForageTestFixture does not set radii. BSM init/clean leave the singleton
+    // at the member defaults 1650 / 2200. Restore those on every exit, including
+    // BOOST_REQUIRE abort, so later cases keep the Active band.
+    struct RestoreDefaultRadii {
+        BackgroundSimulationManager& bgsm;
+        ~RestoreDefaultRadii() {
+            bgsm.setActiveRadius(1650.0f);
+            bgsm.setBackgroundRadius(2200.0f);
+            bgsm.invalidateTiers();
+        }
+    } restoreDefaultRadii{bgsm};
+
+    const Vector2D ref(500.0f, 500.0f);
+    const Vector2D start(840.0f, 500.0f);
+    const EntityHandle target = createNode(start + Vector2D(96.0f, 0.0f));
+    const EntityHandle reserve = createNode(start + Vector2D(-300.0f, 0.0f));
+    const EntityHandle seed = createNode(start + Vector2D(-300.0f, 300.0f));
+
+    const EntityHandle villager = VoidLight::spawnNpc(start, "Human", "Villager");
+    BOOST_REQUIRE(villager.isValid());
+    BOOST_REQUIRE(EntityDataManager::Instance().isTrackedActor(indexOf(villager)));
+    BOOST_REQUIRE(EntityDataManager::Instance().hasNpcNeed(indexOf(villager)));
+    BOOST_REQUIRE_EQUAL(itemQuantity(villager, goldHandle), 10);
+    BOOST_REQUIRE_EQUAL(itemQuantity(villager, breadHandle), 2);
+    fillInventoryWithOre(villager, oreHandle);
+    const int oreBefore = oreQuantity(villager);
+    const int goldBefore = itemQuantity(villager, goldHandle);
+    const int breadBefore = itemQuantity(villager, breadHandle);
+    // Coarse Wander does not call shouldStartForage. The selector starts Forage
+    // only when pressure clears homeScore + SELECTOR_HYSTERESIS.
+    EntityDataManager::Instance().getMemoryData(indexOf(villager)).personality.loyalty = 0.5f;
+    EntityDataManager::Instance().setNpcNeedPressure(indexOf(villager), 1.0f);
+
+    step(ref);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(EntityDataManager::Instance().getHotData(villager).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    for (int i = 0; i < 300 && !isDepleted(target); ++i) {
+        step(ref);
+    }
+
+    BOOST_CHECK(behaviorOf(villager) == BehaviorType::Wander);
+    BOOST_CHECK(isDepleted(target));
+    BOOST_CHECK(!isDepleted(reserve));
+    BOOST_CHECK(!isDepleted(seed));
+    BOOST_CHECK_EQUAL(oreQuantity(villager), oreBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, goldHandle), goldBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, breadHandle), breadBefore);
+
+    std::vector<ResourceRecord> oreEvents;
+    for (const auto& record : resourceEvents) {
+        if (record.owner == villager && record.resource == oreHandle) {
+            oreEvents.push_back(record);
+        }
+    }
+    BOOST_REQUIRE_EQUAL(oreEvents.size(), 2u);
+    BOOST_CHECK_EQUAL(oreEvents[0].reason, "consumed");
+    BOOST_CHECK_EQUAL(oreEvents[0].delta, -1);
+    BOOST_CHECK_EQUAL(oreEvents[1].reason, "harvested");
+    BOOST_CHECK_EQUAL(oreEvents[1].delta, 1);
+
+    BOOST_CHECK_EQUAL(needOf(villager).pressure, 0.0f);
+    BOOST_CHECK_EQUAL(needOf(villager).failCount, 0u);
+    BOOST_CHECK_EQUAL(needOf(villager).retryCooldown, 0.0f);
+
+    const size_t villagerIdx = indexOf(villager);
+    BOOST_CHECK(!EntityDataManager::Instance().getPathData(villagerIdx).hasPath);
+    BOOST_CHECK_EQUAL(
+        EntityDataManager::Instance().getPathData(villagerIdx).pathRequestPending.load(), 0);
+    BOOST_CHECK_EQUAL(static_cast<int>(EntityDataManager::Instance().getHotData(villager).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    resourceEvents.clear();
+    EntityDataManager::Instance().setNpcNeedPressure(indexOf(villager), 1.0f);
+    for (int i = 0; i < 300 && !isDepleted(reserve); ++i) {
+        step(ref);
+        BOOST_CHECK_EQUAL(needOf(villager).retryCooldown, 0.0f);
+    }
+    BOOST_CHECK(isDepleted(reserve));
+    BOOST_CHECK(!isDepleted(seed));
+    BOOST_CHECK_EQUAL(needOf(villager).retryCooldown, 0.0f);
+    BOOST_CHECK_EQUAL(oreQuantity(villager), oreBefore);
+}
+
 BOOST_AUTO_TEST_CASE(ForageGoldFilledInventoryDoesNotDepleteNode) {
     clearGeneratedHarvestables();
     const Vector2D start(600.0f, 600.0f);
