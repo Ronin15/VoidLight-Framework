@@ -16,6 +16,6 @@ Classify before editing:
 - **GPU / display** — device, swapchain, present, headless. A display failure is not proof of a renderer bug.
 - **Performance** — allocation, logging, lookup, pacing. Data shape before a kernel change.
 
-Reproduce with the narrowest command. Test one hypothesis. Commands and sanitizer builds are in `AGENTS.md`. ASan and TSan do not share a cache. Separate a sandbox or cache failure from the compiler output.
+Reproduce with the narrowest command. Test one hypothesis. Build commands are in `AGENTS.md`. Sanitizer builds are in `docs/framework-implementation-slices.md`. ASan and TSan do not share a cache. Separate a sandbox or cache failure from the compiler output.
 
 Return the layer, the cause, the fix, and the re-run result. A failure that is a review finding rather than a confirmed cause goes to **game-systems-architect**.

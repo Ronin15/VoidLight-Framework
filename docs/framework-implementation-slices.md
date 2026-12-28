@@ -35,50 +35,70 @@ Canonical gate names used by agents and `AGENTS.md`:
 | Gate | When | What |
 | --- | --- | --- |
 | **Per-change** | Every edit while implementing | Targeted `ninja -C build` or `ninja -C build app` plus the named Boost.Test executable for the touched system. **Not** cppcheck, clang-tidy, ASan, TSan, or the core-only suite. |
-| **Slice complete** | Before marking the slice done | Every Checklist and Acceptance item `[x]`; owning docs and tests updated; `ninja -C build`; then the Boost.Test executables covering the slice's changed code (`--run_test` when a case is enough). A hot-path slice also runs the owning Debug bench and meets the time bar in `AGENTS.md` Performance and Threading. No core suite. No Release build. |
+| **Slice complete** | Before marking the slice done | Every Checklist and Acceptance item `[x]`; owning docs and tests updated; `ninja -C build`; then the Boost.Test executables covering the slice's changed code (`--run_test` when a case is enough). A hot-path slice also runs the owning Debug bench and meets the Debug time bar below. No core suite. No Release build. |
 | **Landing review** | Before committing a landing | `game-systems-architect` on that landing. A second pass covers the fixed files only after a High or a contract-level Medium. Low findings do not start one. Fixes fold into the commit. Do not commit a landing unreviewed. |
 | **Branch / PR** | Before main, and once before the next feature/controller batch — not each commit or slice completion | `ctest --test-dir build --output-on-failure -LE benchmark`; cppcheck, clang-tidy, ASan, TSan (sanitizers are mutually exclusive); Release benches. Slice 6S thread-sanitizer acceptance is part of that run. Optional Valgrind. |
 
 Interactive `./bin/<cfg>/VoidLight_Template` is display-gated. Leave visual/GPU
 residuals `[ ]` until confirmed; they do not block slice-complete.
 
+### Debug time bar
+
+A slice that changes AI, background simulation, collision, pathfinding, events, particles, projectiles, threading, GPU, SIMD, or an EDM batch path runs the owning Debug bench at slice-complete. Production-frame average stays within the 10 ms manager budget and production-frame max stays within the 20 ms hitch threshold, at every scale count that bench already runs. A rate-limited step that lands on one frame uses that same max bar. The dev cycle measures Debug. Release benches run at the Branch/PR gate before main. A miss fails the slice: fix it in that slice, or schedule a performance slice before the next feature slice. A measurement slice may land; it does not mark the measured system ready for the next feature while the Debug times miss the bar. Hot-path design traces the live callers of the timed path and names the remaining cost with `file:line` before implement. A plan that keeps the time bar and does not show how the change meets it at the bench scale counts goes back to design. After a bench miss, trace the remaining cost in the landed code before another design pass. Design does not relax the time bar.
+
+### Sanitizer builds
+
+ASan and TSan are mutually exclusive. Delete `build/CMakeCache.txt` when switching.
+
+```bash
+cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-D_GLIBCXX_DEBUG -fsanitize=address -fno-omit-frame-pointer -g" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address" -DUSE_MOLD_LINKER=OFF && ninja -C build
+cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-D_GLIBCXX_DEBUG -fsanitize=thread -fno-omit-frame-pointer -g" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" -DUSE_MOLD_LINKER=OFF && ninja -C build
+export TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan_suppressions.txt"
+```
+
 ## Implementing a slice
 
-Core loop for one unit: design → implement → review → commit (see "Routing" in `AGENTS.md`).
+This section owns Routing. Core loop for one unit: design → implement → review → commit. The main session coordinates. It does not design the change or walk the module. It rejects a hot-path plan that does not name the remaining cost with `file:line`. It rejects a plan that does not name the owning path for each new type, field, policy, and mutation, using Feature paths in `AGENTS.md`. The spawn prompt is the handoff: the slice item, the source paths, and any finding. Agents live in `.cursor/agents/`. Skills live in `.cursor/skills/`.
+
+The slice holds intent only: goal, foundation, constraints, checklist, acceptance. Design and review return their text. The main session saves it under `.cursor/reports/` (gitignored). Implement writes `<topic>-landing.md` there. Write `.cursor/reports/handoffs.md` only to resume a paused unit in a later session. Scratch logs, sanitizer captures, and gate stdout go in `.cursor/tmp/` (gitignored). Do not write those files to OS `/tmp`.
 
 1. **Open or add** `## Slice N: …` with goal, foundation, constraints,
    checklist, and acceptance. Cross-read [ARCHITECTURE.md](ARCHITECTURE.md)
    and any doc linked in the slice. Do not put the design in this file.
 2. **Integrator** (`systems-integrator`) before design of the first slice in
    a scheduled batch, and before a slice that crosses systems one landing
-   review will not see together. It maps live owners, threads, update order,
-   and the Feature path for each gap. The main session saves
-   `.cursor/reports/<batch>-integrator.md`. Re-run it when live owners
-   changed, or when the next slice touches a contract that map did not
-   cover. A one-file fix with no ownership or contract change skips this
-   pass. Design does not start until that required report is saved.
+   review will not see together. Pass the slice items and the source paths.
+   It maps live owners, threads, update order, and the Feature path for each
+   gap. The main session saves `.cursor/reports/<batch>-integrator.md`.
+   Re-run it when live owners changed, or when the next slice touches a
+   contract that map did not cover. A one-file fix with no ownership or
+   contract change skips this pass. Design does not start until that
+   required report is saved.
 3. **Design** (`cpp-design-specialist`) once for a commit-sized unit whose
-   ownership, lifecycle, or structure is open. It reads the integrator
-   report when that pass was required. It returns the plan, including
-   the Feature path for each new type, field, policy, and mutation
-   (`AGENTS.md`). The main session saves
-   `.cursor/reports/<slice>-<topic>-design.md`. A plan that omits that path
-   table, puts NPC policy in a controller, spreads one feature's rules
-   across callers, or breaks a contract the integrator report named goes
-   back to design. A one- or two-file fix with no open design goes straight
-   to implement.
+   ownership, lifecycle, or structure is open. Pass the files, the open
+   questions, and the integrator report path when that pass was required.
+   It returns the plan, including the Feature path for each new type, field,
+   policy, and mutation (`AGENTS.md`). The main session saves
+   `.cursor/reports/<slice>-<topic>-design.md`, then spawns
+   **game-engine-specialist** with that path, the overrides, and the test
+   commands. A plan that omits that path table, puts NPC policy in a
+   controller, spreads one feature's rules across callers, starts without a
+   required integrator report, or breaks a contract that report named goes
+   back to design. An open choice goes back to design. A one- or two-file
+   fix with no open design goes straight to implement.
 4. **Implement** (`game-engine-specialist`) executes that plan in the owning
    `include/` + `src/` modules, runs the commands the plan lists, and writes
    `<topic>-landing.md`. One commit-sized unit. Doc notes go in the landing.
-5. **Review** (`game-systems-architect`) on that landing, before commit. It
-   returns the report. The main session saves it. A High or a contract-level
-   Medium goes back to implement, then one review of the fixed files. Low
-   findings ship with the docs pass and do not start a second review. Fixes
-   fold into the same commit. A finding that is not fixed becomes a checklist
-   item. A large landing splits across review agents only when the diff
-   partitions into file sets that do not share a write and do not share a
-   contract. Each reviewer gets its file list. The main session merges the
-   findings.
+5. **Review** (`game-systems-architect`) on that landing, before commit.
+   Pass the files. It returns the report. The main session saves it. A High
+   or a contract-level Medium goes back to implement, then one review of
+   the fixed files. Low findings ship with the docs pass and do not start a
+   second review. Fixes fold into the same commit. A finding that is not
+   fixed becomes a checklist item. A large landing splits across review
+   agents only when the diff partitions into file sets that do not share a
+   write and do not share a contract. Each reviewer gets its file list. The
+   main session merges the findings. A shared contract stays with one
+   reviewer.
 6. **Slice-complete gate** when every checklist and acceptance item is `[x]`.
    **docs-specialist** then writes the docs from the landed code. That pass
    may overlap design of the next scheduled unit.
@@ -91,16 +111,25 @@ Core loop for one unit: design → implement → review → commit (see "Routing
    checklist item on the next slice that touches that contract. An adjudicated
    won't-fix goes in `docs/review-non-issues.md`.
 
-Overlap read-only work on every spawn. While a unit is in review, start design
-of the next scheduled unit when that design does not depend on a finding still
-open in the review. If the review returns a High or a contract Medium in files
-that design read, drop that plan and design again after the fix commits.
-Implement of the next unit waits until the previous unit's production changes
-are committed. One implement agent is the only production writer. Do not
-design and implement the same unit in parallel. **systems-integrator** runs
-before design of a scheduled batch, and before a slice that crosses systems
-one landing review will not see together. It is not a phase of every slice.
-The Branch/PR gate runs once before the next feature/controller batch.
+On every spawn, overlap read-only work. Review, design, **docs-specialist**,
+and **systems-integrator** do not write production code, so they may run
+together when they do not write the same file. While a unit is in review,
+start design of the next scheduled unit when that design does not depend on
+a finding still open in the review. If the review returns a High or a
+contract Medium in files that design read, drop that plan and design again
+after the fix commits. Implement of the next unit waits until the previous
+unit's production changes are committed. One implement agent is the only
+production writer. Do not design and implement the same unit in parallel.
+If implement is red, fix before review. Stop at the requested phase. One
+commit per unit. The owner pushes.
+
+**cpp-debug-specialist** takes the failing command and the first error
+block. **docs-specialist** runs after the slice's code has landed and may
+overlap the next unit's design. **systems-integrator** maps live contracts
+before the design that needs them. It is not a phase of every slice.
+**quality-engineer** for a requested gate, and for the owning Debug bench
+when slice-complete requires it. Run the Branch/PR gate once before main,
+and once before the next feature/controller batch.
 
 ### Section shape
 
@@ -333,7 +362,7 @@ Later slices slot into the 13–25 rules and these. They do not grow a second id
 - **Dialogue and diplomacy are their own domains.** `include/controllers/social/DialogueController.hpp` owns dialogue rows and the talk domain. Talk memory writes through `AIManager::applySocialInteraction`. `include/controllers/social/DiplomacyController.hpp` owns the read-only diplomacy panel. Slice 80 treaties write through `include/ai/Treaty.hpp`. There is no `include/world/Dialogue.hpp`.
 - **Death stays dead.** A replacement settler gets a new Slice 13 id. `include/controllers/world/LootController.hpp` owns the loot domain. Slice 57 lands that domain before Slice 62 prey meat. EDM moves a dead NPC inventory into the corpse container on the death commit, before `freeSlot`. `include/controllers/world/Corpse.hpp` is the named corpse-row file on the loot domain. The death commit reads those rows and does not include `LootController` or `Corpse.hpp`. `include/controllers/world/PreyMeat.hpp` drops a named meat row on a prey death. `InventoryController` loots that container and picks up the drop. A corpse is not a resurrection and not a second death record. A corpse is an entity container, not a world item.
 - **Controllers are domains.** `GamePlayState` already owns `WeatherController`, `DayNightController`, `CombatController`, `HudController`, `InventoryController`, `HarvestController`, `ResourceRenderController`, and `SocialController`. A later domain uses those owners when the live contract already covers it. Trade, gifts, and theft stay on `SocialController`. Looting stays on `InventoryController`. Loot tables register to `LootController`. Fill at world or dungeon load reads those same authored loot rows. Minimap marks stay on `HudController`. Persistent gold and stock stay on `HudController`. Controllers live in `controllers/{combat,render,social,ui,world}`. `include/controllers/world/` is the world-controller level: live `HarvestController`, `WeatherController`, and `DayNightController`, then `FishingController`, `FarmingController`, `BuildingController`, `QuestController`, `LocksController`, `TamingController`, `LootController`, `InteriorController`, `DungeonController`, `CalendarController`, and `CaravanController`. `controllers/social/` is people domains: `SocialController`, then `DialogueController`, `DiplomacyController`, `RestockController`, and `MarketController`. `controllers/ui/` is panel and item domains: `HudController`, `InventoryController`, then `CraftingController`, `SurvivalController`, and `SkillsController`. `controllers/combat/` is `CombatController`, then `AbilitiesController`. They read and write EDM facts through the domain logic. They do not write AI behavior, emotion, or a second inventory. Player-only progress stays an EDM fact: quests, skills, player hunger, player mana, and per-instance durability. Those domains do not get an `include/world/` module. A world module exists only for a world item: tiles, harvestables, settlements, or world load. Live durability sits on the shared `Item` template (`include/entities/resources/ItemResources.hpp:33-34`). Inventory slots store handle and quantity only (`include/managers/EntityDataTypes.hpp:527-529`). Slice 69 stores wear on the instance. `include/managers/AudioCues.hpp` binds events to `SoundManager`. It is not an event type.
-- **Performance and DOD.** No per-frame allocations. Reuse member buffers: `reserve` when the size is known, `clear` keeps capacity. Occasional facts go in a `SparseSidecar` or a short-lived record. Every-frame fields stay on the hot line. Hot scans reuse the existing radius walk and published caches. Recipe and dialogue lookup is by id, not a string scan on the hot path. Save and load run on the main thread, outside the frame batch. A slice that changes AI, background simulation, harvest, events, or an EDM batch path runs the owning Debug bench at slice-complete and meets the `AGENTS.md` time bar.
+- **Performance and DOD.** No per-frame allocations. Reuse member buffers: `reserve` when the size is known, `clear` keeps capacity. Occasional facts go in a `SparseSidecar` or a short-lived record. Every-frame fields stay on the hot line. Hot scans reuse the existing radius walk and published caches. Recipe and dialogue lookup is by id, not a string scan on the hot path. Save and load run on the main thread, outside the frame batch. A slice that changes AI, background simulation, harvest, events, or an EDM batch path runs the owning Debug bench at slice-complete and meets the Debug time bar in this file.
 - **Motive order holds.** Shelter and season sit under scarcity. Hearing can start combat or flee. It does not add a motive above that order. A new weather, season, or sound adds a row on the existing table. Hearing policy lives in `include/ai/Hearing.hpp`. EDM stores the sound record.
 - **Reserved stays reserved.** Slice 13 significance values above `1` stay unset until a later slice names one. A new world, including a dungeon or an interior, is another `worldId` on the existing load path. Slice 93 parks the current world so that load does not destroy the resident session. Park pushes a park record. Unpark pops it. An interior entered from a dungeon parks the dungeon; the overworld stays parked. A full replace clears the park stack. `WorldManager` parks `WorldData` and the populate registry. `HarvestRespawn` snapshots its own depleted timers and scarce cells. EDM keeps parked harvestables, NPCs, ground, and death records. `GamePlayState` parks the player position. `WorldManager` does not own respawn-timer, discovery, ground, or player-position policy. `include/controllers/world/DungeonController.hpp` owns dungeon rows and the enter/leave check. `include/controllers/world/InteriorController.hpp` owns interior rows and the enter/leave check. World load stays `WorldManager`. `GamePlayState` stays the play state and owns `pushState`, `LoadingState`, and `popState`. Controllers do not transition states.
 - **One contract per fact.** Save tails, herd records, harvestable state, inventories, scores, death records, recipes, crop plots, building deltas, dialogue rows, quest rows, skill rows, loot tables, and `worldId` each have one owner. A later slice reads or extends that contract. It does not add a second copy. Domain play rows load with the controller in `enter()`. Authored rows that world load or an AI main-thread commit must read stay readable without that controller instance. Runtime progress stays in EDM.
@@ -3992,7 +4021,7 @@ Current foundation:
 
 - Player facts already store health and stamina. There is no mana fact.
 - `mana_elixir` authors `RestoreMP`. `Player::consumeItem` rejects that effect today (`src/entities/Player.cpp:91-98`).
-- `CombatController` owns attack, stamina, and hit detection. Mage exists in `classes.json`. `AGENTS.md` names abilities as a controller domain.
+- `CombatController` owns attack, stamina, and hit detection. Mage exists in `classes.json`. Abilities are a named controller domain (`AGENTS.md` Feature paths, `.cursor/rules/controllers.mdc`).
 - Slice 67 `SurvivalController` owns player hunger. Slice 89 can brew `mana_elixir`.
 
 Architecture notes:

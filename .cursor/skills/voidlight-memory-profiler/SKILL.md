@@ -48,7 +48,7 @@ for curated memcheck (`quick_memory_check.sh`), app-lifecycle leaks
    create). Skip questions the request already answers.
 2. **Build.** Modes 1/3 need a plain Debug build
    (`cmake -B build/ -G Ninja -DCMAKE_BUILD_TYPE=Debug && ninja -C build`).
-   Modes 2/2b need the sanitizer build from AGENTS.md ("Sanitizers");
+   Modes 2/2b need the sanitizer build from `docs/framework-implementation-slices.md` ("Sanitizer builds");
    remove `build/CMakeCache.txt` when switching.
 3. **Run.** Read `references/modes.md` → the chosen mode's section (it also
    has the scoped executable lists and baseline commands).
