@@ -2063,7 +2063,7 @@ Acceptance checks:
 - [x] Targeted Boost.Test: `save_manager_tests`, `npc_memory_tests`
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Docs written from landed code. Slice-complete gate passed. Commit remains.
+Status: Complete. Version-10 memory tail restores tracked humanoid facts after the live player exists; relationship stays derived. Committed as `ff852c8e`.
 
 ## Slice 37: Minimap marks
 
