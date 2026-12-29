@@ -2029,7 +2029,7 @@ Acceptance checks:
 - [x] Debug benches meet the hot-path bar
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Docs written from landed code. Slice-complete gate passed. Commit remains.
+Status: Complete. RestockController owns the village_merchant row; harvest commit queues the landed yield; the next play update moves accepted stock. Committed as `717e8a5e`.
 
 ## Slice 36: Tracked memory
 
