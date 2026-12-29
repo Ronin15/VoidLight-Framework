@@ -2100,7 +2100,7 @@ Acceptance checks:
 - [x] Slice reviewed (`game-systems-architect`) before commit
 - [ ] Interactive visual confirmation in `VoidLight_Template`
 
-Status: Mark pool landed. Slice-complete gate passed. Visual confirmation remains. Commit remains.
+Status: Complete. HudController draws tracked individuals on the existing minimap; anonymous creatures stay unmarked. Committed as `0cbb77bc`. Interactive visual confirmation remains.
 
 ## Slice 38: Guards and death facts
 
