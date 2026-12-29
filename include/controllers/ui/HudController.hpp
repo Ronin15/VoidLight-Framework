@@ -11,10 +11,11 @@
  * @brief State-scoped owner of the gameplay action HUD
  *
  * HudController owns the action HUD subtree: player HP/SP bars, combat target
- * frame, optional hotbar, harvest progress, and the gameplay minimap. It
- * creates those widgets via UIManager primitives, updates them with dirty-flag
- * setValue/setText/visibility, and exposes setVisible() for pause/resume of
- * its subtree. Pause hides the minimap through that same call.
+ * frame, optional hotbar, harvest progress, and the gameplay minimap with a
+ * 256-mark pool. It creates those widgets via UIManager primitives, updates
+ * them with dirty-flag setValue/setText/visibility, and exposes setVisible()
+ * for pause/resume of its subtree. Pause hides the minimap through that same
+ * call.
  *
  * Session chrome (event_log, time_label, fps) stays on GamePlayState.
  * Inventory and trade stay on their controllers. UIManager is the widget service.
@@ -90,8 +91,10 @@ public:
     static constexpr std::string_view MINIMAP_PLAYER_ID = "hud_minimap_player";
     static constexpr int MINIMAP_CELL_COUNT = 81;
     static constexpr int MINIMAP_DOT_COUNT = 16;
+    static constexpr int MINIMAP_MARK_COUNT = 256;
     static std::string_view minimapCellId(int index);
     static std::string_view minimapDotId(int index);
+    static std::string_view minimapMarkId(int index);
 
 private:
     [[nodiscard]] bool hasActiveTarget() const;
@@ -106,6 +109,7 @@ private:
     void syncMinimapDiscovery(bool chunkChanged, bool tileChanged);
     void applyMinimapCells(int originX, int originY);
     void applyMinimapDots(int originX, int originY, int playerChunkX, int playerChunkY);
+    void applyMinimapMarks(int originX, int originY, int tileX, int tileY);
     void applyMinimapMarker(int originX, int originY, int tileX, int tileY);
     void setHotbarVisible(bool visible);
     void applyHotbarSelectionStyling();
@@ -155,6 +159,14 @@ private:
         int originY{0};
     };
 
+    struct MinimapMarkCache {
+        int8_t visible{0};
+        int tileX{0};
+        int tileY{0};
+        int originX{0};
+        int originY{0};
+    };
+
     bool m_minimapCreated{false};
     bool m_minimapForceApply{false};
     bool m_haveMinimapSample{false};
@@ -175,6 +187,7 @@ private:
     std::array<int8_t, MINIMAP_CELL_COUNT> m_cellVisible{};
     std::array<int8_t, MINIMAP_CELL_COUNT> m_cellExplored{};
     std::array<MinimapDotCache, MINIMAP_DOT_COUNT> m_dotSlots{};
+    std::array<MinimapMarkCache, MINIMAP_MARK_COUNT> m_markSlots{};
 };
 
 #endif // HUD_CONTROLLER_HPP

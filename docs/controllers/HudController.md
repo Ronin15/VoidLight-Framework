@@ -26,15 +26,15 @@ Stable `hud_*` IDs are `std::string_view`. Production pause/resume must not enum
 - `TARGET_NAME_ID` / `TARGET_HP_LABEL_ID` / `TARGET_HEALTH_BAR_ID`
 - `HARVEST_LABEL_ID` / `HARVEST_BAR_ID`
 - `MINIMAP_PANEL_ID` / `MINIMAP_PLAYER_ID`
-- `minimapCellId(index)` (`hud_minimap_cell_00` … `80`) and `minimapDotId(index)` (`hud_minimap_dot_00` … `15`). An index outside that range returns an empty view.
+- `minimapCellId(index)` (`hud_minimap_cell_00` … `80`), `minimapDotId(index)` (`hud_minimap_dot_00` … `15`), and `minimapMarkId(index)` (`hud_minimap_mark_000` … `255`). An index outside that range returns an empty view.
 
 Target state is not a public getter. Tests read the target widgets through `UIManager` (`isComponentVisible`, `getText`, `getValue`). `hasActiveTarget()` is private. The controller applies target widgets itself; production states do not push those values into UI.
 
 ## Minimap
 
-`initializeMinimap()` builds a 9×9 chunk panel (`hud_minimap_panel`, 144×144, top-right) plus 81 cells, up to 16 settlement dots, and a player marker. It is idempotent and separate from `initializeActionHUD()`. `GamePlayState::enter` calls it once, immediately after `initializeHotbarUI()`. Cells are ordinary panels. Discovery bits, settlement queries, and faction colors are read from their owners. `GamePlayState` advances discovery after the player updates; the HUD copies those bits and does not write them. See [Minimap](../ui/Minimap.md).
+`initializeMinimap()` builds a 9×9 chunk panel (`hud_minimap_panel`, 144×144, top-right) plus 81 cells, up to 16 settlement dots, a 256-widget mark pool, and a player marker. It is idempotent and separate from `initializeActionHUD()`. `GamePlayState::enter` calls it once, immediately after `initializeHotbarUI()`. Cells are ordinary panels. Discovery bits, settlement queries, faction colors, and `ActorIdentity` are read from their owners. `GamePlayState` advances discovery after the player updates; the HUD copies those bits and does not write them. The HUD does not write identities. See [Minimap](../ui/Minimap.md).
 
-`setVisible(false)` hides the panel, and child visibility follows. `setVisible(true)` shows the panel and then `applyMinimap()` hides cells outside the grid and dots whose center chunk is outside the window or unexplored. In-window unexplored cells stay visible. `initializeMinimap()` while the HUD is already hidden creates the widgets and hides the panel.
+`setVisible(false)` hides the panel, and child visibility follows. `setVisible(true)` shows the panel and then `applyMinimap()` hides cells outside the grid, dots whose center chunk is outside the window or unexplored, and marks that fail those same gates. In-window unexplored cells stay visible. `initializeMinimap()` while the HUD is already hidden creates the widgets and hides the panel.
 
 ## Typical Usage (GamePlayState)
 

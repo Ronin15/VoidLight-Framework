@@ -22,6 +22,7 @@
 #include "managers/UIManager.hpp"
 #include "managers/WorldManager.hpp"
 #include "managers/WorldResourceManager.hpp"
+#include "world/NpcSpawn.hpp"
 #include "world/WorldData.hpp"
 #include "../events/EventManagerTestAccess.hpp"
 #include <format>
@@ -80,6 +81,34 @@ bool sameRect(const UIRect& lhs, const UIRect& rhs) {
         lhs.y == rhs.y &&
         lhs.width == rhs.width &&
         lhs.height == rhs.height;
+}
+
+Vector2D tilePosition(int tileX, int tileY) {
+    return Vector2D(
+        static_cast<float>(tileX) * VoidLight::TILE_SIZE,
+        static_cast<float>(tileY) * VoidLight::TILE_SIZE);
+}
+
+int countVisibleMinimapMarks() {
+    auto& ui = UIManager::Instance();
+    int visible = 0;
+    for (int index = 0; index < HudController::MINIMAP_MARK_COUNT; ++index) {
+        if (ui.isComponentVisible(std::string(HudController::minimapMarkId(index)))) {
+            ++visible;
+        }
+    }
+    return visible;
+}
+
+std::string firstVisibleMinimapMarkId() {
+    auto& ui = UIManager::Instance();
+    for (int index = 0; index < HudController::MINIMAP_MARK_COUNT; ++index) {
+        const std::string id(HudController::minimapMarkId(index));
+        if (ui.isComponentVisible(id)) {
+            return id;
+        }
+    }
+    return {};
 }
 
 BOOST_FIXTURE_TEST_SUITE(HudControllerTests, HudControllerFixture)
@@ -513,24 +542,32 @@ BOOST_AUTO_TEST_CASE(TestMinimapWidgetsAndPauseVisibility) {
     BOOST_CHECK(HudController::minimapCellId(HudController::MINIMAP_CELL_COUNT).empty());
     BOOST_CHECK(HudController::minimapDotId(-1).empty());
     BOOST_CHECK(HudController::minimapDotId(HudController::MINIMAP_DOT_COUNT).empty());
+    BOOST_CHECK(HudController::minimapMarkId(-1).empty());
+    BOOST_CHECK(HudController::minimapMarkId(HudController::MINIMAP_MARK_COUNT).empty());
     BOOST_CHECK(HudController::minimapCellId(0) == "hud_minimap_cell_00");
     BOOST_CHECK(HudController::minimapCellId(80) == "hud_minimap_cell_80");
     BOOST_CHECK(HudController::minimapDotId(0) == "hud_minimap_dot_00");
     BOOST_CHECK(HudController::minimapDotId(15) == "hud_minimap_dot_15");
+    BOOST_CHECK(HudController::minimapMarkId(0) == "hud_minimap_mark_000");
+    BOOST_CHECK(HudController::minimapMarkId(255) == "hud_minimap_mark_255");
 
     const std::string panelId(HudController::MINIMAP_PANEL_ID);
     const std::string playerId(HudController::MINIMAP_PLAYER_ID);
     const std::string cellId(HudController::minimapCellId(0));
     const std::string dotId(HudController::minimapDotId(0));
+    const std::string markId(HudController::minimapMarkId(0));
     BOOST_REQUIRE(ui.hasComponent(panelId));
     BOOST_REQUIRE(ui.hasComponent(playerId));
     BOOST_REQUIRE(ui.hasComponent(cellId));
     BOOST_REQUIRE(ui.hasComponent(std::string(HudController::minimapCellId(80))));
     BOOST_REQUIRE(ui.hasComponent(dotId));
     BOOST_REQUIRE(ui.hasComponent(std::string(HudController::minimapDotId(15))));
+    BOOST_REQUIRE(ui.hasComponent(markId));
+    BOOST_REQUIRE(ui.hasComponent(std::string(HudController::minimapMarkId(255))));
     BOOST_CHECK(!ui.isComponentVisible(panelId));
     BOOST_CHECK(!ui.isComponentVisible(cellId));
     BOOST_CHECK(!ui.isComponentVisible(playerId));
+    BOOST_CHECK(!ui.isComponentVisible(markId));
 
     controller.setVisible(true);
     const UIRect panel = ui.getBounds(panelId);
@@ -538,6 +575,7 @@ BOOST_AUTO_TEST_CASE(TestMinimapWidgetsAndPauseVisibility) {
     BOOST_CHECK(ui.isComponentVisible(cellId));
     BOOST_CHECK(ui.isComponentVisible(playerId));
     BOOST_CHECK(!ui.isComponentVisible(dotId));
+    BOOST_CHECK(!ui.isComponentVisible(markId));
     BOOST_CHECK_EQUAL(panel.width, 144);
     BOOST_CHECK_EQUAL(panel.height, 144);
     BOOST_CHECK_EQUAL(panel.x, 1920 - 144 - 12);
@@ -564,11 +602,13 @@ BOOST_AUTO_TEST_CASE(TestMinimapWidgetsAndPauseVisibility) {
     BOOST_CHECK(!ui.isComponentVisible(panelId));
     BOOST_CHECK(!ui.isComponentVisible(cellId));
     BOOST_CHECK(!ui.isComponentVisible(playerId));
+    BOOST_CHECK(!ui.isComponentVisible(markId));
 
     controller.setVisible(true);
     BOOST_CHECK(ui.isComponentVisible(panelId));
     BOOST_CHECK(ui.isComponentVisible(cellId));
     BOOST_CHECK(!ui.isComponentVisible(dotId));
+    BOOST_CHECK(!ui.isComponentVisible(markId));
 }
 
 BOOST_AUTO_TEST_CASE(TestMinimapMarkerTracksPlayerTile) {
@@ -779,6 +819,253 @@ BOOST_AUTO_TEST_CASE(TestHiddenHudReadsOwnerMarkedDiscovery) {
         }
     }
     BOOST_CHECK(explored > 0);
+}
+
+BOOST_AUTO_TEST_CASE(TestMinimapTrackedVillagerMarkFollows) {
+    struct MinimapWorldEnv {
+        MinimapWorldEnv() {
+            BOOST_REQUIRE(WorldResourceManager::Instance().init());
+            BOOST_REQUIRE(WorldManager::Instance().init());
+        }
+
+        ~MinimapWorldEnv() {
+            WorldManager::Instance().unloadWorld();
+            WorldManager::Instance().clean();
+            WorldResourceManager::Instance().clean();
+        }
+    } env;
+
+    VoidLight::WorldGenerationConfig config;
+    config.width = 64;
+    config.height = 64;
+    config.seed = 7;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.1f;
+    config.waterLevel = 0.3f;
+    config.mountainLevel = 0.7f;
+    config.populate = false;
+    BOOST_REQUIRE(WorldManager::Instance().loadNewWorld(config));
+
+    UIManager::Instance().onWindowResize(1920, 1080);
+    auto player = createPlayer(tilePosition(32, 32));
+    BOOST_REQUIRE(WorldManager::Instance().markPlayerDiscovery(32, 32));
+    const EntityHandle villager = VoidLight::spawnNpc(tilePosition(33, 32), "Human", "Villager");
+    BOOST_REQUIRE(villager.isValid());
+
+    HudController controller(player);
+    controller.initializeMinimap();
+    controller.update(0.0f);
+
+    BOOST_CHECK_EQUAL(countVisibleMinimapMarks(), 1);
+    const std::string markId = firstVisibleMinimapMarkId();
+    BOOST_REQUIRE(!markId.empty());
+
+    auto& ui = UIManager::Instance();
+    const UIRect mark = ui.getBounds(markId);
+    BOOST_CHECK_EQUAL(mark.width, 4);
+    BOOST_CHECK_EQUAL(mark.height, 4);
+    const UIStyle markStyle = ui.getComponentStyle(markId);
+    BOOST_CHECK(sameColor(markStyle.backgroundColor, 64, 196, 220, 255));
+    BOOST_CHECK_EQUAL(markStyle.borderWidth, 0);
+
+    const UIRect playerMarker = ui.getBounds(std::string(HudController::MINIMAP_PLAYER_ID));
+    BOOST_CHECK_EQUAL(mark.x, playerMarker.x + 2);
+    BOOST_CHECK_EQUAL(mark.y, playerMarker.y);
+
+    auto& edm = EntityDataManager::Instance();
+    const size_t villagerIndex = edm.getIndex(villager);
+    BOOST_REQUIRE_NE(villagerIndex, SIZE_MAX);
+    edm.getTransformByIndex(villagerIndex).position = tilePosition(34, 32);
+    controller.update(0.0f);
+
+    BOOST_CHECK_EQUAL(countVisibleMinimapMarks(), 1);
+    const UIRect moved = ui.getBounds(markId);
+    BOOST_CHECK_EQUAL(moved.x, mark.x + 2);
+    BOOST_CHECK_EQUAL(moved.y, mark.y);
+
+    controller.setVisible(false);
+    BOOST_CHECK(!ui.isComponentVisible(std::string(HudController::MINIMAP_PANEL_ID)));
+    BOOST_CHECK(!ui.isComponentVisible(markId));
+}
+
+BOOST_AUTO_TEST_CASE(TestMinimapAnonymousDeerDoesNotMark) {
+    struct MinimapWorldEnv {
+        MinimapWorldEnv() {
+            BOOST_REQUIRE(WorldResourceManager::Instance().init());
+            BOOST_REQUIRE(WorldManager::Instance().init());
+        }
+
+        ~MinimapWorldEnv() {
+            WorldManager::Instance().unloadWorld();
+            WorldManager::Instance().clean();
+            WorldResourceManager::Instance().clean();
+        }
+    } env;
+
+    VoidLight::WorldGenerationConfig config;
+    config.width = 64;
+    config.height = 64;
+    config.seed = 7;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.1f;
+    config.waterLevel = 0.3f;
+    config.mountainLevel = 0.7f;
+    config.populate = false;
+    BOOST_REQUIRE(WorldManager::Instance().loadNewWorld(config));
+
+    UIManager::Instance().onWindowResize(1920, 1080);
+    auto player = createPlayer(tilePosition(32, 32));
+    BOOST_REQUIRE(WorldManager::Instance().markPlayerDiscovery(32, 32));
+    const EntityHandle deer =
+        EntityDataManager::Instance().createAnimal(tilePosition(33, 32), "Deer", "Adult");
+    BOOST_REQUIRE(deer.isValid());
+
+    HudController controller(player);
+    controller.initializeMinimap();
+    controller.update(0.0f);
+    BOOST_CHECK_EQUAL(countVisibleMinimapMarks(), 0);
+
+    const EntityHandle villager = VoidLight::spawnNpc(tilePosition(34, 32), "Human", "Villager");
+    BOOST_REQUIRE(villager.isValid());
+    controller.update(0.0f);
+    BOOST_CHECK_EQUAL(countVisibleMinimapMarks(), 1);
+}
+
+BOOST_AUTO_TEST_CASE(TestMinimapTrackedMarkHidesWhenUnexploredOrOutsideWindow) {
+    struct MinimapWorldEnv {
+        MinimapWorldEnv() {
+            BOOST_REQUIRE(WorldResourceManager::Instance().init());
+            BOOST_REQUIRE(WorldManager::Instance().init());
+        }
+
+        ~MinimapWorldEnv() {
+            WorldManager::Instance().unloadWorld();
+            WorldManager::Instance().clean();
+            WorldResourceManager::Instance().clean();
+        }
+    } env;
+
+    VoidLight::WorldGenerationConfig config;
+    config.width = 128;
+    config.height = 128;
+    config.seed = 7;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.1f;
+    config.waterLevel = 0.3f;
+    config.mountainLevel = 0.7f;
+    config.populate = false;
+    BOOST_REQUIRE(WorldManager::Instance().loadNewWorld(config));
+
+    UIManager::Instance().onWindowResize(1920, 1080);
+    auto player = createPlayer(tilePosition(32, 32));
+    BOOST_REQUIRE(WorldManager::Instance().markPlayerDiscovery(32, 32));
+    const EntityHandle villager = VoidLight::spawnNpc(tilePosition(1, 1), "Human", "Villager");
+    BOOST_REQUIRE(villager.isValid());
+
+    HudController controller(player);
+    controller.initializeMinimap();
+    controller.update(0.0f);
+    BOOST_CHECK_EQUAL(countVisibleMinimapMarks(), 0);
+
+    auto& edm = EntityDataManager::Instance();
+    const size_t villagerIndex = edm.getIndex(villager);
+    BOOST_REQUIRE_NE(villagerIndex, SIZE_MAX);
+    BOOST_REQUIRE(WorldManager::Instance().markPlayerDiscovery(72, 32));
+    player->setPosition(tilePosition(33, 32));
+    edm.getTransformByIndex(villagerIndex).position = tilePosition(72, 32);
+    controller.update(0.0f);
+
+    auto& ui = UIManager::Instance();
+    const int neighborChunkCol = 8;
+    const int neighborChunkRow = 4;
+    const std::string neighborCellId(
+        HudController::minimapCellId(neighborChunkRow * 9 + neighborChunkCol));
+    BOOST_REQUIRE(ui.isComponentVisible(neighborCellId));
+    BOOST_CHECK(sameColor(ui.getComponentStyle(neighborCellId).backgroundColor, 78, 120, 72, 255));
+    BOOST_CHECK_EQUAL(countVisibleMinimapMarks(), 0);
+
+    edm.getTransformByIndex(villagerIndex).position = tilePosition(34, 32);
+    controller.update(0.0f);
+    BOOST_CHECK_EQUAL(countVisibleMinimapMarks(), 1);
+}
+
+BOOST_AUTO_TEST_CASE(TestMinimapTrackedMarkOverflowKeepsClosest) {
+    struct MinimapWorldEnv {
+        MinimapWorldEnv() {
+            BOOST_REQUIRE(WorldResourceManager::Instance().init());
+            BOOST_REQUIRE(WorldManager::Instance().init());
+        }
+
+        ~MinimapWorldEnv() {
+            WorldManager::Instance().unloadWorld();
+            WorldManager::Instance().clean();
+            WorldResourceManager::Instance().clean();
+        }
+    } env;
+
+    VoidLight::WorldGenerationConfig config;
+    config.width = 64;
+    config.height = 64;
+    config.seed = 7;
+    config.elevationFrequency = 0.1f;
+    config.humidityFrequency = 0.1f;
+    config.waterLevel = 0.3f;
+    config.mountainLevel = 0.7f;
+    config.populate = false;
+    BOOST_REQUIRE(WorldManager::Instance().loadNewWorld(config));
+
+    UIManager::Instance().onWindowResize(1920, 1080);
+    auto player = createPlayer(tilePosition(32, 32));
+    BOOST_REQUIRE(WorldManager::Instance().markPlayerDiscovery(32, 32));
+
+    std::vector<EntityHandle> villagers;
+    villagers.reserve(257);
+    for (int index = 0; index < 256; ++index) {
+        const EntityHandle villager =
+            VoidLight::spawnNpc(tilePosition(32, 32), "Human", "Villager");
+        BOOST_REQUIRE(villager.isValid());
+        villagers.push_back(villager);
+    }
+    const EntityHandle farVillager =
+        VoidLight::spawnNpc(tilePosition(36, 32), "Human", "Villager");
+    BOOST_REQUIRE(farVillager.isValid());
+
+    HudController controller(player);
+    controller.initializeMinimap();
+    controller.update(0.0f);
+    BOOST_CHECK_EQUAL(countVisibleMinimapMarks(), 256);
+
+    auto& edm = EntityDataManager::Instance();
+    const size_t farIndex = edm.getIndex(farVillager);
+    const size_t nearIndex = edm.getIndex(villagers.front());
+    BOOST_REQUIRE_NE(farIndex, SIZE_MAX);
+    BOOST_REQUIRE_NE(nearIndex, SIZE_MAX);
+    edm.getTransformByIndex(farIndex).position = tilePosition(32, 32);
+    edm.getTransformByIndex(nearIndex).position = tilePosition(36, 32);
+    controller.update(0.0f);
+    BOOST_CHECK_EQUAL(countVisibleMinimapMarks(), 256);
+
+    auto& ui = UIManager::Instance();
+    const UIRect playerTileMark = ui.getBounds(std::string(HudController::MINIMAP_PLAYER_ID));
+    UIRect farTileMark = playerTileMark;
+    farTileMark.x += 8;
+    int onPlayerTile = 0;
+    int onFarTile = 0;
+    for (int index = 0; index < HudController::MINIMAP_MARK_COUNT; ++index) {
+        const std::string markId(HudController::minimapMarkId(index));
+        if (!ui.isComponentVisible(markId)) {
+            continue;
+        }
+        const UIRect mark = ui.getBounds(markId);
+        if (sameRect(mark, playerTileMark)) {
+            ++onPlayerTile;
+        }
+        if (sameRect(mark, farTileMark)) {
+            ++onFarTile;
+        }
+    }
+    BOOST_CHECK_EQUAL(onPlayerTile, 256);
+    BOOST_CHECK_EQUAL(onFarTile, 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -2083,22 +2083,24 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: mark pool and who is drawn
-- [ ] A tracked villager in a discovered cell shows a mark
-- [ ] An anonymous deer does not
-- [ ] Pause still hides the minimap
-- [ ] Owning docs updated (`docs/ui/Minimap.md`, `docs/controllers/HudController.md`)
-- [ ] Tests updated in the same change
+- [x] Design: mark pool and who is drawn
+- [x] A tracked villager in a discovered cell shows a mark
+- [x] An anonymous deer does not
+- [x] Pause still hides the minimap
+- [x] Owning docs updated (`docs/ui/Minimap.md`, `docs/controllers/HudController.md`)
+- [x] Tests updated in the same change
+- [x] Second resume in `TestMinimapWidgetsAndPauseVisibility` re-checks unused marks
+- [x] `HudController.hpp` class comment names the mark pool
 
 Acceptance checks:
 
-- [ ] The mark follows a tracked actor and stays off an anonymous one
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `hud_controller_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] The mark follows a tracked actor and stays off an anonymous one
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `hud_controller_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 - [ ] Interactive visual confirmation in `VoidLight_Template`
 
-Status: Not started
+Status: Mark pool landed. Slice-complete gate passed. Visual confirmation remains. Commit remains.
 
 ## Slice 38: Guards and death facts
 
