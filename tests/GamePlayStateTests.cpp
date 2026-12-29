@@ -7,7 +7,9 @@
 #include <boost/test/unit_test.hpp>
 
 #include "ai/BehaviorConfig.hpp"
+#include "ai/BehaviorExecutors.hpp"
 #include "ai/SeasonHerd.hpp"
+#include "controllers/social/SocialController.hpp"
 #include "core/GameEngine.hpp"
 #include "core/ThreadSystem.hpp"
 #include "core/WorkerBudget.hpp"
@@ -289,13 +291,16 @@ void rewriteCurrentSlotWorldWidth(int width) {
     SessionSaveBlob session;
     HealthSaveBlob health;
     StanceSaveBlob stance;
+    TrackedMemorySaveBlob memories;
     BOOST_REQUIRE(SaveGameManager::Instance().loadFromSlot(SaveGameManager::kCurrentPlaySlot,
-        loaded, discovery, standing, actors, world, inventories, session, health, stance));
+        loaded, discovery, standing, actors, world, inventories, session, health, stance,
+        memories));
     // Save and load reject non-positive dimensions. A huge positive width
     // still loads, then saved generate fails and Loading hands off with no world.
     world.config.width = width;
     BOOST_REQUIRE(SaveGameManager::Instance().saveToSlot(SaveGameManager::kCurrentPlaySlot,
-        loaded, discovery, standing, actors, world, inventories, session, health, stance));
+        loaded, discovery, standing, actors, world, inventories, session, health, stance,
+        memories));
     loaded.clean();
 }
 
@@ -523,14 +528,29 @@ BOOST_AUTO_TEST_CASE(TestSaveCurrentSlotWritesVersion8Tails) {
     SessionSaveBlob session;
     HealthSaveBlob health;
     StanceSaveBlob stance;
+    TrackedMemorySaveBlob memories;
     BOOST_REQUIRE(SaveGameManager::Instance().loadFromSlot(SaveGameManager::kCurrentPlaySlot,
-        loaded, discovery, standing, actors, world, inventories, session, health, stance));
+        loaded, discovery, standing, actors, world, inventories, session, health, stance,
+        memories));
     BOOST_CHECK_CLOSE(loaded.getPosition().getX(), savedPlace.getX(), 0.001f);
     BOOST_CHECK_CLOSE(loaded.getPosition().getY(), savedPlace.getY(), 0.001f);
     BOOST_CHECK(!world.worldId.empty());
     BOOST_CHECK_EQUAL(session.worldId, world.worldId);
     BOOST_CHECK_EQUAL(health.hasPlayer, 1);
     BOOST_CHECK_EQUAL(stance.worldId, world.worldId);
+    BOOST_CHECK_EQUAL(memories.worldId, world.worldId);
+    for (const TrackedMemorySaveRecord& memory : memories.records) {
+        bool foundNpc = false;
+        for (const TrackedActorSaveRecord& actor : actors.records) {
+            if (actor.id != memory.actorId) {
+                continue;
+            }
+            BOOST_CHECK_EQUAL(actor.category, static_cast<uint8_t>(CreatureCategory::NPC));
+            foundNpc = true;
+            break;
+        }
+        BOOST_CHECK(foundNpc);
+    }
     loaded.clean();
 }
 
@@ -781,7 +801,9 @@ BOOST_AUTO_TEST_CASE(TestOlderSlotLoadUnOffsetsSeasonHerdHome) {
     const Vector2D savedPose = edm.getTransform(animal).position;
 
     BOOST_REQUIRE(mp_playState->saveCurrentSlot());
-    patchCurrentSlotVersion(7);
+    // Version 9 is the previous writer. Versions below 9 omit breedingCooldown,
+    // so a header-only stamp of those versions cannot parse a current actor tail.
+    patchCurrentSlotVersion(9);
     BOOST_REQUIRE(GameTimeManager::Instance().getSeason() == Season::Summer);
 
     mp_playState->requestSavedLoad();
@@ -869,6 +891,166 @@ BOOST_AUTO_TEST_CASE(TestOlderSlotAppliesPrefixPlaceAndKeepsStarterPack) {
     BOOST_CHECK_EQUAL(edm.getInventoryQuantity(
                           edm.getCharacterData(restored).inventoryIndex, gold),
         100);
+
+    const EntityHandle merchant = findTrackedMerchant();
+    BOOST_REQUIRE(merchant.isValid());
+    const size_t merchantIndex = edm.getIndex(merchant);
+    BOOST_REQUIRE_NE(merchantIndex, SIZE_MAX);
+    BOOST_REQUIRE(edm.hasMemoryData(merchantIndex));
+    const NPCMemoryData& memory = edm.getMemoryData(merchantIndex);
+    BOOST_CHECK(memory.isValid());
+    BOOST_CHECK_CLOSE(memory.emotions.aggression, 0.0f, 0.001f);
+    BOOST_CHECK_CLOSE(memory.emotions.fear, 0.0f, 0.001f);
+    BOOST_CHECK_CLOSE(memory.emotions.curiosity, 0.0f, 0.001f);
+    BOOST_CHECK_CLOSE(memory.emotions.suspicion, 0.0f, 0.001f);
+    size_t playerInteractions = 0;
+    for (const MemoryEntry& entry : memory.memories) {
+        if (entry.isValid() && entry.type == MemoryType::Interaction &&
+            entry.subject == restored) {
+            ++playerInteractions;
+        }
+    }
+    BOOST_CHECK_EQUAL(playerInteractions, 0u);
+}
+
+BOOST_AUTO_TEST_CASE(TestGiftSurvivesSaveAndLoad) {
+    startNewGame();
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const EntityHandle player = livePlayerHandle();
+    const EntityHandle merchant = findTrackedMerchant();
+    BOOST_REQUIRE(merchant.isValid());
+    const size_t merchantIndex = edm.getIndex(merchant);
+    BOOST_REQUIRE_NE(merchantIndex, SIZE_MAX);
+    const ActorIdentity* merchantIdentity = edm.getActorIdentity(merchantIndex);
+    BOOST_REQUIRE(merchantIdentity != nullptr);
+    const uint32_t savedMerchantId = merchantIdentity->id;
+
+    const auto potion = ResourceTemplateManager::Instance().getHandleById("health_potion");
+    BOOST_REQUIRE(potion.isValid());
+    const uint32_t playerInventory = edm.getCharacterData(player).inventoryIndex;
+    BOOST_REQUIRE(edm.hasInInventory(playerInventory, potion, 1));
+    const uint32_t merchantInventory = edm.getNPCInventoryIndex(merchant);
+    BOOST_REQUIRE_NE(merchantInventory, INVALID_INVENTORY_INDEX);
+    BOOST_REQUIRE(edm.addToInventory(merchantInventory, potion, 1));
+    BOOST_REQUIRE(edm.removeFromInventory(playerInventory, potion, 1));
+
+    const float giftValue = SocialController::GIFT_RELATIONSHIP_BASE +
+        50.0f * SocialController::GIFT_VALUE_SCALE;
+    BOOST_CHECK_CLOSE(giftValue, 0.10f, 0.001f);
+    ai.applySocialInteraction(merchant, player, AIManager::SocialInteractionType::Gift,
+        giftValue);
+    ai.recordPlayerIncident(AIManager::PlayerIncident::Gift, player, merchant);
+
+    BOOST_REQUIRE(edm.hasMemoryData(merchantIndex));
+    const NPCMemoryData& savedMemory = edm.getMemoryData(merchantIndex);
+    const EmotionalState savedEmotions = savedMemory.emotions;
+    const PersonalityTraits savedPersonality = savedMemory.personality;
+    float savedInteractionValue = 0.0f;
+    bool foundGift = false;
+    for (const MemoryEntry& entry : savedMemory.memories) {
+        if (entry.isValid() && entry.type == MemoryType::Interaction &&
+            entry.subject == player) {
+            savedInteractionValue = entry.value;
+            foundGift = true;
+            break;
+        }
+    }
+    BOOST_REQUIRE(foundGift);
+    BOOST_CHECK_CLOSE(savedInteractionValue, 0.10f, 0.001f);
+    const float savedRelationship = Behaviors::getRelationshipLevel(merchant, player);
+    const uint8_t merchantFaction = edm.getCharacterData(merchant).faction;
+    const int8_t savedStanding = ai.getPlayerStanding(player, merchantFaction);
+    BOOST_CHECK_EQUAL(savedStanding, AIManager::PLAYER_STANDING_GIFT_DELTA);
+
+    m_stateManager.pushState(GameStateId::PAUSE);
+    BOOST_REQUIRE(mp_playState->saveCurrentSlot());
+    mp_playState->requestSavedLoad();
+    m_stateManager.changeStateClearingStack(GameStateId::GAME_PLAY);
+    pumpUntilPlayReady();
+
+    const EntityHandle livePlayer = livePlayerHandle();
+    BOOST_CHECK(livePlayer != player);
+    const EntityHandle restoredMerchant = findTrackedActorById(savedMerchantId);
+    BOOST_REQUIRE(restoredMerchant.isValid());
+    const size_t restoredIndex = edm.getIndex(restoredMerchant);
+    BOOST_REQUIRE_NE(restoredIndex, SIZE_MAX);
+    BOOST_REQUIRE(edm.hasMemoryData(restoredIndex));
+    const NPCMemoryData& restoredMemory = edm.getMemoryData(restoredIndex);
+    bool foundRestoredGift = false;
+    for (const MemoryEntry& entry : restoredMemory.memories) {
+        if (entry.isValid() && entry.type == MemoryType::Interaction &&
+            entry.subject == livePlayer) {
+            BOOST_CHECK_CLOSE(entry.value, 0.10f, 0.001f);
+            foundRestoredGift = true;
+            break;
+        }
+    }
+    BOOST_CHECK(foundRestoredGift);
+    BOOST_CHECK_SMALL(restoredMemory.emotions.aggression - savedEmotions.aggression, 0.02f);
+    BOOST_CHECK_SMALL(restoredMemory.emotions.fear - savedEmotions.fear, 0.02f);
+    BOOST_CHECK_SMALL(restoredMemory.emotions.curiosity - savedEmotions.curiosity, 0.02f);
+    BOOST_CHECK_SMALL(restoredMemory.emotions.suspicion - savedEmotions.suspicion, 0.02f);
+    BOOST_CHECK_CLOSE(restoredMemory.personality.bravery, savedPersonality.bravery, 0.001f);
+    BOOST_CHECK_CLOSE(restoredMemory.personality.aggression, savedPersonality.aggression,
+        0.001f);
+    BOOST_CHECK_CLOSE(restoredMemory.personality.composure, savedPersonality.composure,
+        0.001f);
+    BOOST_CHECK_CLOSE(restoredMemory.personality.loyalty, savedPersonality.loyalty, 0.001f);
+    BOOST_CHECK_SMALL(
+        Behaviors::getRelationshipLevel(restoredMerchant, livePlayer) - savedRelationship,
+        0.02f);
+    BOOST_CHECK_EQUAL(ai.getPlayerStanding(livePlayer, merchantFaction), savedStanding);
+}
+
+BOOST_AUTO_TEST_CASE(TestTheftAndFearSurviveSaveAndLoad) {
+    startNewGame();
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const EntityHandle player = livePlayerHandle();
+    const EntityHandle merchant = findTrackedMerchant();
+    BOOST_REQUIRE(merchant.isValid());
+    const size_t merchantIndex = edm.getIndex(merchant);
+    BOOST_REQUIRE_NE(merchantIndex, SIZE_MAX);
+    const ActorIdentity* merchantIdentity = edm.getActorIdentity(merchantIndex);
+    BOOST_REQUIRE(merchantIdentity != nullptr);
+    const uint32_t savedMerchantId = merchantIdentity->id;
+
+    ai.applySocialInteraction(merchant, player, AIManager::SocialInteractionType::Theft,
+        SocialController::THEFT_RELATIONSHIP_LOSS);
+    BOOST_REQUIRE(edm.hasMemoryData(merchantIndex));
+    edm.getMemoryData(merchantIndex).emotions.fear = 0.45f;
+    const float savedRelationship = Behaviors::getRelationshipLevel(merchant, player);
+
+    m_stateManager.pushState(GameStateId::PAUSE);
+    BOOST_REQUIRE(mp_playState->saveCurrentSlot());
+    mp_playState->requestSavedLoad();
+    m_stateManager.changeStateClearingStack(GameStateId::GAME_PLAY);
+    pumpUntilPlayReady();
+
+    const EntityHandle livePlayer = livePlayerHandle();
+    const EntityHandle restoredMerchant = findTrackedActorById(savedMerchantId);
+    BOOST_REQUIRE(restoredMerchant.isValid());
+    const size_t restoredIndex = edm.getIndex(restoredMerchant);
+    BOOST_REQUIRE_NE(restoredIndex, SIZE_MAX);
+    BOOST_REQUIRE(edm.hasMemoryData(restoredIndex));
+    const NPCMemoryData& restoredMemory = edm.getMemoryData(restoredIndex);
+    bool foundTheft = false;
+    for (const MemoryEntry& entry : restoredMemory.memories) {
+        if (entry.isValid() && entry.type == MemoryType::Interaction &&
+            entry.subject == livePlayer) {
+            BOOST_CHECK_CLOSE(entry.value, -0.3f, 0.001f);
+            foundTheft = true;
+            break;
+        }
+    }
+    BOOST_CHECK(foundTheft);
+    BOOST_CHECK_SMALL(restoredMemory.emotions.fear - 0.45f, 0.02f);
+    BOOST_CHECK_SMALL(
+        Behaviors::getRelationshipLevel(restoredMerchant, livePlayer) - savedRelationship,
+        0.02f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

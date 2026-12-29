@@ -52,7 +52,8 @@ When the world is ready, `enter()`:
   `initializeInventory`
 - spawns the starter gear chest near the player
 - caches the player handle in `AIManager`
-- on a saved load, restores player health and faction standing
+- on a saved load, restores player health and faction standing, then
+  `VoidLight::restoreTrackedMemories`
 - initializes the camera and `GPUSceneRecorder`
 - registers controllers through `ControllerRegistry`, including
   `RestockController` immediately before `SocialController`, then enables

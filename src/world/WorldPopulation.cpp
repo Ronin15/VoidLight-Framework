@@ -995,4 +995,211 @@ void restorePlayerHealth(const HealthSaveBlob& blob, EntityHandle playerHandle) 
     EntityDataManager::Instance().setCharacterHealth(playerHandle, blob.playerHealth);
 }
 
+namespace {
+
+[[nodiscard]] MemorySubjectSaveKey encodeMemorySubject(EntityHandle subject,
+    EntityHandle playerHandle) {
+    MemorySubjectSaveKey key{};
+    if (!subject.isValid()) {
+        return key;
+    }
+    if (playerHandle.isValid() && subject == playerHandle) {
+        key.kind = static_cast<uint8_t>(MemorySubjectKind::Player);
+        return key;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    const size_t edmIndex = edm.getIndex(subject);
+    if (edmIndex == SIZE_MAX) {
+        return key;
+    }
+    const ActorIdentity* identity = edm.getActorIdentity(edmIndex);
+    if (identity == nullptr || identity->id == 0) {
+        return key;
+    }
+    key.kind = static_cast<uint8_t>(MemorySubjectKind::TrackedActor);
+    key.actorId = identity->id;
+    return key;
+}
+
+[[nodiscard]] EntityHandle decodeMemorySubject(const MemorySubjectSaveKey& key,
+    EntityHandle playerHandle) {
+    if (key.kind == static_cast<uint8_t>(MemorySubjectKind::Player)) {
+        return playerHandle;
+    }
+    if (key.kind != static_cast<uint8_t>(MemorySubjectKind::TrackedActor) ||
+        key.actorId == 0) {
+        return {};
+    }
+    const size_t edmIndex = findLiveTrackedActorIndex(key.actorId);
+    if (edmIndex == SIZE_MAX) {
+        return {};
+    }
+    return EntityDataManager::Instance().getHandle(edmIndex);
+}
+
+void copyMemoryEntryToSave(const MemoryEntry& source, EntityHandle playerHandle,
+    MemoryEntrySaveRecord& dest) {
+    dest.subject = encodeMemorySubject(source.subject, playerHandle);
+    dest.location = source.location;
+    dest.timestamp = source.timestamp;
+    dest.value = source.value;
+    dest.type = static_cast<uint8_t>(source.type);
+    dest.importance = source.importance;
+    dest.flags = source.flags;
+}
+
+void copyMemoryEntryFromSave(const MemoryEntrySaveRecord& source,
+    EntityHandle playerHandle, MemoryEntry& dest) {
+    dest.subject = decodeMemorySubject(source.subject, playerHandle);
+    dest.location = source.location;
+    dest.timestamp = source.timestamp;
+    dest.value = source.value;
+    dest.type = static_cast<MemoryType>(source.type);
+    dest.importance = source.importance;
+    dest.flags = source.flags;
+}
+
+} // namespace
+
+void captureTrackedMemories(const std::string& worldId, TrackedMemorySaveBlob& out) {
+    out.worldId = worldId;
+    out.blockVersion = 1;
+    out.records.clear();
+
+    auto& edm = EntityDataManager::Instance();
+    auto& ai = AIManager::Instance();
+    const EntityHandle playerHandle = ai.getPlayerHandle();
+    const auto identities = edm.actorIdentitySidecar().dense();
+    const auto owners = edm.actorIdentitySidecar().owners();
+    out.records.reserve(std::min(identities.size(), static_cast<size_t>(256)));
+
+    for (size_t i = 0; i < identities.size(); ++i) {
+        if (out.records.size() >= 256) {
+            break;
+        }
+        const size_t edmIndex = owners[i];
+        if (!edm.isTrackedActor(edmIndex)) {
+            continue;
+        }
+        const EntityHandle handle = edm.getHandle(edmIndex);
+        if (!handle.isValid() || edm.getIndex(handle) != edmIndex) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(edmIndex).isAlive()) {
+            continue;
+        }
+        const CharacterData& character = edm.getCharacterDataByIndex(edmIndex);
+        if (character.category != CreatureCategory::NPC) {
+            continue;
+        }
+        if (!edm.hasMemoryData(edmIndex)) {
+            continue;
+        }
+
+        const NPCMemoryData& memory = edm.getMemoryData(edmIndex);
+        TrackedMemorySaveRecord record{};
+        record.actorId = identities[i].id;
+        record.aggression = memory.emotions.aggression;
+        record.fear = memory.emotions.fear;
+        record.curiosity = memory.emotions.curiosity;
+        record.suspicion = memory.emotions.suspicion;
+        record.bravery = memory.personality.bravery;
+        record.personalityAggression = memory.personality.aggression;
+        record.composure = memory.personality.composure;
+        record.loyalty = memory.personality.loyalty;
+        record.lastAttacker = encodeMemorySubject(memory.lastAttacker, playerHandle);
+        record.lastTarget = encodeMemorySubject(memory.lastTarget, playerHandle);
+        record.lastCombatTime = memory.lastCombatTime;
+        record.totalDamageReceived = memory.totalDamageReceived;
+        record.totalDamageDealt = memory.totalDamageDealt;
+        record.combatEncounters = memory.combatEncounters;
+        record.memoryCount = memory.memoryCount;
+        record.nextInlineSlot = memory.nextInlineSlot;
+        for (size_t slot = 0; slot < NPCMemoryData::INLINE_MEMORY_COUNT; ++slot) {
+            copyMemoryEntryToSave(memory.memories[slot], playerHandle, record.memories[slot]);
+        }
+        record.locationCount = memory.locationCount;
+        for (size_t slot = 0; slot < NPCMemoryData::INLINE_LOCATION_COUNT; ++slot) {
+            record.locationHistory[slot] = memory.locationHistory[slot];
+        }
+        if (memory.hasOverflow()) {
+            const MemoryOverflow* overflow = edm.getMemoryOverflow(edmIndex);
+            if (overflow != nullptr) {
+                record.overflow.reserve(overflow->extraMemories.size());
+                for (const MemoryEntry& entry : overflow->extraMemories) {
+                    MemoryEntrySaveRecord saved{};
+                    copyMemoryEntryToSave(entry, playerHandle, saved);
+                    record.overflow.push_back(saved);
+                }
+            }
+        }
+        out.records.push_back(std::move(record));
+    }
+}
+
+void restoreTrackedMemories(const TrackedMemorySaveBlob& blob,
+    const std::string& currentWorldId, EntityHandle playerHandle) {
+    if (blob.worldId.empty() || blob.worldId != currentWorldId) {
+        return;
+    }
+    if (!playerHandle.isValid()) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    std::array<MemoryEntry, 6> inlineMemories{};
+    std::array<Vector2D, 4> locationHistory{};
+    std::vector<MemoryEntry> overflow;
+    overflow.reserve(MemoryOverflow::MAX_OVERFLOW_MEMORIES);
+
+    for (const TrackedMemorySaveRecord& record : blob.records) {
+        const size_t edmIndex = findLiveTrackedActorIndex(record.actorId);
+        if (edmIndex == SIZE_MAX) {
+            continue;
+        }
+        if (!edm.getHotDataByIndex(edmIndex).isAlive()) {
+            continue;
+        }
+        const CharacterData& character = edm.getCharacterDataByIndex(edmIndex);
+        if (character.category != CreatureCategory::NPC) {
+            continue;
+        }
+
+        EmotionalState emotions{};
+        emotions.aggression = record.aggression;
+        emotions.fear = record.fear;
+        emotions.curiosity = record.curiosity;
+        emotions.suspicion = record.suspicion;
+        PersonalityTraits personality{};
+        personality.bravery = record.bravery;
+        personality.aggression = record.personalityAggression;
+        personality.composure = record.composure;
+        personality.loyalty = record.loyalty;
+
+        for (size_t slot = 0; slot < inlineMemories.size(); ++slot) {
+            copyMemoryEntryFromSave(record.memories[slot], playerHandle, inlineMemories[slot]);
+        }
+        for (size_t slot = 0; slot < locationHistory.size(); ++slot) {
+            locationHistory[slot] = record.locationHistory[slot];
+        }
+        overflow.clear();
+        const size_t overflowCount = std::min(record.overflow.size(),
+            MemoryOverflow::MAX_OVERFLOW_MEMORIES);
+        for (size_t i = 0; i < overflowCount; ++i) {
+            MemoryEntry entry{};
+            copyMemoryEntryFromSave(record.overflow[i], playerHandle, entry);
+            overflow.push_back(entry);
+        }
+
+        edm.restoreMemoryData(edmIndex, emotions, personality,
+            decodeMemorySubject(record.lastAttacker, playerHandle),
+            decodeMemorySubject(record.lastTarget, playerHandle),
+            record.lastCombatTime, record.totalDamageReceived, record.totalDamageDealt,
+            record.combatEncounters, inlineMemories, record.memoryCount,
+            record.nextInlineSlot, locationHistory, record.locationCount,
+            std::span<const MemoryEntry>(overflow.data(), overflow.size()));
+    }
+}
+
 }

@@ -83,6 +83,16 @@ void restoreTrackedHealth(const HealthSaveBlob& blob,
 // worldId mismatch still applies.
 void restorePlayerHealth(const HealthSaveBlob& blob, EntityHandle playerHandle);
 
+// Main thread. Reuses the caller blob. Living tracked CreatureCategory::NPC
+// only. Wildlife, dead tracked records, and anonymous creatures are omitted.
+void captureTrackedMemories(const std::string& worldId, TrackedMemorySaveBlob& out);
+
+// Main thread, after the live player handle exists. Empty blob.worldId or a
+// mismatch with currentWorldId restores nothing. Missing, dead, or non-NPC
+// ids are skipped. Subject keys rebind to live handles.
+void restoreTrackedMemories(const TrackedMemorySaveBlob& blob,
+    const std::string& currentWorldId, EntityHandle playerHandle);
+
 }
 
 #endif

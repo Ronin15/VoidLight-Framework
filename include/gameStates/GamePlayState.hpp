@@ -143,6 +143,7 @@ private:
     SessionSaveBlob m_savedSession{};
     HealthSaveBlob m_savedHealth{};
     StanceSaveBlob m_savedStance{};
+    TrackedMemorySaveBlob m_savedMemories{};
     std::vector<EntityHandle> m_restoredHandles{};
     Vector2D m_savedPlayerPosition{};
     std::string m_savedPlayerStateName{};

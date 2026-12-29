@@ -1362,6 +1362,20 @@ public:
     void clearMemoryData(size_t index);
 
     /**
+     * @brief Restore persisted memory facts for a tracked humanoid
+     * @details Main thread. Writes rebound emotions, personality, combat
+     * bookkeeping, inline memories, location history, and overflow. Leaves
+     * selectorCooldown and lastDecayTime at 0. Does not grow NPCMemoryData.
+     */
+    void restoreMemoryData(size_t index, const EmotionalState& emotions,
+        const PersonalityTraits& personality, EntityHandle lastAttacker,
+        EntityHandle lastTarget, float lastCombatTime, float totalDamageReceived,
+        float totalDamageDealt, uint8_t combatEncounters,
+        const std::array<MemoryEntry, 6>& inlineMemories, uint16_t,
+        uint8_t nextInlineSlot, const std::array<Vector2D, 4>& locationHistory,
+        uint16_t locationCount, std::span<const MemoryEntry> overflow);
+
+    /**
      * @brief Add a memory to an NPC
      * @param index EDM index
      * @param entry Memory entry to add

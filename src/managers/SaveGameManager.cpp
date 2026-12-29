@@ -46,7 +46,15 @@ constexpr uint8_t STANCE_TABLE_SIZE = 16;
 constexpr uint8_t MAX_WEATHER_TYPE = 6;
 constexpr uint8_t MAX_SEASON_VALUE = 3;
 constexpr uint8_t MAX_FACTION_STANCE = 2;
-constexpr uint32_t SAVE_WRITER_VERSION = 9;
+constexpr uint32_t SAVE_WRITER_VERSION = 10;
+constexpr uint32_t MEMORY_BLOCK_VERSION = 1;
+constexpr uint32_t MAX_MEMORY_SAVE_RECORDS = 256;
+constexpr uint32_t MAX_MEMORY_OVERFLOW_SAVE = 50;
+constexpr uint8_t MAX_MEMORY_INLINE_SAVE = 6;
+constexpr uint8_t MAX_MEMORY_LOCATION_SAVE = 4;
+constexpr uint8_t MAX_MEMORY_SUBJECT_KIND = 2;
+constexpr uint8_t MEMORY_TYPE_COUNT = 10;
+constexpr uint8_t MEMORY_ENTRY_FLAG_VALID = 0x01;
 
 [[nodiscard]] bool inventorySlotIsValid(const InventorySlotSaveRecord& slot) {
     if (slot.resourceId.empty()) {
@@ -124,6 +132,132 @@ constexpr uint32_t SAVE_WRITER_VERSION = 9;
     }
     return true;
 }
+
+namespace {
+
+[[nodiscard]] bool unitIntervalIsValid(float value) {
+    return VoidLight::isFiniteFloat(value) && value >= 0.0f && value <= 1.0f;
+}
+
+[[nodiscard]] bool memorySubjectKeyIsValid(const MemorySubjectSaveKey& key) {
+    if (key.kind > MAX_MEMORY_SUBJECT_KIND) {
+        return false;
+    }
+    if (key.kind == static_cast<uint8_t>(MemorySubjectKind::TrackedActor) &&
+        key.actorId == 0) {
+        return false;
+    }
+    return true;
+}
+
+[[nodiscard]] bool memoryEntryIsValid(const MemoryEntrySaveRecord& entry) {
+    if (!memorySubjectKeyIsValid(entry.subject)) {
+        return false;
+    }
+    if (!VoidLight::isFiniteFloat(entry.location.getX()) ||
+        !VoidLight::isFiniteFloat(entry.location.getY()) ||
+        !VoidLight::isFiniteFloat(entry.timestamp) ||
+        !VoidLight::isFiniteFloat(entry.value)) {
+        return false;
+    }
+    return entry.type < MEMORY_TYPE_COUNT;
+}
+
+[[nodiscard]] bool memoryRecordIsValid(const TrackedMemorySaveRecord& record) {
+    if (record.actorId == 0) {
+        return false;
+    }
+    if (!unitIntervalIsValid(record.aggression) || !unitIntervalIsValid(record.fear) ||
+        !unitIntervalIsValid(record.curiosity) || !unitIntervalIsValid(record.suspicion) ||
+        !unitIntervalIsValid(record.bravery) ||
+        !unitIntervalIsValid(record.personalityAggression) ||
+        !unitIntervalIsValid(record.composure) || !unitIntervalIsValid(record.loyalty)) {
+        return false;
+    }
+    if (!memorySubjectKeyIsValid(record.lastAttacker) ||
+        !memorySubjectKeyIsValid(record.lastTarget)) {
+        return false;
+    }
+    if (!VoidLight::isFiniteFloat(record.lastCombatTime) ||
+        !VoidLight::isFiniteFloat(record.totalDamageReceived) ||
+        !VoidLight::isFiniteFloat(record.totalDamageDealt)) {
+        return false;
+    }
+    if (record.nextInlineSlot >= MAX_MEMORY_INLINE_SAVE) {
+        return false;
+    }
+    if (record.locationCount > MAX_MEMORY_LOCATION_SAVE) {
+        return false;
+    }
+    if (record.overflow.size() > MAX_MEMORY_OVERFLOW_SAVE) {
+        return false;
+    }
+    for (const MemoryEntrySaveRecord& entry : record.memories) {
+        if ((entry.flags & MEMORY_ENTRY_FLAG_VALID) != 0 && !memoryEntryIsValid(entry)) {
+            return false;
+        }
+        if ((entry.flags & MEMORY_ENTRY_FLAG_VALID) == 0 &&
+            !memorySubjectKeyIsValid(entry.subject)) {
+            return false;
+        }
+    }
+    for (uint16_t i = 0; i < record.locationCount; ++i) {
+        if (!VoidLight::isFiniteFloat(record.locationHistory[i].getX()) ||
+            !VoidLight::isFiniteFloat(record.locationHistory[i].getY())) {
+            return false;
+        }
+    }
+    for (const MemoryEntrySaveRecord& entry : record.overflow) {
+        if (!memoryEntryIsValid(entry)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] bool memoryBlobIsValid(const TrackedMemorySaveBlob& memories) {
+    if (memories.blockVersion != MEMORY_BLOCK_VERSION) {
+        return false;
+    }
+    if (memories.records.size() > MAX_MEMORY_SAVE_RECORDS) {
+        return false;
+    }
+    std::unordered_set<uint32_t> seenIds;
+    seenIds.reserve(memories.records.size());
+    for (const TrackedMemorySaveRecord& record : memories.records) {
+        if (!memoryRecordIsValid(record)) {
+            return false;
+        }
+        if (!seenIds.insert(record.actorId).second) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool writeMemorySubjectKey(BinarySerial::Writer& writer, const MemorySubjectSaveKey& key) {
+    return writer.write(key.kind) && writer.write(key.actorId);
+}
+
+bool readMemorySubjectKey(BinarySerial::Reader& reader, MemorySubjectSaveKey& key) {
+    return reader.read(key.kind) && reader.read(key.actorId);
+}
+
+bool writeMemoryEntry(BinarySerial::Writer& writer, const MemoryEntrySaveRecord& entry) {
+    return writeMemorySubjectKey(writer, entry.subject) &&
+        writer.writeSerializable(entry.location) && writer.write(entry.timestamp) &&
+        writer.write(entry.value) && writer.write(entry.type) &&
+        writer.write(entry.importance) && writer.write(entry.flags);
+}
+
+bool readMemoryEntry(BinarySerial::Reader& reader, MemoryEntrySaveRecord& entry) {
+    return readMemorySubjectKey(reader, entry.subject) &&
+        reader.readSerializable(entry.location) && reader.read(entry.timestamp) &&
+        reader.read(entry.value) && reader.read(entry.type) &&
+        reader.read(entry.importance) && reader.read(entry.flags);
+}
+
+} // namespace
 
 [[nodiscard]] bool stanceBlobIsValid(const StanceSaveBlob& stance) {
     if (stance.blockVersion != STANCE_BLOCK_VERSION ||
@@ -243,6 +377,16 @@ bool SaveGameManager::save(const std::string& saveFileName,
     const WorldSaveBlob& world, const InventorySaveBlob& inventories,
     const SessionSaveBlob& session, const HealthSaveBlob& health,
     const StanceSaveBlob& stance) {
+    return save(saveFileName, player, discovery, standing, actors, world, inventories,
+        session, health, stance, TrackedMemorySaveBlob{});
+}
+
+bool SaveGameManager::save(const std::string& saveFileName,
+    const Player& player, const DiscoverySaveBlob& discovery,
+    const PlayerStandingSaveBlob& standing, const TrackedActorSaveBlob& actors,
+    const WorldSaveBlob& world, const InventorySaveBlob& inventories,
+    const SessionSaveBlob& session, const HealthSaveBlob& health,
+    const StanceSaveBlob& stance, const TrackedMemorySaveBlob& memories) {
     if (discovery.bytes.size() > 65536) {
         SAVEGAME_ERROR("Discovery blob exceeds 65536 bytes");
         return false;
@@ -842,6 +986,81 @@ bool SaveGameManager::save(const std::string& saveFileName,
             }
         }
 
+        const bool emptyMemory = memories.worldId.empty();
+        if (!emptyMemory && !memoryBlobIsValid(memories)) {
+            SAVEGAME_ERROR("Memory blob is invalid");
+            file.close();
+            return false;
+        }
+        if (!writer.writeString(memories.worldId)) {
+            SAVEGAME_ERROR("Failed to write memory world id");
+            file.close();
+            return false;
+        }
+        const uint32_t memoryBlockVersion = MEMORY_BLOCK_VERSION;
+        const uint32_t memoryRecordCount = emptyMemory
+            ? 0
+            : static_cast<uint32_t>(memories.records.size());
+        if (!writer.write(memoryBlockVersion) || !writer.write(memoryRecordCount)) {
+            SAVEGAME_ERROR("Failed to write memory header");
+            file.close();
+            return false;
+        }
+        if (!emptyMemory) {
+            for (const TrackedMemorySaveRecord& record : memories.records) {
+                if (!writer.write(record.actorId) || !writer.write(record.aggression) ||
+                    !writer.write(record.fear) || !writer.write(record.curiosity) ||
+                    !writer.write(record.suspicion) || !writer.write(record.bravery) ||
+                    !writer.write(record.personalityAggression) ||
+                    !writer.write(record.composure) || !writer.write(record.loyalty) ||
+                    !writeMemorySubjectKey(writer, record.lastAttacker) ||
+                    !writeMemorySubjectKey(writer, record.lastTarget) ||
+                    !writer.write(record.lastCombatTime) ||
+                    !writer.write(record.totalDamageReceived) ||
+                    !writer.write(record.totalDamageDealt) ||
+                    !writer.write(record.combatEncounters) ||
+                    !writer.write(record.memoryCount) ||
+                    !writer.write(record.nextInlineSlot)) {
+                    SAVEGAME_ERROR("Failed to write memory record");
+                    file.close();
+                    return false;
+                }
+                for (const MemoryEntrySaveRecord& entry : record.memories) {
+                    if (!writeMemoryEntry(writer, entry)) {
+                        SAVEGAME_ERROR("Failed to write inline memory entry");
+                        file.close();
+                        return false;
+                    }
+                }
+                if (!writer.write(record.locationCount)) {
+                    SAVEGAME_ERROR("Failed to write memory location count");
+                    file.close();
+                    return false;
+                }
+                for (const Vector2D& location : record.locationHistory) {
+                    if (!writer.writeSerializable(location)) {
+                        SAVEGAME_ERROR("Failed to write memory location");
+                        file.close();
+                        return false;
+                    }
+                }
+                const uint32_t overflowCount =
+                    static_cast<uint32_t>(record.overflow.size());
+                if (!writer.write(overflowCount)) {
+                    SAVEGAME_ERROR("Failed to write memory overflow count");
+                    file.close();
+                    return false;
+                }
+                for (const MemoryEntrySaveRecord& entry : record.overflow) {
+                    if (!writeMemoryEntry(writer, entry)) {
+                        SAVEGAME_ERROR("Failed to write overflow memory entry");
+                        file.close();
+                        return false;
+                    }
+                }
+            }
+        }
+
         // End of data section - calculate data size
         std::streampos dataEnd = file.tellp();
         uint32_t dataSize = static_cast<uint32_t>(dataEnd - dataStart);
@@ -917,6 +1136,16 @@ bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
     const TrackedActorSaveBlob& actors, const WorldSaveBlob& world,
     const InventorySaveBlob& inventories, const SessionSaveBlob& session,
     const HealthSaveBlob& health, const StanceSaveBlob& stance) {
+    return saveToSlot(slotNumber, player, discovery, standing, actors, world, inventories,
+        session, health, stance, TrackedMemorySaveBlob{});
+}
+
+bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
+    const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+    const TrackedActorSaveBlob& actors, const WorldSaveBlob& world,
+    const InventorySaveBlob& inventories, const SessionSaveBlob& session,
+    const HealthSaveBlob& health, const StanceSaveBlob& stance,
+    const TrackedMemorySaveBlob& memories) {
     if (slotNumber < 1) {
         SAVEGAME_ERROR(std::format("Invalid slot number: {}", slotNumber));
         return false;
@@ -924,7 +1153,7 @@ bool SaveGameManager::saveToSlot(int slotNumber, const Player& player,
 
     std::string fileName = getSlotFileName(slotNumber);
     return save(fileName, player, discovery, standing, actors, world, inventories, session,
-        health, stance);
+        health, stance, memories);
 }
 
 bool SaveGameManager::load(const std::string& saveFileName, Player& player) const {
@@ -994,6 +1223,17 @@ bool SaveGameManager::load(const std::string& saveFileName,
     PlayerStandingSaveBlob& standing, TrackedActorSaveBlob& actors,
     WorldSaveBlob& world, InventorySaveBlob& inventories,
     SessionSaveBlob& session, HealthSaveBlob& health, StanceSaveBlob& stance) const {
+    TrackedMemorySaveBlob ignored;
+    return load(saveFileName, player, discovery, standing, actors, world, inventories,
+        session, health, stance, ignored);
+}
+
+bool SaveGameManager::load(const std::string& saveFileName,
+    Player& player, DiscoverySaveBlob& discovery,
+    PlayerStandingSaveBlob& standing, TrackedActorSaveBlob& actors,
+    WorldSaveBlob& world, InventorySaveBlob& inventories,
+    SessionSaveBlob& session, HealthSaveBlob& health, StanceSaveBlob& stance,
+    TrackedMemorySaveBlob& memories) const {
     discovery = DiscoverySaveBlob{};
     standing = PlayerStandingSaveBlob{};
     actors = TrackedActorSaveBlob{};
@@ -1002,6 +1242,7 @@ bool SaveGameManager::load(const std::string& saveFileName,
     session = SessionSaveBlob{};
     health = HealthSaveBlob{};
     stance = StanceSaveBlob{};
+    memories = TrackedMemorySaveBlob{};
     // No need for null check with references - they're always valid
 
     // Check if the file exists
@@ -1705,6 +1946,119 @@ bool SaveGameManager::load(const std::string& saveFileName,
             }
         }
 
+        if (header.version >= 10) {
+            if (!reader.readString(memories.worldId)) {
+                SAVEGAME_ERROR("Error reading memory world id");
+                file.close();
+                return false;
+            }
+            if (!reader.read(memories.blockVersion)) {
+                SAVEGAME_ERROR("Error reading memory block version");
+                file.close();
+                return false;
+            }
+            if (memories.blockVersion != MEMORY_BLOCK_VERSION) {
+                SAVEGAME_ERROR(std::format("Unsupported memory block version: {}",
+                    memories.blockVersion));
+                file.close();
+                return false;
+            }
+            uint32_t memoryRecordCount = 0;
+            if (!reader.read(memoryRecordCount)) {
+                SAVEGAME_ERROR("Error reading memory record count");
+                file.close();
+                return false;
+            }
+            if (memoryRecordCount > MAX_MEMORY_SAVE_RECORDS) {
+                SAVEGAME_ERROR(std::format("Memory record count exceeds {}, got {}",
+                    MAX_MEMORY_SAVE_RECORDS, memoryRecordCount));
+                file.close();
+                return false;
+            }
+            memories.records.reserve(memoryRecordCount);
+            std::unordered_set<uint32_t> seenMemoryIds;
+            seenMemoryIds.reserve(memoryRecordCount);
+            for (uint32_t i = 0; i < memoryRecordCount; ++i) {
+                TrackedMemorySaveRecord record{};
+                if (!reader.read(record.actorId) || !reader.read(record.aggression) ||
+                    !reader.read(record.fear) || !reader.read(record.curiosity) ||
+                    !reader.read(record.suspicion) || !reader.read(record.bravery) ||
+                    !reader.read(record.personalityAggression) ||
+                    !reader.read(record.composure) || !reader.read(record.loyalty) ||
+                    !readMemorySubjectKey(reader, record.lastAttacker) ||
+                    !readMemorySubjectKey(reader, record.lastTarget) ||
+                    !reader.read(record.lastCombatTime) ||
+                    !reader.read(record.totalDamageReceived) ||
+                    !reader.read(record.totalDamageDealt) ||
+                    !reader.read(record.combatEncounters) ||
+                    !reader.read(record.memoryCount) ||
+                    !reader.read(record.nextInlineSlot)) {
+                    SAVEGAME_ERROR("Error reading memory record");
+                    file.close();
+                    return false;
+                }
+                for (MemoryEntrySaveRecord& entry : record.memories) {
+                    if (!readMemoryEntry(reader, entry)) {
+                        SAVEGAME_ERROR("Error reading inline memory entry");
+                        file.close();
+                        return false;
+                    }
+                }
+                if (!reader.read(record.locationCount)) {
+                    SAVEGAME_ERROR("Error reading memory location count");
+                    file.close();
+                    return false;
+                }
+                for (Vector2D& location : record.locationHistory) {
+                    if (!reader.readSerializable(location)) {
+                        SAVEGAME_ERROR("Error reading memory location");
+                        file.close();
+                        return false;
+                    }
+                }
+                uint32_t overflowCount = 0;
+                if (!reader.read(overflowCount)) {
+                    SAVEGAME_ERROR("Error reading memory overflow count");
+                    file.close();
+                    return false;
+                }
+                if (overflowCount > MAX_MEMORY_OVERFLOW_SAVE) {
+                    SAVEGAME_ERROR(std::format("Memory overflow count exceeds {}, got {}",
+                        MAX_MEMORY_OVERFLOW_SAVE, overflowCount));
+                    file.close();
+                    return false;
+                }
+                record.overflow.reserve(overflowCount);
+                for (uint32_t overflowIndex = 0; overflowIndex < overflowCount;
+                    ++overflowIndex) {
+                    MemoryEntrySaveRecord entry{};
+                    if (!readMemoryEntry(reader, entry)) {
+                        SAVEGAME_ERROR("Error reading overflow memory entry");
+                        file.close();
+                        return false;
+                    }
+                    record.overflow.push_back(entry);
+                }
+                if (!memoryRecordIsValid(record)) {
+                    SAVEGAME_ERROR("Memory record is invalid");
+                    file.close();
+                    return false;
+                }
+                if (!seenMemoryIds.insert(record.actorId).second) {
+                    SAVEGAME_ERROR(std::format("Duplicate memory actor id {}",
+                        record.actorId));
+                    file.close();
+                    return false;
+                }
+                memories.records.push_back(std::move(record));
+            }
+            if (!memories.worldId.empty() && !memoryBlobIsValid(memories)) {
+                SAVEGAME_ERROR("Memory blob is invalid");
+                file.close();
+                return false;
+            }
+        }
+
         // Apply player fields only after the full slot has been read.
         player.setVelocity(Vector2D(0, 0)); // Reset velocity
         player.setPosition(position);
@@ -1785,6 +2139,17 @@ bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
     TrackedActorSaveBlob& actors, WorldSaveBlob& world,
     InventorySaveBlob& inventories, SessionSaveBlob& session,
     HealthSaveBlob& health, StanceSaveBlob& stance) const {
+    TrackedMemorySaveBlob ignored;
+    return loadFromSlot(slotNumber, player, discovery, standing, actors, world, inventories,
+        session, health, stance, ignored);
+}
+
+bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
+    DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing,
+    TrackedActorSaveBlob& actors, WorldSaveBlob& world,
+    InventorySaveBlob& inventories, SessionSaveBlob& session,
+    HealthSaveBlob& health, StanceSaveBlob& stance,
+    TrackedMemorySaveBlob& memories) const {
     if (slotNumber < 1) {
         SAVEGAME_ERROR(std::format("Invalid slot number: {}", slotNumber));
         return false;
@@ -1792,7 +2157,7 @@ bool SaveGameManager::loadFromSlot(int slotNumber, Player& player,
 
     std::string fileName = getSlotFileName(slotNumber);
     return load(fileName, player, discovery, standing, actors, world, inventories, session,
-        health, stance);
+        health, stance, memories);
 }
 
 bool SaveGameManager::deleteSave(const std::string& saveFileName) const {

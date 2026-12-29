@@ -2049,21 +2049,21 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: memory-tail layout
-- [ ] A gift survives save and load
-- [ ] Wildlife scores still restore from the actor record
-- [ ] An older slot still loads
-- [ ] Owning docs updated (`docs/ai/NPCMemory.md`, `docs/managers/SaveGameManager.md`)
-- [ ] Tests updated in the same change
+- [x] Design: memory-tail layout
+- [x] A gift survives save and load
+- [x] Wildlife scores still restore from the actor record
+- [x] An older slot still loads
+- [x] Owning docs updated (`docs/ai/NPCMemory.md`, `docs/managers/SaveGameManager.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] Gift a named villager, save, load: that memory is present
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `save_manager_tests`, `npc_memory_tests`
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] Gift a named villager, save, load: that memory is present
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `save_manager_tests`, `npc_memory_tests`
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Docs written from landed code. Slice-complete gate passed. Commit remains.
 
 ## Slice 37: Minimap marks
 

@@ -54,6 +54,16 @@ responses are behavior policy, not EDM storage policy.
 
 `SocialController` writes gifts, trade, theft, and other interactions into memory-backed relationship flows. `AIManager::applySocialInteraction` records the memory and scales the emotion deltas; controllers do not write emotion fields.
 
+## Persistence
+
+Tracked humanoid memory survives a play save on the version-10 memory tail ([SaveGameManager](../managers/SaveGameManager.md)). Capture and restore live in WorldPopulation ([World Population](../world/WorldPopulation.md)). `EntityDataManager::restoreMemoryData` writes the rebound facts and the overflow sidecar. `NPCMemoryData` stays 448 B. Persist layout lives on the save blob.
+
+Persisted facts are emotions, personality, six inline memories, `memoryCount`, `nextInlineSlot`, overflow (cap 50), `lastAttacker` and `lastTarget`, `lastCombatTime`, damage totals, `combatEncounters`, and location history. `selectorCooldown` and `lastDecayTime` stay runtime. Restore leaves them at 0, sets `FLAG_VALID`, sets `FLAG_HAS_OVERFLOW` from the restored overflow, and recomputes `memoryCount` from inline valid entries plus overflow size.
+
+Relationship stays `Behaviors::getRelationshipLevel`: emotions plus inline Interaction rows whose `subject` equals the queried handle, clamped to `[-1, 1]`. Standing and wildlife scores stay out of that query.
+
+Witnessed-harm persist is restored `emotions.fear` and victim combat facts (`DamageReceived` / `DamageDealt` rows, rebound `lastAttacker` / `lastTarget`, `lastCombatTime`, and combat totals). Production does not write `WitnessedCombat` or `WitnessedDeath`. Personality is restored. Versions 1–9 load with factory-fresh memory: empty emotions, no player Interaction rows, and the factory personality roll plus class bias.
+
 ## Testing Coverage
 
 Dedicated memory coverage lives in `tests/managers/NPCMemoryTests.cpp`, including:
@@ -64,3 +74,5 @@ Dedicated memory coverage lives in `tests/managers/NPCMemoryTests.cpp`, includin
 - combat statistics (personality-agnostic totals; emotions unchanged)
 - unscaled `modifyEmotions` storage
 - cleanup and state transition handling
+- `restoreMemoryData` gift facts, rebound player subject, combat and fear, and factory selector/decay
+- `sizeof(NPCMemoryData) == 448`

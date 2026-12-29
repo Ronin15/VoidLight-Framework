@@ -2407,20 +2407,20 @@ BOOST_AUTO_TEST_CASE(TestCurrentPlaySlotIsOne) {
     BOOST_CHECK_EQUAL(SaveGameManager::kCurrentPlaySlot, 1);
 }
 
-BOOST_AUTO_TEST_CASE(TestWriterVersionIsNine) {
+BOOST_AUTO_TEST_CASE(TestWriterVersionIsTen) {
     prepareSlice8SaveManager();
     auto& saves = SaveGameManager::Instance();
 
     Player player;
     player.setPosition(Vector2D(40.0f, 72.0f));
-    BOOST_REQUIRE(saves.save("slice34_v9.dat", player));
+    BOOST_REQUIRE(saves.save("slice36_v10.dat", player));
 
-    std::ifstream file("tests/test_data/game_saves/slice34_v9.dat", std::ios::binary);
+    std::ifstream file("tests/test_data/game_saves/slice36_v10.dat", std::ios::binary);
     BOOST_REQUIRE(file.is_open());
     SaveGameHeader header{};
     file.read(reinterpret_cast<char*>(&header), sizeof(SaveGameHeader));
     BOOST_REQUIRE(file.good());
-    BOOST_CHECK_EQUAL(header.version, 9u);
+    BOOST_CHECK_EQUAL(header.version, 10u);
 }
 
 BOOST_AUTO_TEST_CASE(TestVersion8SlotLoadsWithCooldownZero) {
@@ -2554,4 +2554,427 @@ BOOST_AUTO_TEST_CASE(TestAnonymousHerdReservedCooldownRoundTrips) {
     for (size_t i = 4; i < loadedWorld.herds[0].reserved.size(); ++i) {
         BOOST_CHECK_EQUAL(loadedWorld.herds[0].reserved[i], 0);
     }
+}
+
+void fillSlice36PrefixBlobs(DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing,
+    TrackedActorSaveBlob& actors, WorldSaveBlob& world, InventorySaveBlob& inventories,
+    SessionSaveBlob& session, HealthSaveBlob& health, StanceSaveBlob& stance) {
+    discovery.worldId = "generated_99";
+    standing.worldId = "generated_99";
+    actors.worldId = "generated_99";
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.herdRecordVersion = 1;
+    inventories.worldId = "generated_99";
+    inventories.blockVersion = 1;
+    session.worldId = "generated_99";
+    session.blockVersion = 1;
+    session.hour = 8.0f;
+    session.day = 1;
+    session.totalGameSeconds = 0.0f;
+    session.season = 0;
+    session.weather = 0;
+    health.worldId = "generated_99";
+    health.blockVersion = 1;
+    stance.worldId = "generated_99";
+    stance.blockVersion = 1;
+    fillDefaultStanceBlob(stance);
+}
+
+void fillGiftMemoryRecord(TrackedMemorySaveRecord& record) {
+    record.actorId = 7;
+    record.aggression = 0.10f;
+    record.fear = 0.20f;
+    record.curiosity = 0.30f;
+    record.suspicion = 0.40f;
+    record.bravery = 0.55f;
+    record.personalityAggression = 0.55f;
+    record.composure = 0.55f;
+    record.loyalty = 0.55f;
+    record.memoryCount = 1;
+    record.nextInlineSlot = 1;
+    record.memories[0].subject.kind = static_cast<uint8_t>(MemorySubjectKind::Player);
+    record.memories[0].type = 4;
+    record.memories[0].value = 0.10f;
+    record.memories[0].flags = 0x01;
+}
+
+void fillGiftMemoryBlob(TrackedMemorySaveBlob& memories) {
+    memories.worldId = "generated_99";
+    memories.blockVersion = 1;
+    TrackedMemorySaveRecord record{};
+    fillGiftMemoryRecord(record);
+    memories.records.push_back(record);
+}
+
+size_t memoryEntryByteSize() {
+    return sizeof(uint8_t) + sizeof(uint32_t) + sizeof(float) * 4 + sizeof(uint8_t) * 3;
+}
+
+size_t memoryTailByteSize(const TrackedMemorySaveBlob& memories) {
+    size_t size = sizeof(uint32_t) + memories.worldId.size() + sizeof(uint32_t) +
+        sizeof(uint32_t);
+    for (const TrackedMemorySaveRecord& record : memories.records) {
+        size += sizeof(uint32_t) + sizeof(float) * 8 +
+            (sizeof(uint8_t) + sizeof(uint32_t)) * 2 + sizeof(float) * 3 +
+            sizeof(uint8_t) + sizeof(uint16_t) + sizeof(uint8_t) +
+            memoryEntryByteSize() * 6 + sizeof(uint16_t) + sizeof(float) * 8 +
+            sizeof(uint32_t) + memoryEntryByteSize() * record.overflow.size();
+    }
+    return size;
+}
+
+void writeTestMemorySubjectKey(BinarySerial::Writer& writer, const MemorySubjectSaveKey& key) {
+    BOOST_REQUIRE(writer.write(key.kind));
+    BOOST_REQUIRE(writer.write(key.actorId));
+}
+
+void writeTestMemoryEntryRecord(BinarySerial::Writer& writer, const MemoryEntrySaveRecord& entry) {
+    writeTestMemorySubjectKey(writer, entry.subject);
+    BOOST_REQUIRE(writer.writeSerializable(entry.location));
+    BOOST_REQUIRE(writer.write(entry.timestamp));
+    BOOST_REQUIRE(writer.write(entry.value));
+    BOOST_REQUIRE(writer.write(entry.type));
+    BOOST_REQUIRE(writer.write(entry.importance));
+    BOOST_REQUIRE(writer.write(entry.flags));
+}
+
+void rewriteMemoryTail(const std::string& fileName, const TrackedMemorySaveBlob& previous,
+    const TrackedMemorySaveBlob& next) {
+    const std::string fullPath = "tests/test_data/game_saves/" + fileName;
+    const auto fileSize = std::filesystem::file_size(fullPath);
+    const size_t previousTail = memoryTailByteSize(previous);
+    BOOST_REQUIRE_GE(fileSize, previousTail);
+    std::filesystem::resize_file(fullPath, fileSize - previousTail);
+
+    std::ofstream file(fullPath, std::ios::binary | std::ios::in | std::ios::out);
+    BOOST_REQUIRE(file.is_open());
+    file.seekp(0, std::ios::end);
+    const std::streampos dataStart = static_cast<std::streamoff>(sizeof(SaveGameHeader));
+    BinarySerial::Writer writer(file);
+    BOOST_REQUIRE(writer.writeString(next.worldId));
+    BOOST_REQUIRE(writer.write(next.blockVersion));
+    const uint32_t recordCount = static_cast<uint32_t>(next.records.size());
+    BOOST_REQUIRE(writer.write(recordCount));
+    for (const TrackedMemorySaveRecord& record : next.records) {
+        BOOST_REQUIRE(writer.write(record.actorId));
+        BOOST_REQUIRE(writer.write(record.aggression));
+        BOOST_REQUIRE(writer.write(record.fear));
+        BOOST_REQUIRE(writer.write(record.curiosity));
+        BOOST_REQUIRE(writer.write(record.suspicion));
+        BOOST_REQUIRE(writer.write(record.bravery));
+        BOOST_REQUIRE(writer.write(record.personalityAggression));
+        BOOST_REQUIRE(writer.write(record.composure));
+        BOOST_REQUIRE(writer.write(record.loyalty));
+        writeTestMemorySubjectKey(writer, record.lastAttacker);
+        writeTestMemorySubjectKey(writer, record.lastTarget);
+        BOOST_REQUIRE(writer.write(record.lastCombatTime));
+        BOOST_REQUIRE(writer.write(record.totalDamageReceived));
+        BOOST_REQUIRE(writer.write(record.totalDamageDealt));
+        BOOST_REQUIRE(writer.write(record.combatEncounters));
+        BOOST_REQUIRE(writer.write(record.memoryCount));
+        BOOST_REQUIRE(writer.write(record.nextInlineSlot));
+        for (const MemoryEntrySaveRecord& entry : record.memories) {
+            writeTestMemoryEntryRecord(writer, entry);
+        }
+        BOOST_REQUIRE(writer.write(record.locationCount));
+        for (const Vector2D& location : record.locationHistory) {
+            BOOST_REQUIRE(writer.writeSerializable(location));
+        }
+        const uint32_t overflowCount = static_cast<uint32_t>(record.overflow.size());
+        BOOST_REQUIRE(writer.write(overflowCount));
+        for (const MemoryEntrySaveRecord& entry : record.overflow) {
+            writeTestMemoryEntryRecord(writer, entry);
+        }
+    }
+    stampSaveHeader(file, 10, dataStart);
+}
+
+void writeVersion9CompleteSlot(const std::string& fileName, const Player& player,
+    const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+    const TrackedActorSaveBlob& actors, const WorldSaveBlob& world,
+    const InventorySaveBlob& inventories, const SessionSaveBlob& session,
+    const HealthSaveBlob& health, const StanceSaveBlob& stance) {
+    auto& saves = SaveGameManager::Instance();
+    BOOST_REQUIRE(saves.save(fileName, player, discovery, standing, actors, world,
+        inventories, session, health, stance));
+    const std::string fullPath = "tests/test_data/game_saves/" + fileName;
+    TrackedMemorySaveBlob emptyMemory;
+    const auto fileSize = std::filesystem::file_size(fullPath);
+    const size_t emptyTail = memoryTailByteSize(emptyMemory);
+    BOOST_REQUIRE_GE(fileSize, emptyTail);
+    std::filesystem::resize_file(fullPath, fileSize - emptyTail);
+    std::ofstream file(fullPath, std::ios::binary | std::ios::in | std::ios::out);
+    BOOST_REQUIRE(file.is_open());
+    file.seekp(0, std::ios::end);
+    const std::streampos dataStart = static_cast<std::streamoff>(sizeof(SaveGameHeader));
+    stampSaveHeader(file, 9, dataStart);
+}
+
+BOOST_AUTO_TEST_CASE(TestMemoryTailRoundTripsGiftRecord) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    PlayerStandingSaveBlob standing;
+    TrackedActorSaveBlob actors;
+    WorldSaveBlob world;
+    InventorySaveBlob inventories;
+    SessionSaveBlob session;
+    HealthSaveBlob health;
+    StanceSaveBlob stance;
+    fillSlice36PrefixBlobs(discovery, standing, actors, world, inventories, session, health,
+        stance);
+    TrackedMemorySaveBlob memories;
+    fillGiftMemoryBlob(memories);
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice36_gift.dat", player, discovery, standing, actors, world,
+        inventories, session, health, stance, memories));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    SessionSaveBlob loadedSession;
+    HealthSaveBlob loadedHealth;
+    StanceSaveBlob loadedStance;
+    TrackedMemorySaveBlob loadedMemory;
+    BOOST_REQUIRE(saves.load("slice36_gift.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories, loadedSession, loadedHealth,
+        loadedStance, loadedMemory));
+    BOOST_CHECK_EQUAL(loadedMemory.worldId, "generated_99");
+    BOOST_CHECK_EQUAL(loadedMemory.blockVersion, 1u);
+    BOOST_REQUIRE_EQUAL(loadedMemory.records.size(), 1u);
+    BOOST_CHECK_EQUAL(loadedMemory.records[0].actorId, 7u);
+    BOOST_CHECK_CLOSE(loadedMemory.records[0].aggression, 0.10f, 0.001f);
+    BOOST_CHECK_CLOSE(loadedMemory.records[0].fear, 0.20f, 0.001f);
+    BOOST_CHECK_CLOSE(loadedMemory.records[0].curiosity, 0.30f, 0.001f);
+    BOOST_CHECK_CLOSE(loadedMemory.records[0].suspicion, 0.40f, 0.001f);
+    BOOST_CHECK_CLOSE(loadedMemory.records[0].bravery, 0.55f, 0.001f);
+    BOOST_CHECK_CLOSE(loadedMemory.records[0].personalityAggression, 0.55f, 0.001f);
+    BOOST_CHECK_CLOSE(loadedMemory.records[0].composure, 0.55f, 0.001f);
+    BOOST_CHECK_CLOSE(loadedMemory.records[0].loyalty, 0.55f, 0.001f);
+    BOOST_CHECK_EQUAL(loadedMemory.records[0].memories[0].type, 4);
+    BOOST_CHECK_EQUAL(loadedMemory.records[0].memories[0].subject.kind,
+        static_cast<uint8_t>(MemorySubjectKind::Player));
+    BOOST_CHECK_CLOSE(loadedMemory.records[0].memories[0].value, 0.10f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion9SlotLoadsWithEmptyMemory) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    PlayerStandingSaveBlob standing;
+    TrackedActorSaveBlob actors;
+    WorldSaveBlob world;
+    InventorySaveBlob inventories;
+    SessionSaveBlob session;
+    HealthSaveBlob health;
+    StanceSaveBlob stance;
+    fillSlice36PrefixBlobs(discovery, standing, actors, world, inventories, session, health,
+        stance);
+    TrackedActorSaveRecord merchant{};
+    merchant.id = 7;
+    merchant.category = 0;
+    merchant.breedingCooldown = 4.5f;
+    actors.records.push_back(merchant);
+    health.hasPlayer = 1;
+    health.playerHealth = 50.0f;
+    stance.cells[2][3] = 2;
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion9CompleteSlot("slice36_v9.dat", source, discovery, standing, actors, world,
+        inventories, session, health, stance);
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    SessionSaveBlob loadedSession;
+    HealthSaveBlob loadedHealth;
+    StanceSaveBlob loadedStance;
+    TrackedMemorySaveBlob loadedMemory;
+    BOOST_REQUIRE(saves.load("slice36_v9.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories, loadedSession, loadedHealth,
+        loadedStance, loadedMemory));
+    BOOST_CHECK(loadedMemory.worldId.empty());
+    BOOST_CHECK(loadedMemory.records.empty());
+    BOOST_REQUIRE_EQUAL(loadedActors.records.size(), 1u);
+    BOOST_CHECK_EQUAL(loadedActors.records[0].id, 7u);
+    BOOST_CHECK_CLOSE(loadedActors.records[0].breedingCooldown, 4.5f, 0.001f);
+    BOOST_CHECK_EQUAL(loadedWorld.worldId, "generated_99");
+    BOOST_CHECK_EQUAL(loadedSession.worldId, "generated_99");
+    BOOST_CHECK_EQUAL(loadedHealth.hasPlayer, 1);
+    BOOST_CHECK_CLOSE(loadedHealth.playerHealth, 50.0f, 0.001f);
+    BOOST_CHECK_EQUAL(loadedStance.cells[2][3], 2);
+}
+
+BOOST_AUTO_TEST_CASE(TestTenArgLoadDiscardsMemoryTail) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    PlayerStandingSaveBlob standing;
+    TrackedActorSaveBlob actors;
+    WorldSaveBlob world;
+    InventorySaveBlob inventories;
+    SessionSaveBlob session;
+    HealthSaveBlob health;
+    StanceSaveBlob stance;
+    fillSlice36PrefixBlobs(discovery, standing, actors, world, inventories, session, health,
+        stance);
+    stance.cells[1][4] = 1;
+    TrackedMemorySaveBlob memories;
+    fillGiftMemoryBlob(memories);
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice36_discard.dat", player, discovery, standing, actors,
+        world, inventories, session, health, stance, memories));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    SessionSaveBlob loadedSession;
+    HealthSaveBlob loadedHealth;
+    StanceSaveBlob loadedStance;
+    BOOST_REQUIRE(saves.load("slice36_discard.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories, loadedSession, loadedHealth,
+        loadedStance));
+    BOOST_CHECK_EQUAL(loadedStance.worldId, "generated_99");
+    BOOST_CHECK_EQUAL(loadedStance.cells[1][4], 1);
+}
+
+BOOST_AUTO_TEST_CASE(TestShorterSaveWritesEmptyMemoryTail) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice36_short.dat", player));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    SessionSaveBlob loadedSession;
+    HealthSaveBlob loadedHealth;
+    StanceSaveBlob loadedStance;
+    TrackedMemorySaveBlob loadedMemory;
+    BOOST_REQUIRE(saves.load("slice36_short.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories, loadedSession, loadedHealth,
+        loadedStance, loadedMemory));
+    BOOST_CHECK(loadedMemory.worldId.empty());
+    BOOST_CHECK(loadedMemory.records.empty());
+
+    std::ifstream file("tests/test_data/game_saves/slice36_short.dat", std::ios::binary);
+    BOOST_REQUIRE(file.is_open());
+    SaveGameHeader header{};
+    file.read(reinterpret_cast<char*>(&header), sizeof(SaveGameHeader));
+    BOOST_REQUIRE(file.good());
+    BOOST_CHECK_EQUAL(header.version, 10u);
+}
+
+void saveGiftSlotForReject(const std::string& fileName, TrackedMemorySaveBlob& memories) {
+    prepareSlice8SaveManager();
+    DiscoverySaveBlob discovery;
+    PlayerStandingSaveBlob standing;
+    TrackedActorSaveBlob actors;
+    WorldSaveBlob world;
+    InventorySaveBlob inventories;
+    SessionSaveBlob session;
+    HealthSaveBlob health;
+    StanceSaveBlob stance;
+    fillSlice36PrefixBlobs(discovery, standing, actors, world, inventories, session, health,
+        stance);
+    fillGiftMemoryBlob(memories);
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(SaveGameManager::Instance().save(fileName, player, discovery, standing,
+        actors, world, inventories, session, health, stance, memories));
+}
+
+bool loadSlice36Slot(const std::string& fileName) {
+    Player loaded;
+    DiscoverySaveBlob discovery;
+    PlayerStandingSaveBlob standing;
+    TrackedActorSaveBlob actors;
+    WorldSaveBlob world;
+    InventorySaveBlob inventories;
+    SessionSaveBlob session;
+    HealthSaveBlob health;
+    StanceSaveBlob stance;
+    TrackedMemorySaveBlob memories;
+    return SaveGameManager::Instance().load(fileName, loaded, discovery, standing, actors,
+        world, inventories, session, health, stance, memories);
+}
+
+BOOST_AUTO_TEST_CASE(TestMemoryTailRejectsInvalidRecords) {
+    TrackedMemorySaveBlob valid;
+    saveGiftSlotForReject("slice36_badblock.dat", valid);
+    TrackedMemorySaveBlob badBlock = valid;
+    badBlock.blockVersion = 2;
+    rewriteMemoryTail("slice36_badblock.dat", valid, badBlock);
+    BOOST_CHECK(!loadSlice36Slot("slice36_badblock.dat"));
+
+    TrackedMemorySaveBlob duplicateSource;
+    saveGiftSlotForReject("slice36_dupid.dat", duplicateSource);
+    TrackedMemorySaveBlob duplicate = duplicateSource;
+    TrackedMemorySaveRecord second = duplicate.records[0];
+    duplicate.records.push_back(second);
+    rewriteMemoryTail("slice36_dupid.dat", duplicateSource, duplicate);
+    BOOST_CHECK(!loadSlice36Slot("slice36_dupid.dat"));
+
+    TrackedMemorySaveBlob zeroSource;
+    saveGiftSlotForReject("slice36_zeroid.dat", zeroSource);
+    TrackedMemorySaveBlob zeroId = zeroSource;
+    zeroId.records[0].actorId = 0;
+    rewriteMemoryTail("slice36_zeroid.dat", zeroSource, zeroId);
+    BOOST_CHECK(!loadSlice36Slot("slice36_zeroid.dat"));
+
+    TrackedMemorySaveBlob overflowSource;
+    saveGiftSlotForReject("slice36_overflow.dat", overflowSource);
+    TrackedMemorySaveBlob overflow = overflowSource;
+    overflow.records[0].overflow.resize(51);
+    rewriteMemoryTail("slice36_overflow.dat", overflowSource, overflow);
+    BOOST_CHECK(!loadSlice36Slot("slice36_overflow.dat"));
+
+    TrackedMemorySaveBlob emotionSource;
+    saveGiftSlotForReject("slice36_nan.dat", emotionSource);
+    TrackedMemorySaveBlob nanEmotion = emotionSource;
+    nanEmotion.records[0].aggression = std::numeric_limits<float>::infinity();
+    rewriteMemoryTail("slice36_nan.dat", emotionSource, nanEmotion);
+    BOOST_CHECK(!loadSlice36Slot("slice36_nan.dat"));
+
+    TrackedMemorySaveBlob kindSource;
+    saveGiftSlotForReject("slice36_kind.dat", kindSource);
+    TrackedMemorySaveBlob badKind = kindSource;
+    badKind.records[0].memories[0].subject.kind = 3;
+    rewriteMemoryTail("slice36_kind.dat", kindSource, badKind);
+    BOOST_CHECK(!loadSlice36Slot("slice36_kind.dat"));
+
+    TrackedMemorySaveBlob trackedSource;
+    saveGiftSlotForReject("slice36_tracked0.dat", trackedSource);
+    TrackedMemorySaveBlob trackedZero = trackedSource;
+    trackedZero.records[0].memories[0].subject.kind =
+        static_cast<uint8_t>(MemorySubjectKind::TrackedActor);
+    trackedZero.records[0].memories[0].subject.actorId = 0;
+    rewriteMemoryTail("slice36_tracked0.dat", trackedSource, trackedZero);
+    BOOST_CHECK(!loadSlice36Slot("slice36_tracked0.dat"));
 }

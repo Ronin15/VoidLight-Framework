@@ -317,12 +317,31 @@ and anonymous herds are omitted. `restoreTrackedHealth` runs after
 skipped. `restorePlayerHealth` runs after `Player` construct (`:991-996`),
 writes when `hasPlayer == 1`, and still applies on a `worldId` mismatch.
 
+`VoidLight::captureTrackedMemories(worldId, out)` reuses the caller
+`TrackedMemorySaveBlob` (`src/world/WorldPopulation.cpp:1065-1138`). It
+writes `worldId` and `blockVersion` 1, clears `records` while keeping
+capacity, and walks live tracked identities. Capture keeps living
+`CreatureCategory::NPC` slots that have memory, and skips invalid
+handles, dead slots, Monster, Animal, and missing memory. Subject keys
+are `None`, `Player`, or `TrackedActor` plus the Slice 13 id. Capture
+maps the live player handle to `Player`, a live `ActorIdentity.id` to
+`TrackedActor`, and anything else to `None`. Overflow copies from
+`getMemoryOverflow` when present. Wildlife scores stay on the actor and
+herd records.
+
+`restoreTrackedMemories` runs on the main thread after the live player
+handle exists (`:1141-1203`). Empty `blob.worldId`, a mismatch with
+`currentWorldId`, or an invalid `playerHandle` restores nothing. A
+missing, dead, or non-NPC id is skipped. Restore rebinds subject keys
+to live handles, then calls `EntityDataManager::restoreMemoryData`.
+Versions 1–9 return an empty memory blob, so factory memory stays.
+
 Matching world restore in production `GamePlayState::enter` after a saved
 load, and in `world_population_tests`
 (`tests/world/WorldPopulationTests.cpp:1781-1791`, wolf restore
 `:2770`):
 
-1. `SaveGameManager::loadFromSlot` (10-arg) returns blobs on the main
+1. `SaveGameManager::loadFromSlot` (11-arg) returns blobs on the main
    thread. The load worker does not apply them.
 2. `WorldManager::loadWorld(savedConfig)` regenerates with
    `populate = false` and keeps dead tracked ids. An older slot with an
@@ -357,8 +376,9 @@ load, and in `world_population_tests`
 `GamePlayState::enter` then creates the player, calls
 `initializeInventory`, restores the player pack, applies the saved place
 and state, spawns the starter chest, `setPlayerHandle`, restores player
-health and standing, then writes `WeatherController::setCurrentWeather`
-and re-emits Weather after `registerEventHandlers`.
+health and standing, then `restoreTrackedMemories`, then writes
+`WeatherController::setCurrentWeather` and re-emits Weather after
+`registerEventHandlers`.
 
 An older slot with no world block still uses `matchingWorldRestore = false`.
 Anonymous animals generate. Prefix place still applies. A mismatched

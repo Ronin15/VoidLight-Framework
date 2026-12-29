@@ -84,6 +84,12 @@ class SaveGameManager {
         const TrackedActorSaveBlob& actors, const WorldSaveBlob& world,
         const InventorySaveBlob& inventories, const SessionSaveBlob& session,
         const HealthSaveBlob& health, const StanceSaveBlob& stance);
+    bool save(const std::string& saveFileName, const Player& player,
+        const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+        const TrackedActorSaveBlob& actors, const WorldSaveBlob& world,
+        const InventorySaveBlob& inventories, const SessionSaveBlob& session,
+        const HealthSaveBlob& health, const StanceSaveBlob& stance,
+        const TrackedMemorySaveBlob& memories);
     bool load(const std::string& saveFileName, Player& player) const;
     bool load(const std::string& saveFileName, Player& player,
         DiscoverySaveBlob& discovery) const;
@@ -113,6 +119,12 @@ class SaveGameManager {
         TrackedActorSaveBlob& actors, WorldSaveBlob& world,
         InventorySaveBlob& inventories, SessionSaveBlob& session,
         HealthSaveBlob& health, StanceSaveBlob& stance) const;
+    bool load(const std::string& saveFileName, Player& player,
+        DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing,
+        TrackedActorSaveBlob& actors, WorldSaveBlob& world,
+        InventorySaveBlob& inventories, SessionSaveBlob& session,
+        HealthSaveBlob& health, StanceSaveBlob& stance,
+        TrackedMemorySaveBlob& memories) const;
     
     // Slot-based operations  
     bool saveToSlot(int slotNumber, const Player& player);
@@ -144,6 +156,12 @@ class SaveGameManager {
         const TrackedActorSaveBlob& actors, const WorldSaveBlob& world,
         const InventorySaveBlob& inventories, const SessionSaveBlob& session,
         const HealthSaveBlob& health, const StanceSaveBlob& stance);
+    bool saveToSlot(int slotNumber, const Player& player,
+        const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+        const TrackedActorSaveBlob& actors, const WorldSaveBlob& world,
+        const InventorySaveBlob& inventories, const SessionSaveBlob& session,
+        const HealthSaveBlob& health, const StanceSaveBlob& stance,
+        const TrackedMemorySaveBlob& memories);
     bool loadFromSlot(int slotNumber, Player& player) const;
     bool loadFromSlot(int slotNumber, Player& player,
         DiscoverySaveBlob& discovery) const;
@@ -173,6 +191,12 @@ class SaveGameManager {
         TrackedActorSaveBlob& actors, WorldSaveBlob& world,
         InventorySaveBlob& inventories, SessionSaveBlob& session,
         HealthSaveBlob& health, StanceSaveBlob& stance) const;
+    bool loadFromSlot(int slotNumber, Player& player,
+        DiscoverySaveBlob& discovery, PlayerStandingSaveBlob& standing,
+        TrackedActorSaveBlob& actors, WorldSaveBlob& world,
+        InventorySaveBlob& inventories, SessionSaveBlob& session,
+        HealthSaveBlob& health, StanceSaveBlob& stance,
+        TrackedMemorySaveBlob& memories) const;
     
     // File management
     bool deleteSave(const std::string& saveFileName) const;
@@ -198,7 +222,7 @@ class SaveGameManager {
 // Save file header - written at the beginning of each save file
 struct SaveGameHeader {
     char signature[9]{'F', 'O', 'R', 'G', 'E', 'S', 'A', 'V', 'E'}; // "FORGESAVE"
-    uint32_t version{9};                                              // Writer version; versions 1–8 still load
+    uint32_t version{10};                                             // Writer version; versions 1–9 still load
     time_t timestamp{0};                                              // Save timestamp
     uint32_t dataSize{0};                                            // Size of data section
 };
@@ -340,6 +364,61 @@ struct StanceSaveBlob {
     std::array<std::array<StanceRecoverySaveCell, 16>, 16> recovery{};
 };
 
+// Version-10 memory tail after the stance tail. Empty worldId is a shorter save.
+// SaveGameManager returns the blob; the caller restores it.
+// Wildlife do not write this tail. Later memory fields append by bumping
+// blockVersion. blockVersion 1 is the Slice 36 layout.
+enum class MemorySubjectKind : uint8_t {
+    None = 0,
+    Player = 1,
+    TrackedActor = 2
+};
+
+struct MemorySubjectSaveKey {
+    uint8_t kind{0};
+    uint32_t actorId{0};
+};
+
+struct MemoryEntrySaveRecord {
+    MemorySubjectSaveKey subject{};
+    Vector2D location{};
+    float timestamp{0.0f};
+    float value{0.0f};
+    uint8_t type{0};
+    uint8_t importance{0};
+    uint8_t flags{0};
+};
+
+struct TrackedMemorySaveRecord {
+    uint32_t actorId{0};
+    float aggression{0.0f};
+    float fear{0.0f};
+    float curiosity{0.0f};
+    float suspicion{0.0f};
+    float bravery{0.5f};
+    float personalityAggression{0.5f};
+    float composure{0.5f};
+    float loyalty{0.5f};
+    MemorySubjectSaveKey lastAttacker{};
+    MemorySubjectSaveKey lastTarget{};
+    float lastCombatTime{0.0f};
+    float totalDamageReceived{0.0f};
+    float totalDamageDealt{0.0f};
+    uint8_t combatEncounters{0};
+    uint16_t memoryCount{0};
+    uint8_t nextInlineSlot{0};
+    std::array<MemoryEntrySaveRecord, 6> memories{};
+    uint16_t locationCount{0};
+    std::array<Vector2D, 4> locationHistory{};
+    std::vector<MemoryEntrySaveRecord> overflow;
+};
+
+struct TrackedMemorySaveBlob {
+    std::string worldId;
+    uint32_t blockVersion{1};
+    std::vector<TrackedMemorySaveRecord> records;
+};
+
 // Metadata structure for save file information
 struct SaveGameData {
     std::string saveName{};       // Save file name
@@ -358,7 +437,7 @@ struct SaveGameData {
 
 #### `bool save(const std::string& saveFileName, const Player& player)`
 
-Saves player data to a custom-named file. Writes version 9 with an empty discovery blob, an empty standing blob, an empty actor blob, an empty world blob, an empty inventory blob, and empty session, health, and stance blobs.
+Saves player data to a custom-named file. Writes version 10 with an empty discovery blob, an empty standing blob, an empty actor blob, an empty world blob, an empty inventory blob, and empty session, health, stance, and memory blobs.
 
 **Parameters:**
 - `saveFileName`: Name of the save file (e.g., "my_save.dat")
@@ -378,7 +457,7 @@ if (saveManager.save("checkpoint1.dat", player)) {
 
 #### `bool load(const std::string& saveFileName, Player& player) const`
 
-Loads player data from a save file. A version-2 through version-9 discovery tail is read and discarded. A version-3 through version-9 standing tail is also read and discarded. A version-4 through version-9 actor tail is read and discarded. A version-6 through version-9 world tail is read and discarded. A version-7 through version-9 inventory tail is read and discarded. A version-8 or version-9 session, health, and stance tail is read and discarded.
+Loads player data from a save file. A version-2 through version-10 discovery tail is read and discarded. A version-3 through version-10 standing tail is also read and discarded. A version-4 through version-10 actor tail is read and discarded. A version-6 through version-10 world tail is read and discarded. A version-7 through version-10 inventory tail is read and discarded. A version-8 through version-10 session, health, and stance tail is read and discarded. A version-10 memory tail is read and discarded.
 
 **Parameters:**
 - `saveFileName`: Name of the save file to load
@@ -400,7 +479,7 @@ if (saveManager.load("checkpoint1.dat", player)) {
 
 #### `bool saveToSlot(int slotNumber, const Player& player)`
 
-Saves player data to a numbered slot. Writes version 9 with an empty discovery blob, an empty standing blob, an empty actor blob, an empty world blob, an empty inventory blob, and empty session, health, and stance blobs.
+Saves player data to a numbered slot. Writes version 10 with an empty discovery blob, an empty standing blob, an empty actor blob, an empty world blob, an empty inventory blob, and empty session, health, stance, and memory blobs.
 
 **Parameters:**
 - `slotNumber`: Slot number (must be >= 1)
@@ -423,7 +502,7 @@ if (saveManager.saveToSlot(5, player)) {
 
 #### `bool loadFromSlot(int slotNumber, Player& player)`
 
-Loads player data from a numbered slot. A version-2 through version-9 discovery tail is read and discarded. A version-3 through version-9 standing tail is also read and discarded. A version-4 through version-9 actor tail is read and discarded. A version-6 through version-9 world tail is read and discarded. A version-7 through version-9 inventory tail is read and discarded. A version-8 or version-9 session, health, and stance tail is read and discarded.
+Loads player data from a numbered slot. A version-2 through version-10 discovery tail is read and discarded. A version-3 through version-10 standing tail is also read and discarded. A version-4 through version-10 actor tail is read and discarded. A version-6 through version-10 world tail is read and discarded. A version-7 through version-10 inventory tail is read and discarded. A version-8 through version-10 session, health, and stance tail is read and discarded. A version-10 memory tail is read and discarded.
 
 **Parameters:**
 - `slotNumber`: Slot number to load from (must be >= 1)
@@ -711,15 +790,15 @@ Each save file follows this format:
 ├── Level ID: String (length-prefixed)
 │   ├── Length: uint32_t (4 bytes)
 │   └── Data: char[] (variable)
-├── Discovery tail (versions 2, 3, 4, 5, 6, 7, 8, and 9; absent in version 1)
+├── Discovery tail (versions 2, 3, 4, 5, 6, 7, 8, 9, and 10; absent in version 1)
 │   ├── World id: length-prefixed string
 │   ├── chunksX, chunksY: uint16_t each
 │   └── byteCount: uint32_t, then that many packed discovery bytes
-├── Standing tail (versions 3, 4, 5, 6, 7, 8, and 9; absent in versions 1 and 2)
+├── Standing tail (versions 3, 4, 5, 6, 7, 8, 9, and 10; absent in versions 1 and 2)
 │   ├── World id: length-prefixed string
 │   ├── scoreCount: uint8_t (must be 16)
 │   └── scores: int8_t[16]
-├── Actor tail (versions 4, 5, 6, 7, 8, and 9; absent in versions 1, 2, and 3)
+├── Actor tail (versions 4, 5, 6, 7, 8, 9, and 10; absent in versions 1, 2, and 3)
     ├── World id: length-prefixed string
     ├── recordCount: uint32_t (0..256)
     └── records[recordCount]:
@@ -727,9 +806,9 @@ Each save file follows this format:
         category uint8_t, typeId uint8_t, subtypeId uint8_t, faction uint8_t,
         posX float, posY float, relationScore int8_t, hasNeed uint8_t (0 or 1),
         needPressure float (written only when hasNeed == 1),
-        dead uint8_t (version 5, 6, 7, 8, and 9; always written; 0 or 1),
-        breedingCooldown float (version 9; finite and >= 0; versions <= 8 load 0)
-├── World tail (versions 6, 7, 8, and 9)
+        dead uint8_t (version 5, 6, 7, 8, 9, and 10; always written; 0 or 1),
+        breedingCooldown float (version 9 and 10; finite and >= 0; versions <= 8 load 0)
+├── World tail (versions 6, 7, 8, 9, and 10)
 │   ├── World id: length-prefixed string (empty = empty block)
 │   ├── blockVersion: uint32_t (writer 1; other values fail)
 │   ├── width, height, seed: int32_t
@@ -746,7 +825,7 @@ Each save file follows this format:
 │   └── herd records: typeId uint8, subtypeId uint8, posX float (finite), posY float (finite),
 │       relationScore int8, reserved uint8[16] (bytes 0..3 anonymous breeding cooldown;
 │       bytes 4..15 stay 0)
-├── Inventory tail (versions 7, 8, and 9)
+├── Inventory tail (versions 7, 8, 9, and 10)
 │   ├── World id: length-prefixed string (empty = shorter save)
 │   ├── blockVersion: uint32_t (writer 1; other values fail)
 │   ├── hasPlayer: uint8_t 0 or 1
@@ -756,7 +835,7 @@ Each save file follows this format:
 │   ├── recordCount: uint32_t (0..256)
 │   └── records[recordCount]: actorId uint32_t (never 0; unique),
 │         slotCount uint16_t (1..20), then the same slot layout
-├── Session tail (versions 8 and 9)
+├── Session tail (versions 8, 9, and 10)
 │   ├── World id: length-prefixed string (empty = shorter save)
 │   ├── blockVersion: uint32_t (writer 1; other values fail)
 │   ├── hour: float (finite, [0, 24))
@@ -764,7 +843,7 @@ Each save file follows this format:
 │   ├── totalGameSeconds: float (finite, >= 0)
 │   ├── season: uint8_t (0..3)
 │   └── weather: uint8_t (0..6; Custom fails)
-├── Health tail (versions 8 and 9)
+├── Health tail (versions 8, 9, and 10)
 │   ├── World id: length-prefixed string (empty = shorter save)
 │   ├── blockVersion: uint32_t (writer 1; other values fail)
 │   ├── hasPlayer: uint8_t 0 or 1
@@ -772,34 +851,50 @@ Each save file follows this format:
 │   ├── recordCount: uint32_t (0..256)
 │   └── records[recordCount]: actorId uint32_t (never 0; unique),
 │         health float (finite, > 0)
-└── Stance tail (versions 8 and 9)
+├── Stance tail (versions 8, 9, and 10)
+│   ├── World id: length-prefixed string (empty = shorter save)
+│   ├── blockVersion: uint32_t (writer 1; other values fail)
+│   ├── stanceCount: uint8_t (must be 16)
+│   ├── cells: uint8_t[16][16] (FactionStance 0..2; diagonal Allied)
+│   └── recovery[16][16]: lastDisturbGameTime float (finite),
+│         peaceActs uint8, armed uint8 0 or 1
+└── Memory tail (version 10)
     ├── World id: length-prefixed string (empty = shorter save)
     ├── blockVersion: uint32_t (writer 1; other values fail)
-    ├── stanceCount: uint8_t (must be 16)
-    ├── cells: uint8_t[16][16] (FactionStance 0..2; diagonal Allied)
-    └── recovery[16][16]: lastDisturbGameTime float (finite),
-          peaceActs uint8, armed uint8 0 or 1
+    ├── recordCount: uint32_t (0..256)
+    └── records[recordCount]: actorId uint32_t (never 0; unique),
+          aggression, fear, curiosity, suspicion float (finite, [0, 1]),
+          bravery, personalityAggression, composure, loyalty float (finite, [0, 1]),
+          lastAttacker, lastTarget: kind uint8 (0..2), actorId uint32
+            (`TrackedActor` requires nonzero actorId),
+          lastCombatTime, totalDamageReceived, totalDamageDealt float (finite),
+          combatEncounters uint8, memoryCount uint16, nextInlineSlot uint8 (0..5),
+          six inline entries: subject key, location Vector2D, timestamp float,
+            value float, type uint8 (`< MemoryType::COUNT`), importance uint8, flags uint8,
+          locationCount uint16 (0..4), four Vector2D locations,
+          overflowCount uint32 (0..50), then overflow entries with the same layout
 ```
 
 Slot order on disk is physical order, including empty holes.
 
-A discovery blob larger than 65536 bytes fails `save`. `byteCount` above 65536 fails the load. Writers emit `scoreCount` 16. A version-3, version-4, version-5, version-6, version-7, version-8, or version-9 load with `scoreCount != 16`, or a truncated standing tail, fails. Save rejects `recordCount > 256`, `id == 0`, `nameLength > 32`, `hasNeed` other than 0 or 1, `dead` other than 0 or 1, `breedingCooldown` that is not finite or `< 0`, or a duplicate id. Load fails on those same record faults, on `recordCount > 256`, on `category > 2`, or on a truncated actor tail. A version-5, version-6, version-7, version-8, or version-9 load fails when `dead` is not 0 or 1. A version-9 load fails when `breedingCooldown` is not finite or `< 0`. A version-4 actor record loads with `dead = 0`. Versions `<= 8` load actor `breedingCooldown` as 0. A version-4, version-5, version-6, version-7, version-8, or version-9 file with `recordCount == 0` loads. Versions 1, 2, 3, 4, 5, 6, 7, 8, and 9 load. Any other version fails before the player fields are applied. Save fails on a harvestable count above 65536, a scarce count above 4096, a herd count above 256, `harvestType >= COUNT`, a resource id length outside 1–64, or a remaining respawn that is negative or not finite. A non-empty world blob also fails `save` on `blockVersion != 1`, `herdRecordVersion != 1`, or width or height `<= 0`. A version-6, version-7, version-8, or version-9 load fails on those same count and field faults, on `blockVersion != 1`, `herdRecordVersion != 1`, `populate` other than 0 or 1, width or height `<= 0` when `worldId` is non-empty, a truncated world tail, or a non-finite generation, scarce-center, or herd-pose float. An empty world `worldId` is a valid shorter save. Save fails on inventory `recordCount > 256`, `actorId == 0`, duplicate `actorId`, `hasPlayer` other than 0 or 1, `slotCount` outside 1–20, occupied `resourceId` length outside 1–64, empty id with nonzero quantity, occupied id with quantity `<= 0`, or a non-empty inventory blob with `blockVersion != 1`. A version-7, version-8, or version-9 load fails on those same faults, on a truncated inventory tail, or on inventory `blockVersion != 1`. An empty inventory `worldId` is a valid shorter save. Save fails on a non-empty session blob with `blockVersion != 1`, hour outside `[0, 24)` or not finite, `day < 1`, total seconds negative or not finite, `season > 3`, or `weather > 6`. A version-8 or version-9 load fails on a truncated session tail or on session `blockVersion != 1`. When session `worldId` is non-empty, load also fails on those same session field faults. An empty session `worldId` skips hour, day, total, season, and weather validation. An empty session `worldId` writes `blockVersion` 1 and zeros. Save fails on health `recordCount > 256`, `actorId == 0`, duplicate `actorId`, `hasPlayer` other than 0 or 1, player or actor health that is not finite or `<= 0`, or a non-empty health blob with `blockVersion != 1`. A version-8 or version-9 load always validates the health tail, including when `worldId` is empty, and fails on those same health faults or a truncated health tail. Save fails on stance `stanceCount != 16`, a cell outside 0..2, a diagonal that is not Allied, a non-finite recovery time, `armed` other than 0 or 1, or a non-empty stance blob with `blockVersion != 1`. A version-8 or version-9 load fails on a truncated stance tail, stance `blockVersion != 1`, or `stanceCount != 16`. When stance `worldId` is non-empty, load also fails on those same stance field faults. An empty stance `worldId` skips cell, diagonal, recovery, and `armed` validation. Versions 1–9 load. Any other version fails before the player fields are applied. Load applies player fields only after the full slot is read, so a failed load leaves the pre-load player position. Callers honor the `false` return; a failed load may leave discovery, standing, actor, world, inventory, session, health, or stance out-parameters partially filled.
+A discovery blob larger than 65536 bytes fails `save`. `byteCount` above 65536 fails the load. Writers emit `scoreCount` 16. A version-3, version-4, version-5, version-6, version-7, version-8, version-9, or version-10 load with `scoreCount != 16`, or a truncated standing tail, fails. Save rejects `recordCount > 256`, `id == 0`, `nameLength > 32`, `hasNeed` other than 0 or 1, `dead` other than 0 or 1, `breedingCooldown` that is not finite or `< 0`, or a duplicate id. Load fails on those same record faults, on `recordCount > 256`, on `category > 2`, or on a truncated actor tail. A version-5, version-6, version-7, version-8, version-9, or version-10 load fails when `dead` is not 0 or 1. A version-9 or version-10 load fails when `breedingCooldown` is not finite or `< 0`. A version-4 actor record loads with `dead = 0`. Versions `<= 8` load actor `breedingCooldown` as 0. A version-4, version-5, version-6, version-7, version-8, version-9, or version-10 file with `recordCount == 0` loads. Versions 1, 2, 3, 4, 5, 6, 7, 8, 9, and 10 load. Any other version fails before the player fields are applied. Save fails on a harvestable count above 65536, a scarce count above 4096, a herd count above 256, `harvestType >= COUNT`, a resource id length outside 1–64, or a remaining respawn that is negative or not finite. A non-empty world blob also fails `save` on `blockVersion != 1`, `herdRecordVersion != 1`, or width or height `<= 0`. A version-6, version-7, version-8, version-9, or version-10 load fails on those same count and field faults, on `blockVersion != 1`, `herdRecordVersion != 1`, `populate` other than 0 or 1, width or height `<= 0` when `worldId` is non-empty, a truncated world tail, or a non-finite generation, scarce-center, or herd-pose float. An empty world `worldId` is a valid shorter save. Save fails on inventory `recordCount > 256`, `actorId == 0`, duplicate `actorId`, `hasPlayer` other than 0 or 1, `slotCount` outside 1–20, occupied `resourceId` length outside 1–64, empty id with nonzero quantity, occupied id with quantity `<= 0`, or a non-empty inventory blob with `blockVersion != 1`. A version-7, version-8, version-9, or version-10 load fails on those same faults, on a truncated inventory tail, or on inventory `blockVersion != 1`. An empty inventory `worldId` is a valid shorter save. Save fails on a non-empty session blob with `blockVersion != 1`, hour outside `[0, 24)` or not finite, `day < 1`, total seconds negative or not finite, `season > 3`, or `weather > 6`. A version-8, version-9, or version-10 load fails on a truncated session tail or on session `blockVersion != 1`. When session `worldId` is non-empty, load also fails on those same session field faults. An empty session `worldId` skips hour, day, total, season, and weather validation. An empty session `worldId` writes `blockVersion` 1 and zeros. Save fails on health `recordCount > 256`, `actorId == 0`, duplicate `actorId`, `hasPlayer` other than 0 or 1, player or actor health that is not finite or `<= 0`, or a non-empty health blob with `blockVersion != 1`. A version-8, version-9, or version-10 load always validates the health tail, including when `worldId` is empty, and fails on those same health faults or a truncated health tail. Save fails on stance `stanceCount != 16`, a cell outside 0..2, a diagonal that is not Allied, a non-finite recovery time, `armed` other than 0 or 1, or a non-empty stance blob with `blockVersion != 1`. A version-8, version-9, or version-10 load fails on a truncated stance tail, stance `blockVersion != 1`, or `stanceCount != 16`. When stance `worldId` is non-empty, load also fails on those same stance field faults. An empty stance `worldId` skips cell, diagonal, recovery, and `armed` validation. Save fails on a non-empty memory blob with `blockVersion != 1`, `recordCount > 256`, `actorId == 0`, duplicate `actorId`, an emotion or personality float outside `[0, 1]` or not finite, a non-finite combat time, damage total, timestamp, value, or location, `type >= COUNT`, subject `kind > 2`, `TrackedActor` with `actorId == 0`, `nextInlineSlot >= 6`, `locationCount > 4`, or overflow count `> 50`. A version-10 load always validates memory `blockVersion == 1`, including when `worldId` is empty, and fails on a truncated memory tail, `recordCount > 256`, overflow count `> 50`, a duplicate `actorId`, or those same record faults. An empty memory `worldId` writes `blockVersion` 1 and count 0. Versions 1–10 load. Any other version fails before the player fields are applied. Load applies player fields only after the full slot is read, so a failed load leaves the pre-load player position. Callers honor the `false` return; a failed load may leave discovery, standing, actor, world, inventory, session, health, stance, or memory out-parameters partially filled.
 
-| Version | Player | Discovery blob | Standing blob | Actor blob | World blob | Inventory blob | Session / health / stance |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | loads | empty | empty (`worldId` empty, scores 0) | empty (`worldId` empty, no records) | empty | empty | empty |
-| 2 | loads | required complete tail | empty | empty | empty | empty | empty |
-| 3 | loads | required complete tail | required complete tail | empty | empty | empty | empty |
-| 4 | loads | required complete tail | required complete tail | required complete actor tail; `dead` loads as 0 | empty | empty | empty |
-| 5 | loads | required complete tail | required complete tail | required complete actor tail with `dead` | empty | empty | empty |
-| 6 | loads | required complete tail | required complete tail | required complete actor tail with `dead` | required complete world tail | empty | empty |
-| 7 | loads | required complete tail | required complete tail | required complete actor tail with `dead` | required complete world tail | required complete inventory tail | empty |
-| 8 | loads | required complete tail | required complete tail | required complete actor tail with `dead`; `breedingCooldown` loads as 0 | required complete world tail | required complete inventory tail | required complete tails |
-| 9 | loads | required complete tail | required complete tail | required complete actor tail with `dead` and `breedingCooldown` | required complete world tail | required complete inventory tail | required complete tails |
+| Version | Player | Discovery blob | Standing blob | Actor blob | World blob | Inventory blob | Session / health / stance | Memory blob |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | loads | empty | empty (`worldId` empty, scores 0) | empty (`worldId` empty, no records) | empty | empty | empty | empty |
+| 2 | loads | required complete tail | empty | empty | empty | empty | empty | empty |
+| 3 | loads | required complete tail | required complete tail | empty | empty | empty | empty | empty |
+| 4 | loads | required complete tail | required complete tail | required complete actor tail; `dead` loads as 0 | empty | empty | empty | empty |
+| 5 | loads | required complete tail | required complete tail | required complete actor tail with `dead` | empty | empty | empty | empty |
+| 6 | loads | required complete tail | required complete tail | required complete actor tail with `dead` | required complete world tail | empty | empty | empty |
+| 7 | loads | required complete tail | required complete tail | required complete actor tail with `dead` | required complete world tail | required complete inventory tail | empty | empty |
+| 8 | loads | required complete tail | required complete tail | required complete actor tail with `dead`; `breedingCooldown` loads as 0 | required complete world tail | required complete inventory tail | required complete tails | empty |
+| 9 | loads | required complete tail | required complete tail | required complete actor tail with `dead` and `breedingCooldown` | required complete world tail | required complete inventory tail | required complete tails | empty |
+| 10 | loads | required complete tail | required complete tail | required complete actor tail with `dead` and `breedingCooldown` | required complete world tail | required complete inventory tail | required complete tails | required complete memory tail |
 
-The two-argument `save` and `saveToSlot` write version 9 with empty discovery, standing, actor, world, inventory, session, health, and stance blobs. The three-argument overloads write the discovery blob and empty later blobs. The four-argument overloads pass `PlayerStandingSaveBlob` through and write empty later blobs. The five-argument overloads pass `TrackedActorSaveBlob` through and write empty later blobs. The six-argument overloads pass `WorldSaveBlob` through and write empty later blobs. The seven-argument overloads pass `InventorySaveBlob` through and write empty session, health, and stance blobs. The eight-argument overloads pass `SessionSaveBlob` through. The nine-argument overloads pass `HealthSaveBlob` through. The ten-argument overloads pass `StanceSaveBlob` through. The two-argument `load` and `loadFromSlot` read a present discovery, standing, actor, world, inventory, session, health, or stance tail and discard it. The three-argument load overloads return discovery and discard later tails. The four-argument load overloads return discovery and standing and discard later tails. The five-argument load overloads return discovery, standing, and actors and discard later tails. The six-argument load overloads return discovery, standing, actors, and world and discard later tails. The seven-argument load overloads return inventory and discard version-8 and version-9 tails. The eight-argument load overloads return the session blob. The nine-argument load overloads return the health blob. The ten-argument load overloads return all eight blobs. Versions 1–3 return an empty actor blob. Versions 1–5 return an empty world blob. Versions 1–6 return an empty inventory blob. Versions 1–7 return empty session, health, and stance blobs. Version 4 actor records load with `dead = 0`. Versions `<= 8` load actor `breedingCooldown` as 0. `GamePlayState` is the production caller of the ten-argument `saveToSlot` and `loadFromSlot` overloads for slot `kCurrentPlaySlot`. Pause Save and Pause/Main Menu Load invoke that caller.
+The two-argument `save` and `saveToSlot` write version 10 with empty discovery, standing, actor, world, inventory, session, health, stance, and memory blobs. The three-argument overloads write the discovery blob and empty later blobs. The four-argument overloads pass `PlayerStandingSaveBlob` through and write empty later blobs. The five-argument overloads pass `TrackedActorSaveBlob` through and write empty later blobs. The six-argument overloads pass `WorldSaveBlob` through and write empty later blobs. The seven-argument overloads pass `InventorySaveBlob` through and write empty session, health, stance, and memory blobs. The eight-argument overloads pass `SessionSaveBlob` through. The nine-argument overloads pass `HealthSaveBlob` through. The ten-argument overloads pass `StanceSaveBlob` through and write an empty memory blob. The eleven-argument overloads pass `TrackedMemorySaveBlob` through. The two-argument `load` and `loadFromSlot` read a present discovery, standing, actor, world, inventory, session, health, stance, or memory tail and discard it. The three-argument load overloads return discovery and discard later tails. The four-argument load overloads return discovery and standing and discard later tails. The five-argument load overloads return discovery, standing, and actors and discard later tails. The six-argument load overloads return discovery, standing, actors, and world and discard later tails. The seven-argument load overloads return inventory and discard version-8, version-9, and version-10 tails. The eight-argument load overloads return the session blob. The nine-argument load overloads return the health blob. The ten-argument load overloads return the stance blob and discard the version-10 memory tail. The eleven-argument load overloads return all nine blobs. Versions 1–3 return an empty actor blob. Versions 1–5 return an empty world blob. Versions 1–6 return an empty inventory blob. Versions 1–7 return empty session, health, and stance blobs. Versions 1–9 return an empty memory blob. Version 4 actor records load with `dead = 0`. Versions `<= 8` load actor `breedingCooldown` as 0. `GamePlayState` is the production caller of the eleven-argument `saveToSlot` and `loadFromSlot` overloads for slot `kCurrentPlaySlot`. Pause Save and Pause/Main Menu Load invoke that caller.
 
-`SaveGameManager` returns blobs. It does not call `WorldManager`, `AIManager`, `EntityDataManager`, `GameTimeManager`, `WeatherController`, `CreatureNeed`, or `HarvestRespawn`. Applying discovery is `WorldData::restoreDiscovery` ([Minimap](../ui/Minimap.md)). Applying standing is `AIManager::restorePlayerFactionStanding` ([AIManager](../ai/AIManager.md)). Capture and restore of the actor blob are `VoidLight::captureTrackedActors` and `VoidLight::restoreTrackedActors` ([World Population](../world/WorldPopulation.md)). Harvest capture is `HarvestRespawn::copyDepletedSaveRecords` and `copyScarceAreas`. Harvest restore is `HarvestRespawn::restoreWorldHarvest`. Generation config capture is `WorldManager::copyGenerationConfig`. Herd capture and restore are `captureAnonymousHerds` and `restoreAnonymousHerds` ([World Population](../world/WorldPopulation.md)). Inventory capture and restore are `captureInventories`, `restoreTrackedInventories`, and `restorePlayerInventory` ([World Population](../world/WorldPopulation.md)). Health capture and restore are `captureHealth`, `restoreTrackedHealth`, and `restorePlayerHealth`. Clock restore is `GameTimeManager::restoreSessionClock`. Weather fact restore is `AIManager::setCurrentWeather` plus `EventManager::changeWeather`. Stance capture and restore are `AIManager::captureFactionStances` and `restoreFactionStances`. The actor, world, inventory, session, health, and stance blocks each carry their own `worldId`. Standing match stays on `PlayerStandingSaveBlob::worldId`. `extractSaveInfo` stops after the level id.
+`SaveGameManager` returns blobs. It does not call `WorldManager`, `AIManager`, `EntityDataManager`, `GameTimeManager`, `WeatherController`, `CreatureNeed`, `HarvestRespawn`, or `WorldPopulation`. Applying discovery is `WorldData::restoreDiscovery` ([Minimap](../ui/Minimap.md)). Applying standing is `AIManager::restorePlayerFactionStanding` ([AIManager](../ai/AIManager.md)). Capture and restore of the actor blob are `VoidLight::captureTrackedActors` and `VoidLight::restoreTrackedActors` ([World Population](../world/WorldPopulation.md)). Harvest capture is `HarvestRespawn::copyDepletedSaveRecords` and `copyScarceAreas`. Harvest restore is `HarvestRespawn::restoreWorldHarvest`. Generation config capture is `WorldManager::copyGenerationConfig`. Herd capture and restore are `captureAnonymousHerds` and `restoreAnonymousHerds` ([World Population](../world/WorldPopulation.md)). Inventory capture and restore are `captureInventories`, `restoreTrackedInventories`, and `restorePlayerInventory` ([World Population](../world/WorldPopulation.md)). Health capture and restore are `captureHealth`, `restoreTrackedHealth`, and `restorePlayerHealth`. Clock restore is `GameTimeManager::restoreSessionClock`. Weather fact restore is `AIManager::setCurrentWeather` plus `EventManager::changeWeather`. Stance capture and restore are `AIManager::captureFactionStances` and `restoreFactionStances`. Memory capture and restore are `VoidLight::captureTrackedMemories` and `VoidLight::restoreTrackedMemories` ([World Population](../world/WorldPopulation.md), [NPC Memory](../ai/NPCMemory.md)). The actor, world, inventory, session, health, stance, and memory blocks each carry their own `worldId`. Standing match stays on `PlayerStandingSaveBlob::worldId`. `extractSaveInfo` stops after the level id.
 
 ### Version Control
 
@@ -813,7 +908,8 @@ The save format includes version control for backward compatibility:
 - **Version 6**: Same player prefix and version-5 tails, then the world tail. Still loads. Inventory blob is empty.
 - **Version 7**: Same player prefix and version-6 tails, then the inventory tail. Still loads. Session, health, and stance blobs are empty.
 - **Version 8**: Same player prefix and version-7 tails, then the session, health, and stance tails. Still loads. Actor records load with `breedingCooldown = 0`.
-- **Version 9**: Current writer. Same player prefix and version-8 tails, then `float breedingCooldown` after `dead` on each actor record. Anonymous herd reserved bytes `0..3` hold cooldown remaining. `herdRecordVersion` stays 1. Shorter saves write empty later `worldId`s.
+- **Version 9**: Same player prefix and version-8 tails, then `float breedingCooldown` after `dead` on each actor record. Anonymous herd reserved bytes `0..3` hold cooldown remaining. `herdRecordVersion` stays 1. Still loads. Memory blob is empty.
+- **Version 10**: Current writer. Same player prefix and version-9 tails, then the memory tail after stance. `blockVersion` 1 is the Slice 36 layout. A later memory field appends by bumping `blockVersion`. Shorter saves write an empty memory `worldId`. Versions 1–9 load with an empty memory blob.
 - **Any other version**: Load fails before the player fields are applied. The header layout itself is unchanged.
 
 ### Data Serialization

@@ -14,7 +14,10 @@
 #include "managers/PathfinderManager.hpp"
 #include "entities/EntityHandle.hpp"
 #include "utils/Vector2D.hpp"
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <span>
 #include <vector>
 
 // Test tolerance for floating-point comparisons
@@ -799,6 +802,128 @@ BOOST_AUTO_TEST_CASE(TestModifyEmotionsRemainsUnscaledStorage) {
 
     BOOST_CHECK(approxEqual(cowardMem.emotions.fear, 0.2f));
     BOOST_CHECK(approxEqual(braveMem.emotions.fear, 0.2f));
+}
+
+BOOST_AUTO_TEST_CASE(TestRestoreMemoryDataWritesGiftFactsAndReboundPlayer) {
+    ActorIdentitySpec spec{};
+    spec.id = 7;
+    spec.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+    EntityHandle npc = edm->createNPCWithRaceClass(Vector2D(100.0f, 100.0f), "Human",
+        "Guard", Sex::Unknown, 0xFF, spec);
+    BOOST_REQUIRE(npc.isValid());
+    const size_t index = edm->getIndex(npc);
+    BOOST_REQUIRE_NE(index, SIZE_MAX);
+
+    EntityHandle player = edm->registerPlayer(1, Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(player.isValid());
+
+    EmotionalState emotions{};
+    emotions.aggression = 0.10f;
+    emotions.fear = 0.20f;
+    emotions.curiosity = 0.30f;
+    emotions.suspicion = 0.40f;
+    PersonalityTraits personality{};
+    personality.bravery = 0.55f;
+    personality.aggression = 0.55f;
+    personality.composure = 0.55f;
+    personality.loyalty = 0.55f;
+
+    std::array<MemoryEntry, 6> inlineMemories{};
+    inlineMemories[0].subject = player;
+    inlineMemories[0].value = 0.10f;
+    inlineMemories[0].type = MemoryType::Interaction;
+    inlineMemories[0].flags = MemoryEntry::FLAG_VALID;
+    std::array<Vector2D, 4> locations{};
+
+    edm->restoreMemoryData(index, emotions, personality, EntityHandle{}, EntityHandle{},
+        NPCMemoryData::NO_COMBAT_HISTORY, 0.0f, 0.0f, 0, inlineMemories, 1, 1, locations, 0,
+        std::span<const MemoryEntry>{});
+
+    const NPCMemoryData& restored = edm->getMemoryData(index);
+    BOOST_CHECK(restored.memories[0].isValid());
+    BOOST_CHECK(restored.memories[0].type == MemoryType::Interaction);
+    BOOST_CHECK(restored.memories[0].subject == player);
+    BOOST_CHECK_CLOSE(restored.memories[0].value, 0.10f, 0.001f);
+    BOOST_CHECK_CLOSE(restored.emotions.aggression, 0.10f, 0.001f);
+    BOOST_CHECK_CLOSE(restored.emotions.fear, 0.20f, 0.001f);
+    BOOST_CHECK_CLOSE(restored.emotions.curiosity, 0.30f, 0.001f);
+    BOOST_CHECK_CLOSE(restored.emotions.suspicion, 0.40f, 0.001f);
+    BOOST_CHECK_CLOSE(restored.personality.bravery, 0.55f, 0.001f);
+    BOOST_CHECK_CLOSE(restored.personality.aggression, 0.55f, 0.001f);
+    BOOST_CHECK_CLOSE(restored.personality.composure, 0.55f, 0.001f);
+    BOOST_CHECK_CLOSE(restored.personality.loyalty, 0.55f, 0.001f);
+
+    float expected = 0.0f;
+    expected -= 0.40f * 0.4f;
+    expected -= 0.20f * 0.3f;
+    expected -= 0.10f * 0.5f;
+    expected += 0.10f * 0.1f;
+    expected = std::clamp(expected, -1.0f, 1.0f);
+    BOOST_CHECK_CLOSE(Behaviors::getRelationshipLevel(npc, player), expected, 0.001f);
+    BOOST_CHECK_EQUAL(sizeof(NPCMemoryData), 448u);
+}
+
+BOOST_AUTO_TEST_CASE(TestRestoreMemoryDataWritesCombatAndFear) {
+    ActorIdentitySpec spec{};
+    spec.id = 7;
+    spec.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+    EntityHandle npc = edm->createNPCWithRaceClass(Vector2D(120.0f, 120.0f), "Human",
+        "Guard", Sex::Unknown, 0xFF, spec);
+    BOOST_REQUIRE(npc.isValid());
+    const size_t index = edm->getIndex(npc);
+    BOOST_REQUIRE_NE(index, SIZE_MAX);
+
+    EntityHandle player = edm->registerPlayer(1, Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(player.isValid());
+
+    EmotionalState emotions{};
+    emotions.fear = 0.45f;
+    PersonalityTraits personality{};
+    std::array<MemoryEntry, 6> inlineMemories{};
+    inlineMemories[0].subject = player;
+    inlineMemories[0].value = 12.0f;
+    inlineMemories[0].type = MemoryType::DamageReceived;
+    inlineMemories[0].flags = MemoryEntry::FLAG_VALID;
+    std::array<Vector2D, 4> locations{};
+
+    edm->restoreMemoryData(index, emotions, personality, player, EntityHandle{}, 1.5f,
+        12.0f, 0.0f, 1, inlineMemories, 1, 1, locations, 0, std::span<const MemoryEntry>{});
+
+    const NPCMemoryData& restored = edm->getMemoryData(index);
+    BOOST_CHECK_CLOSE(restored.emotions.fear, 0.45f, 0.001f);
+    BOOST_CHECK(restored.lastAttacker == player);
+    BOOST_CHECK_CLOSE(restored.totalDamageReceived, 12.0f, 0.001f);
+    BOOST_CHECK_CLOSE(restored.lastCombatTime, 1.5f, 0.001f);
+    BOOST_CHECK_EQUAL(restored.combatEncounters, 1);
+    BOOST_CHECK(restored.memories[0].isValid());
+    BOOST_CHECK(restored.memories[0].type == MemoryType::DamageReceived);
+    BOOST_CHECK(restored.memories[0].subject == player);
+}
+
+BOOST_AUTO_TEST_CASE(TestRestoreMemoryDataLeavesSelectorAndDecayAtFactory) {
+    ActorIdentitySpec spec{};
+    spec.id = 7;
+    spec.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+    EntityHandle npc = edm->createNPCWithRaceClass(Vector2D(140.0f, 140.0f), "Human",
+        "Guard", Sex::Unknown, 0xFF, spec);
+    BOOST_REQUIRE(npc.isValid());
+    const size_t index = edm->getIndex(npc);
+    BOOST_REQUIRE_NE(index, SIZE_MAX);
+
+    EmotionalState emotions{};
+    PersonalityTraits personality{};
+    std::array<MemoryEntry, 6> inlineMemories{};
+    std::array<Vector2D, 4> locations{};
+    edm->getMemoryData(index).selectorCooldown = 3.5f;
+    edm->getMemoryData(index).lastDecayTime = 2.25f;
+
+    edm->restoreMemoryData(index, emotions, personality, EntityHandle{}, EntityHandle{},
+        NPCMemoryData::NO_COMBAT_HISTORY, 0.0f, 0.0f, 0, inlineMemories, 0, 0, locations, 0,
+        std::span<const MemoryEntry>{});
+
+    const NPCMemoryData& restored = edm->getMemoryData(index);
+    BOOST_CHECK_EQUAL(restored.selectorCooldown, 0.0f);
+    BOOST_CHECK_EQUAL(restored.lastDecayTime, 0.0f);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

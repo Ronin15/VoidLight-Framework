@@ -4745,6 +4745,74 @@ void EntityDataManager::clearMemoryData(size_t index) {
     data.clear();
 }
 
+void EntityDataManager::restoreMemoryData(size_t index, const EmotionalState& emotions,
+    const PersonalityTraits& personality, EntityHandle lastAttacker,
+    EntityHandle lastTarget, float lastCombatTime, float totalDamageReceived,
+    float totalDamageDealt, uint8_t combatEncounters,
+    const std::array<MemoryEntry, 6>& inlineMemories, uint16_t,
+    uint8_t nextInlineSlot, const std::array<Vector2D, 4>& locationHistory,
+    uint16_t locationCount, std::span<const MemoryEntry> overflow) {
+    if (index >= m_memoryData.size()) {
+        return;
+    }
+    if (!hasMemoryData(index)) {
+        initMemoryData(index);
+    }
+
+    auto& data = m_memoryData[index];
+    data.emotions = emotions;
+    data.personality = personality;
+    data.lastAttacker = lastAttacker;
+    data.lastTarget = lastTarget;
+    data.lastCombatTime = lastCombatTime;
+    data.totalDamageReceived = totalDamageReceived;
+    data.totalDamageDealt = totalDamageDealt;
+    data.combatEncounters = combatEncounters;
+    data.selectorCooldown = 0.0f;
+    data.lastDecayTime = 0.0f;
+
+    const uint8_t inlineSlot = nextInlineSlot < NPCMemoryData::INLINE_MEMORY_COUNT
+        ? nextInlineSlot
+        : static_cast<uint8_t>(nextInlineSlot % NPCMemoryData::INLINE_MEMORY_COUNT);
+    data.nextInlineSlot = inlineSlot;
+
+    uint16_t inlineValidCount = 0;
+    for (size_t i = 0; i < NPCMemoryData::INLINE_MEMORY_COUNT; ++i) {
+        data.memories[i] = inlineMemories[i];
+        if (data.memories[i].isValid()) {
+            ++inlineValidCount;
+        }
+    }
+
+    const uint16_t clampedLocations = locationCount > NPCMemoryData::INLINE_LOCATION_COUNT
+        ? static_cast<uint16_t>(NPCMemoryData::INLINE_LOCATION_COUNT)
+        : locationCount;
+    data.locationCount = clampedLocations;
+    for (size_t i = 0; i < NPCMemoryData::INLINE_LOCATION_COUNT; ++i) {
+        data.locationHistory[i] = i < clampedLocations ? locationHistory[i] : Vector2D{};
+    }
+
+    if (data.hasOverflow()) {
+        m_memoryOverflow.removeAllFor(static_cast<uint32_t>(index));
+        data.flags &= static_cast<uint8_t>(~NPCMemoryData::FLAG_HAS_OVERFLOW);
+    }
+
+    const size_t overflowCount = std::min(overflow.size(),
+        MemoryOverflow::MAX_OVERFLOW_MEMORIES);
+    if (overflowCount > 0) {
+        auto& sidecar = m_memoryOverflow.apply(static_cast<uint32_t>(index));
+        sidecar.extraMemories.assign(overflow.begin(), overflow.begin() + overflowCount);
+        sidecar.trimToMax();
+        data.flags |= NPCMemoryData::FLAG_HAS_OVERFLOW;
+        data.memoryCount = static_cast<uint16_t>(
+            inlineValidCount + sidecar.extraMemories.size());
+    } else {
+        data.memoryCount = inlineValidCount;
+    }
+
+    data.setValid(true);
+}
+
 // Thread Safety Note: Combat recording is EventManager::commitPreparedCombatEvent
 // on the main thread. If addMemory is used from a worker, each index must be
 // owned by one thread.

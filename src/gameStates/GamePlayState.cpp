@@ -194,6 +194,8 @@ bool GamePlayState::enter() {
             VoidLight::restorePlayerHealth(m_savedHealth, mp_Player->getHandle());
             AIManager::Instance().restorePlayerFactionStanding(mp_Player->getHandle(),
                 m_savedStanding.worldId, m_savedStanding.scores, liveWorldId);
+            VoidLight::restoreTrackedMemories(m_savedMemories, liveWorldId,
+                mp_Player->getHandle());
         }
 
         // Initialize camera (world already loaded)
@@ -367,7 +369,7 @@ void GamePlayState::update(float deltaTime) {
             const bool loaded = SaveGameManager::Instance().loadFromSlot(
                 SaveGameManager::kCurrentPlaySlot, reader, m_savedDiscovery,
                 m_savedStanding, m_savedActors, m_savedWorld, m_savedInventories,
-                m_savedSession, m_savedHealth, m_savedStance);
+                m_savedSession, m_savedHealth, m_savedStance, m_savedMemories);
             if (!loaded) {
                 reader.clean();
                 requestNewGame();
@@ -540,10 +542,12 @@ bool GamePlayState::saveCurrentSlot() {
         static_cast<uint8_t>(AIManager::Instance().getCurrentWeather());
     VoidLight::captureHealth(worldId, m_savedHealth);
     AIManager::Instance().captureFactionStances(worldId, m_savedStance);
+    VoidLight::captureTrackedMemories(worldId, m_savedMemories);
 
     return SaveGameManager::Instance().saveToSlot(SaveGameManager::kCurrentPlaySlot,
         *mp_Player, m_savedDiscovery, m_savedStanding, m_savedActors, m_savedWorld,
-        m_savedInventories, m_savedSession, m_savedHealth, m_savedStance);
+        m_savedInventories, m_savedSession, m_savedHealth, m_savedStance,
+        m_savedMemories);
 }
 
 void GamePlayState::requestSavedLoad() {
