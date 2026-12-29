@@ -342,6 +342,9 @@ public:
     // current WorldData, same as getTileCopyAt / getWorldBounds.
     [[nodiscard]] bool isWorldPopulated(const std::string& worldId) const;
     [[nodiscard]] size_t getPopulatedNpcCount(const std::string& worldId) const;
+    // Main thread. False if worldId is missing, handle is invalid, or the
+    // registry is already at the 256 populate cap. Else appends the handle.
+    [[nodiscard]] bool appendPopulatedNpc(const std::string& worldId, EntityHandle handle);
     [[nodiscard]] std::vector<VoidLight::SettlementRecord> getSettlements() const;
     // Main thread. Fills `out` under the world lock. Clears `out` first.
     void copySettlements(std::vector<VoidLight::SettlementRecord>& out) const;

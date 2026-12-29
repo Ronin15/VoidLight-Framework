@@ -67,7 +67,7 @@ struct EntityHotData {
 static_assert(sizeof(EntityHotData) == 64, "One cache line");
 ```
 
-Handle generation is tracked in `m_generations`, not in the hot cache line. Transient knockback is stored in `SparseSidecar<KnockbackData>` so only entities currently under knockback occupy dense state. Player-only faction standing is `SparseSidecar<PlayerFactionStanding>` (16 B, 16 int8 scores). Per-creature wildlife player score is `SparseSidecar<PlayerCreatureRelation>` (1 B, one `int8_t`). `NPCMemoryData` stays 448 B. Standing dies with the player slot and is not cleared by `AIManager::resetFactionStances()`. Creature scores die with the creature slot.
+Handle generation is tracked in `m_generations`, not in the hot cache line. Transient knockback is stored in `SparseSidecar<KnockbackData>` so only entities currently under knockback occupy dense state. Player-only faction standing is `SparseSidecar<PlayerFactionStanding>` (16 B, 16 int8 scores). Per-creature wildlife player score is `SparseSidecar<PlayerCreatureRelation>` (1 B, one `int8_t`). Breeding cooldown is `SparseSidecar<BreedingCooldownData>` (`float remaining`). `NPCMemoryData` stays 448 B. Standing dies with the player slot and is not cleared by `AIManager::resetFactionStances()`. Creature scores die with the creature slot.
 
 ### TransformData (32 bytes)
 
@@ -200,7 +200,7 @@ EntityHandle createStaticBody(const Vector2D& position, float halfWidth, float h
 EntityHandle createTrigger(const Vector2D& position, float halfWidth, float halfHeight, TriggerTag tag, TriggerType type);
 ```
 
-`createMonster` stores `monster_types.json` `defaultFaction` (`kMonsterFactionId`, 14) unless `factionOverride != 0xFF` (`src/managers/EntityDataManager.cpp:1040`). `createAnimal` stores `animal_roles.json` `defaultFaction` (`kAnimalFactionId`, 15) the same way (`:1150`). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:801`, `:884`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:5378`, `:5602`). If `monster_types.json` fails to load, the hardcoded Goblin, Skeleton, Slime, and Dragon rows use `kMonsterFactionId` (`:5398-5410`). If `animal_roles.json` fails to load, Pup, Adult, and Alpha use `kAnimalFactionId` (`:5619-5628`). The factories do not force the id. Kind stays `EntityKind::NPC`; `CreatureCategory` is `Monster` or `Animal`. `MonsterTypeInfo::hostileToPlayer` defaults true; a missing JSON key loads as true (`:5379`). `SpeciesInfo::predator` defaults false; a missing JSON key loads as false (`:5538`). `MonsterTypeInfo::hunts` defaults false; a missing JSON key loads as false (`:5380`). Fallback monster rows pass `true` (`:5398-5410`) and omit `hunts`. The factories auto-register JSON `suggestedBehavior` and store identity only when the caller passes one (`:973-974`, `:1083-1084`, `:1193-1194`). They do not seed the player score, inspect `predator` or `hunts`, or decide significance.
+`createMonster` stores `monster_types.json` `defaultFaction` (`kMonsterFactionId`, 14) unless `factionOverride != 0xFF` (`src/managers/EntityDataManager.cpp:1113`). `createAnimal` stores `animal_roles.json` `defaultFaction` (`kAnimalFactionId`, 15) the same way (`:1223`). `MonsterTypeInfo::defaultFaction` and `AnimalRoleInfo::defaultFaction` initialize to those constants (`include/managers/EntityDataTypes.hpp:810`, `:907`). A missing key uses the same constant (`src/managers/EntityDataManager.cpp:5480`, `:5705`). If `monster_types.json` fails to load, the hardcoded Goblin, Skeleton, Slime, and Dragon rows use `kMonsterFactionId` (`:5500-5514`). If `animal_roles.json` fails to load, Pup, Adult, and Alpha use `kAnimalFactionId` (`:5722-5732`). The factories do not force the id. Kind stays `EntityKind::NPC`; `CreatureCategory` is `Monster` or `Animal`. `MonsterTypeInfo::hostileToPlayer` defaults true; a missing JSON key loads as true (`:5481`). `SpeciesInfo::predator` defaults false; a missing JSON key loads as false (`:5640`). `MonsterTypeInfo::hunts` defaults false; a missing JSON key loads as false (`:5482`). Fallback monster rows pass `true` (`:5500-5514`) and omit `hunts`. The factories auto-register JSON `suggestedBehavior` and store identity only when the caller passes one (`:1046-1048`, `:1156-1158`, `:1266-1268`). They do not seed the player score, inspect `predator` or `hunts`, or decide significance.
 
 ```cpp
 // Entity destruction
@@ -336,6 +336,18 @@ void setNpcNeedPressure(size_t edmIndex, float pressure);  // clamps to [0, 1]
 SparseSidecar<NpcNeedData>& npcNeedSidecar() noexcept;
 ```
 
+### Breeding Cooldown Sidecar
+
+```cpp
+BreedingCooldownData& ensureBreedingCooldown(size_t edmIndex);
+void removeBreedingCooldown(size_t edmIndex);
+bool hasBreedingCooldown(size_t edmIndex) const noexcept;
+float getBreedingCooldownRemaining(size_t edmIndex) const noexcept;  // 0 when absent
+SparseSidecar<BreedingCooldownData>& breedingCooldownSidecar() noexcept;
+```
+
+Storage only. `BreedingCooldownData` is one `float remaining` (`include/managers/EntityDataTypes.hpp:128-130`). Present means this entity is cooling. Absent means clear. Eligibility, duration, tick, and restore policy live in `Behaviors::` (`docs/ai/Breeding.md`). The sidecar grows with `m_hotData`, `removeAllFor` on slot free, and resets on `prepareForStateTransition()` / `clean()` through `clearAllEntityStorage` (`src/managers/EntityDataManager.cpp:483-488`, `:588`, `:640`, `:679`, `:720`, `:746`). Slot reuse starts with no entry.
+
 ### Actor Identity Sidecar
 
 ```cpp
@@ -356,7 +368,7 @@ store assigns `m_nextActorId` (starts at 1). A nonzero id is stored for
 restore paths. Significance `1` is tracked (`isTrackedActor`). Significance
 other than 1 and a live duplicate id are rejected. A nonzero restore id is
 stored and advances `m_nextActorId` to at least `assignedId + 1`
-(`src/managers/EntityDataManager.cpp:3837-3852`). Slice 20 saves tracked
+(`src/managers/EntityDataManager.cpp:3987-4002`). Slice 20 saves tracked
 identity in the version-5 and later actor tail; capture reads this sidecar, and
 restore passes the saved spec into the factories
 ([World Population](../world/WorldPopulation.md),
@@ -517,7 +529,11 @@ Storage only. `PlayerCreatureRelation` is one `int8_t score` (`include/managers/
 
 ### Animal-role season storage (Slice 32)
 
-`AnimalRoleInfo` stores authored `hasSeasonRow` and `seasonHomeOffset[4]` (Spring=0 .. Winter=3). A missing `"seasonHome"` object leaves `hasSeasonRow` false. A present object sets `hasSeasonRow`. Missing season keys leave that slot `(0,0)`. The animal-role JSON loader writes those slots (`src/managers/EntityDataManager.cpp:112-137`, `:5603`). Fallback Pup, Adult, and Alpha rows leave `hasSeasonRow` false (`:5619-5628`). EDM does not pick a herd home. Herd home and wander bias live in `Behaviors::` (`docs/ai/SeasonHerd.md`).
+`AnimalRoleInfo` stores authored `hasSeasonRow` and `seasonHomeOffset[4]` (Spring=0 .. Winter=3). A missing `"seasonHome"` object leaves `hasSeasonRow` false. A present object sets `hasSeasonRow`. Missing season keys leave that slot `(0,0)`. The animal-role JSON loader writes those slots (`src/managers/EntityDataManager.cpp:201-226`, `:5729`). Fallback Pup, Adult, and Alpha rows leave `hasSeasonRow` false (`:5745-5755`). EDM does not pick a herd home. Herd home and wander bias live in `Behaviors::` (`docs/ai/SeasonHerd.md`).
+
+### Species breeding storage (Slice 34)
+
+`SpeciesInfo` stores authored `hasBreedingRow`, parent role names, pup role, pair radius, cooldown seconds, pups-per-birth, optional season mask, and optional fed max (`include/managers/EntityDataTypes.hpp:873-884`). A missing `"breeding"` object leaves `hasBreedingRow` false. The species JSON loader writes those fields (`src/managers/EntityDataManager.cpp:128-198`, `:5664`). It uses `VoidLight::isFiniteFloat` on authored breeding numbers: `pairRadius` finite and `> 0` else `512`; `cooldownSeconds` finite and `>= 0` else `180`; `pupsPerBirth` in `1..255` else `1`; `fedPressureMax` finite then clamped to `[0, 1]`, with a missing or non-finite key leaving `hasBreedingFedMax` false. Fallback species rows leave `hasBreedingRow` false (`:5677-5696`). EDM does not decide eligibility, fed, cooldown, or birth. Breeding policy lives in `Behaviors::` (`docs/ai/Breeding.md`).
 
 ### NPC Collision Grouping
 

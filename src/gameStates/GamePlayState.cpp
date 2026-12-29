@@ -98,8 +98,10 @@ bool GamePlayState::enter() {
 
     // World is loaded - proceed with normal initialization
     GAMEPLAY_INFO("World already loaded - initializing gameplay");
+    m_breedingCadenceAccum = 0.0f;
 
     const std::string liveWorldId = worldMgr.getCurrentWorldId();
+    m_breedingWorldId = liveWorldId;
     if (savedLoad) {
         const bool discoveryRestored = worldMgr.restoreDiscovery(
             m_savedDiscovery.worldId,
@@ -491,6 +493,17 @@ void GamePlayState::update(float deltaTime) {
         ui.update(deltaTime);
     }
 
+    if (WorldManager::Instance().isInitialized() && WorldManager::Instance().hasActiveWorld() &&
+        !m_breedingWorldId.empty()) {
+        if (WorldManager::Instance().isWorldPopulated(m_breedingWorldId)) {
+            m_breedingCadenceAccum += deltaTime;
+            while (m_breedingCadenceAccum >= 1.0f) {
+                m_breedingCadenceAccum -= 1.0f;
+                VoidLight::tickBreeding(m_breedingWorldId, 1.0f);
+            }
+        }
+    }
+
     // Inventory display is refreshed by InventoryController on resource changes.
 }
 
@@ -542,6 +555,9 @@ void GamePlayState::requestNewGame() {
 }
 
 bool GamePlayState::exit() {
+    m_breedingCadenceAccum = 0.0f;
+    m_breedingWorldId.clear();
+
     // Cache manager references for better performance
     AIManager& aiMgr = AIManager::Instance();
     BackgroundSimulationManager& bgSimMgr = BackgroundSimulationManager::Instance();

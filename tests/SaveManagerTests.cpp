@@ -13,6 +13,7 @@
 #include "world/HarvestType.hpp"
 #include "world/WorldData.hpp"
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -91,6 +92,10 @@ struct TestFixture {
             std::filesystem::remove("tests/test_data/game_saves/slice29_trunc.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice29_badblock.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice29_badweather.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice34_v9.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice34_v8.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice34_cooldown.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice34_herd.dat");
         } catch (...) {}
 
         EntityDataManager::Instance().clean();
@@ -2045,6 +2050,50 @@ void writeVersion8SessionTail(const std::string& fileName, const Player& player,
     stampSaveHeader(file, 8, dataStart);
 }
 
+void writeVersion8CompleteSlot(const std::string& fileName, const Player& player,
+    const DiscoverySaveBlob& discovery, const PlayerStandingSaveBlob& standing,
+    const TrackedActorSaveBlob& actors, const WorldSaveBlob& world,
+    const InventorySaveBlob& inventories, const SessionSaveBlob& session) {
+    writeVersion8SessionTail(fileName, player, discovery, standing, actors, world,
+        inventories, session, false);
+    const std::string fullPath = "tests/test_data/game_saves/" + fileName;
+    std::ofstream file(fullPath, std::ios::binary | std::ios::in | std::ios::out);
+    BOOST_REQUIRE(file.is_open());
+    file.seekp(0, std::ios::end);
+    const std::streampos dataStart = static_cast<std::streamoff>(sizeof(SaveGameHeader));
+    BinarySerial::Writer writer(file);
+    const std::string emptyWorldId;
+    BOOST_REQUIRE(writer.writeString(emptyWorldId));
+    const uint32_t healthBlockVersion = 1;
+    const uint8_t healthHasPlayer = 0;
+    BOOST_REQUIRE(writer.write(healthBlockVersion));
+    BOOST_REQUIRE(writer.write(healthHasPlayer));
+    const uint32_t healthRecordCount = 0;
+    BOOST_REQUIRE(writer.write(healthRecordCount));
+    BOOST_REQUIRE(writer.writeString(emptyWorldId));
+    const uint32_t stanceBlockVersion = 1;
+    const uint8_t stanceCount = 16;
+    BOOST_REQUIRE(writer.write(stanceBlockVersion));
+    BOOST_REQUIRE(writer.write(stanceCount));
+    for (uint8_t fromFaction = 0; fromFaction < 16; ++fromFaction) {
+        for (uint8_t towardFaction = 0; towardFaction < 16; ++towardFaction) {
+            const uint8_t cell = 0;
+            BOOST_REQUIRE(writer.write(cell));
+        }
+    }
+    for (uint8_t fromFaction = 0; fromFaction < 16; ++fromFaction) {
+        for (uint8_t towardFaction = 0; towardFaction < 16; ++towardFaction) {
+            const float lastDisturb = 0.0f;
+            const uint8_t peaceActs = 0;
+            const uint8_t armed = 0;
+            BOOST_REQUIRE(writer.write(lastDisturb));
+            BOOST_REQUIRE(writer.write(peaceActs));
+            BOOST_REQUIRE(writer.write(armed));
+        }
+    }
+    stampSaveHeader(file, 8, dataStart);
+}
+
 BOOST_AUTO_TEST_CASE(TestVersion8SaveLoadRoundTripsSessionHealthStance) {
     prepareSlice8SaveManager();
     auto& saves = SaveGameManager::Instance();
@@ -2356,4 +2405,153 @@ BOOST_AUTO_TEST_CASE(TestVersion8BadWeatherFailsLoad) {
 
 BOOST_AUTO_TEST_CASE(TestCurrentPlaySlotIsOne) {
     BOOST_CHECK_EQUAL(SaveGameManager::kCurrentPlaySlot, 1);
+}
+
+BOOST_AUTO_TEST_CASE(TestWriterVersionIsNine) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice34_v9.dat", player));
+
+    std::ifstream file("tests/test_data/game_saves/slice34_v9.dat", std::ios::binary);
+    BOOST_REQUIRE(file.is_open());
+    SaveGameHeader header{};
+    file.read(reinterpret_cast<char*>(&header), sizeof(SaveGameHeader));
+    BOOST_REQUIRE(file.good());
+    BOOST_CHECK_EQUAL(header.version, 9u);
+}
+
+BOOST_AUTO_TEST_CASE(TestVersion8SlotLoadsWithCooldownZero) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    TrackedActorSaveRecord wolf{};
+    wolf.id = 7;
+    wolf.category = static_cast<uint8_t>(CreatureCategory::Animal);
+    wolf.breedingCooldown = 42.5f;
+    actors.records.push_back(wolf);
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.herdRecordVersion = 1;
+    InventorySaveBlob inventories;
+    inventories.worldId = "generated_99";
+    inventories.blockVersion = 1;
+    SessionSaveBlob session;
+    session.worldId = "generated_99";
+    session.blockVersion = 1;
+    session.hour = 8.0f;
+    session.day = 1;
+    session.totalGameSeconds = 0.0f;
+    session.season = 0;
+    session.weather = 0;
+
+    Player source;
+    source.setPosition(Vector2D(15.0f, 25.0f));
+    writeVersion8CompleteSlot("slice34_v8.dat", source, discovery, standing, actors, world,
+        inventories, session);
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    InventorySaveBlob loadedInventories;
+    SessionSaveBlob loadedSession;
+    BOOST_REQUIRE(saves.load("slice34_v8.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld, loadedInventories, loadedSession));
+    BOOST_REQUIRE_EQUAL(loadedActors.records.size(), 1u);
+    BOOST_CHECK_CLOSE(loadedActors.records[0].breedingCooldown, 0.0f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(TestTrackedActorCooldownRoundTrips) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    TrackedActorSaveRecord wolf{};
+    wolf.id = 7;
+    wolf.category = static_cast<uint8_t>(CreatureCategory::Animal);
+    wolf.breedingCooldown = 42.5f;
+    actors.records.push_back(wolf);
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice34_cooldown.dat", player, discovery, standing, actors));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    BOOST_REQUIRE(saves.load("slice34_cooldown.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors));
+    BOOST_REQUIRE_EQUAL(loadedActors.records.size(), 1u);
+    BOOST_CHECK_CLOSE(loadedActors.records[0].breedingCooldown, 42.5f, 0.001f);
+}
+
+BOOST_AUTO_TEST_CASE(TestAnonymousHerdReservedCooldownRoundTrips) {
+    prepareSlice8SaveManager();
+    auto& saves = SaveGameManager::Instance();
+
+    DiscoverySaveBlob discovery;
+    discovery.worldId = "generated_99";
+    PlayerStandingSaveBlob standing;
+    standing.worldId = "generated_99";
+    TrackedActorSaveBlob actors;
+    actors.worldId = "generated_99";
+    WorldSaveBlob world;
+    world.worldId = "generated_99";
+    world.blockVersion = 1;
+    world.config.width = 32;
+    world.config.height = 32;
+    world.config.seed = 99;
+    world.herdRecordVersion = 1;
+    AnonymousHerdSaveRecord herd{};
+    herd.typeId = 2;
+    herd.subtypeId = 1;
+    herd.posX = 64.0f;
+    herd.posY = 96.0f;
+    const uint32_t bits = std::bit_cast<uint32_t>(12.0f);
+    herd.reserved[0] = static_cast<uint8_t>(bits & 0xFFu);
+    herd.reserved[1] = static_cast<uint8_t>((bits >> 8) & 0xFFu);
+    herd.reserved[2] = static_cast<uint8_t>((bits >> 16) & 0xFFu);
+    herd.reserved[3] = static_cast<uint8_t>((bits >> 24) & 0xFFu);
+    world.herds.push_back(herd);
+
+    Player player;
+    player.setPosition(Vector2D(40.0f, 72.0f));
+    BOOST_REQUIRE(saves.save("slice34_herd.dat", player, discovery, standing, actors, world));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    BOOST_REQUIRE(saves.load("slice34_herd.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld));
+    BOOST_REQUIRE_EQUAL(loadedWorld.herds.size(), 1u);
+    const uint32_t loadedBits = static_cast<uint32_t>(loadedWorld.herds[0].reserved[0]) |
+        (static_cast<uint32_t>(loadedWorld.herds[0].reserved[1]) << 8) |
+        (static_cast<uint32_t>(loadedWorld.herds[0].reserved[2]) << 16) |
+        (static_cast<uint32_t>(loadedWorld.herds[0].reserved[3]) << 24);
+    BOOST_CHECK_CLOSE(std::bit_cast<float>(loadedBits), 12.0f, 0.001f);
+    for (size_t i = 4; i < loadedWorld.herds[0].reserved.size(); ++i) {
+        BOOST_CHECK_EQUAL(loadedWorld.herds[0].reserved[i], 0);
+    }
 }

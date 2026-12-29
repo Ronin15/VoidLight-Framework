@@ -31,6 +31,7 @@ the SDL3_GPU rendering path.
 - [Behavior Execution Pipeline](ai/BehaviorExecutionPipeline.md)
 - [Behavior Modes](ai/BehaviorModes.md)
 - [SeasonHerd](ai/SeasonHerd.md)
+- [Breeding](ai/Breeding.md)
 - [Behavior Quick Reference](ai/BehaviorQuickReference.md)
 - [NPC Memory](ai/NPCMemory.md)
 - [Pathfinding System](ai/PathfindingSystem.md)

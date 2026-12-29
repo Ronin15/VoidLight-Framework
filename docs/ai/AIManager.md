@@ -211,7 +211,7 @@ Workers never read standing or the creature score. `publishCoarseFrameCaches()` 
 
 A persistent `EventTypeId::Weather` handler (also registered in `init()`, not from `GamePlayState`) stores only the last weather type; weather params (intensity, visibility) are not read, because the weather rows already encode visibility. Default until the first event is Clear. `getCurrentWeather` reads that fact. `setCurrentWeather` writes it and does not emit. Restore writes the fact, then re-emits Weather through `EventManager::changeWeather`. `prepareForStateTransition()` and `clean()` reset cached weather and the snapshot to identity (`period` Day). `clearHarvestableSnapshot()`, which those paths already call, also clears shelter walkables, resets the walkable version to `UINT64_MAX`, resets published weather to Clear, and resets published season to Spring. The handler stays registered across transitions and is removed only in `clean()`.
 
-`init()` requires `PathfinderManager`, `CollisionManager`, and `EntityDataManager` to be initialized. After `registerDefaultBehaviors()`, it calls `Behaviors::rebuildRoleScheduleTables()`, then `Behaviors::rebuildKinFollowRoleTables()`, then `Behaviors::rebuildSeasonHerdRoleTables()`. Production `GameEngine::init` waits for those three managers before queuing `AIManager::init`.
+`init()` requires `PathfinderManager`, `CollisionManager`, and `EntityDataManager` to be initialized. After `registerDefaultBehaviors()`, it calls `Behaviors::rebuildRoleScheduleTables()`, then `Behaviors::rebuildKinFollowRoleTables()`, then `Behaviors::rebuildSeasonHerdRoleTables()`, then `Behaviors::rebuildBreedingSpeciesTables()`. Production `GameEngine::init` waits for those three managers before queuing `AIManager::init`.
 
 Combine is `combineEnvironmentScales(TimePeriod, WeatherType)`: `timeScale * weatherScale`, each output clamped to `[0.25, 1.5]`. There is no visibility multiply (Slice 6R WP5). `Custom` weather uses Clear scales. Tables live in `src/ai/EnvironmentModifiers.cpp`.
 
@@ -357,5 +357,6 @@ Call `prepareForStateTransition()` before tearing down AI-heavy states. This pre
 - [Behavior Execution Pipeline](BehaviorExecutionPipeline.md)
 - [Behavior Modes](BehaviorModes.md)
 - [SeasonHerd](SeasonHerd.md)
+- [Breeding](Breeding.md)
 - [Behavior Quick Reference](BehaviorQuickReference.md)
 - [NPC Memory](NPCMemory.md)

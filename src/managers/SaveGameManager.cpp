@@ -46,7 +46,7 @@ constexpr uint8_t STANCE_TABLE_SIZE = 16;
 constexpr uint8_t MAX_WEATHER_TYPE = 6;
 constexpr uint8_t MAX_SEASON_VALUE = 3;
 constexpr uint8_t MAX_FACTION_STANCE = 2;
-constexpr uint32_t SAVE_WRITER_VERSION = 8;
+constexpr uint32_t SAVE_WRITER_VERSION = 9;
 
 [[nodiscard]] bool inventorySlotIsValid(const InventorySlotSaveRecord& slot) {
     if (slot.resourceId.empty()) {
@@ -401,6 +401,12 @@ bool SaveGameManager::save(const std::string& saveFileName,
                 file.close();
                 return false;
             }
+            if (!VoidLight::isFiniteFloat(record.breedingCooldown) ||
+                record.breedingCooldown < 0.0f) {
+                SAVEGAME_ERROR("Actor breeding cooldown must be finite and >= 0");
+                file.close();
+                return false;
+            }
             if (!seenIds.insert(record.id).second) {
                 SAVEGAME_ERROR(std::format("Duplicate actor id {}", record.id));
                 file.close();
@@ -449,6 +455,11 @@ bool SaveGameManager::save(const std::string& saveFileName,
             }
             if (!writer.write(record.dead)) {
                 SAVEGAME_ERROR("Failed to write actor dead bit");
+                file.close();
+                return false;
+            }
+            if (!writer.write(record.breedingCooldown)) {
+                SAVEGAME_ERROR("Failed to write actor breeding cooldown");
                 file.close();
                 return false;
             }
@@ -1209,6 +1220,21 @@ bool SaveGameManager::load(const std::string& saveFileName,
                     }
                 } else {
                     record.dead = 0;
+                }
+                if (header.version >= 9) {
+                    if (!reader.read(record.breedingCooldown)) {
+                        SAVEGAME_ERROR("Error reading actor breeding cooldown");
+                        file.close();
+                        return false;
+                    }
+                    if (!VoidLight::isFiniteFloat(record.breedingCooldown) ||
+                        record.breedingCooldown < 0.0f) {
+                        SAVEGAME_ERROR("Actor breeding cooldown must be finite and >= 0");
+                        file.close();
+                        return false;
+                    }
+                } else {
+                    record.breedingCooldown = 0.0f;
                 }
                 if (!seenIds.insert(record.id).second) {
                     SAVEGAME_ERROR(std::format("Duplicate actor id {}", record.id));

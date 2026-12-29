@@ -20,7 +20,14 @@
         "speed": 80
       },
       "sizeMultiplier": 0.8,
-      "predator": true
+      "predator": true,
+      "breeding": {
+        "parentRoles": ["Adult", "Alpha"],
+        "pupRole": "Pup",
+        "pairRadius": 512,
+        "cooldownSeconds": 180,
+        "pupsPerBirth": 1
+      }
     },
     {
       "id": "Bear",
@@ -42,7 +49,14 @@
         "speed": 120
       },
       "sizeMultiplier": 1.4,
-      "predator": true
+      "predator": true,
+      "breeding": {
+        "parentRoles": ["Adult", "Alpha"],
+        "pupRole": "Pup",
+        "pairRadius": 512,
+        "cooldownSeconds": 180,
+        "pupsPerBirth": 1
+      }
     },
     {
       "id": "Deer",
@@ -64,7 +78,15 @@
         "speed": 60
       },
       "sizeMultiplier": 0.9,
-      "predator": false
+      "predator": false,
+      "breeding": {
+        "parentRoles": ["Adult", "Alpha"],
+        "pupRole": "Pup",
+        "pairRadius": 512,
+        "cooldownSeconds": 180,
+        "pupsPerBirth": 1,
+        "seasons": ["Spring"]
+      }
     },
     {
       "id": "Rabbit",

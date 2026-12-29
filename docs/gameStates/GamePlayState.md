@@ -29,6 +29,8 @@ world sets `m_needsMainMenu` in `enter()` and `update()` then
 
 When the world is ready, `enter()`:
 
+- resets the breeding cadence accumulator and caches the live `worldId`
+  on `m_breedingWorldId` (`src/gameStates/GamePlayState.cpp:101-104`)
 - resumes global managers
 - on a saved load, restores discovery, harvest, tracked actors, tracked
   health, tracked inventories, and herds, then
@@ -83,6 +85,21 @@ and the action HUD through `HudController::setVisible()`. The state does not
 enumerate `hud_*` widget ids. Each update feeds `HarvestController` progress
 into `HudController::setHarvestProgress()`.
 
+## Update cadence
+
+`GamePlayState::update` advances `GameTimeManager` first
+(`src/gameStates/GamePlayState.cpp:420`). After UI, when WorldManager is
+initialized, a world is active, the cached breeding `worldId` is non-empty,
+and that world is populated, it accumulates unscaled `deltaTime`. Every
+`1.0` of that accumulator it subtracts `1.0` and calls
+`VoidLight::tickBreeding` with the cached id (`:496-503`). The play frame
+does not call `getCurrentWorldId()`. Pause stacks `PauseState`, and
+`GameStateManager::update` runs only the top state, so the accumulator
+does not advance while paused. `pause()` and `resume()` leave the cache
+and accumulator alone. `exit()` clears both (`:558-559`). Birth stays on
+this main-thread seat. It does not run in the AI worker batch or the BSM
+coarse batch.
+
 ## Controller Ownership
 
 `GamePlayState` registers:
@@ -118,7 +135,8 @@ valid player/UI references.
 
 ## Cleanup
 
-Full exit and loading transitions both unregister state-owned handlers before
+Full exit and loading transitions both clear the breeding cadence
+accumulator and cached world id, then unregister state-owned handlers before
 manager transition cleanup. AI-heavy cleanup follows the project manager order:
 
 1. AI
@@ -152,3 +170,5 @@ the world-ready `enter()` does not loop back into Loading.
 - [InventoryController](../controllers/InventoryController.md)
 - [HudController](../controllers/HudController.md)
 - [GPU Rendering](../gpu/GPURendering.md)
+- [Breeding](../ai/Breeding.md)
+- [World Population](../world/WorldPopulation.md)

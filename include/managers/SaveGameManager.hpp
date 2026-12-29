@@ -18,10 +18,10 @@ class Player;
 class Vector2D;
 
 // SaveGame header structure - used at the beginning of save files.
-// Layout is unchanged. Writers emit version 8; versions 1–7 remain readable.
+// Layout is unchanged. Writers emit version 9; versions 1–8 remain readable.
 struct SaveGameHeader {
     char signature[9]{'F', 'O', 'R', 'G', 'E', 'S', 'A', 'V', 'E'}; // File signature "FORGESAVE"
-    uint32_t version{8}; // Save format version
+    uint32_t version{9}; // Save format version
     time_t timestamp{0}; // Save timestamp
     uint32_t dataSize{0}; // Size of data section
 };
@@ -42,9 +42,10 @@ struct PlayerStandingSaveBlob {
     std::array<int8_t, 16> scores{};
 };
 
-// Version-4/5 actor tail after standing. Empty worldId is a shorter save.
+// Version-4/5/9 actor tail after standing. Empty worldId is a shorter save.
 // SaveGameManager returns the blob; the caller restores it.
 // Version 5 appends dead after needPressure. Version 4 loads with dead = 0.
+// Version 9 appends breedingCooldown after dead. Versions <= 8 load with 0.
 struct TrackedActorSaveRecord {
     uint32_t id{0};
     uint8_t nameLength{0};
@@ -59,6 +60,7 @@ struct TrackedActorSaveRecord {
     uint8_t hasNeed{0};
     float needPressure{0.0f};
     uint8_t dead{0};
+    float breedingCooldown{0.0f};
 };
 
 struct TrackedActorSaveBlob {

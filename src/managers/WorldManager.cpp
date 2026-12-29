@@ -661,6 +661,22 @@ size_t WorldManager::getPopulatedNpcCount(const std::string& worldId) const {
     return it->second.size();
 }
 
+bool WorldManager::appendPopulatedNpc(const std::string& worldId, EntityHandle handle) {
+    std::unique_lock<std::shared_mutex> lock(m_worldMutex);
+    auto it = m_populatedNpcsByWorldId.find(worldId);
+    if (it == m_populatedNpcsByWorldId.end()) {
+        return false;
+    }
+    if (!handle.isValid() || EntityDataManager::Instance().getIndex(handle) == SIZE_MAX) {
+        return false;
+    }
+    if (it->second.size() >= VoidLight::WorldPopulation::MAX_POPULATED_NPCS_PER_WORLD) {
+        return false;
+    }
+    it->second.push_back(handle);
+    return true;
+}
+
 std::vector<VoidLight::SettlementRecord> WorldManager::getSettlements() const {
     std::shared_lock<std::shared_mutex> lock(m_worldMutex);
     if (!m_currentWorld) {

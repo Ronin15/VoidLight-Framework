@@ -6,6 +6,7 @@
 #include "managers/AIManager.hpp"
 #include "ai/AICommandBus.hpp"
 #include "ai/BehaviorExecutors.hpp"
+#include "ai/Breeding.hpp"
 #include "ai/KinFollow.hpp"
 #include "ai/RoleSchedule.hpp"
 #include "ai/SeasonHerd.hpp"
@@ -316,6 +317,7 @@ bool AIManager::init() {
         Behaviors::rebuildRoleScheduleTables();
         Behaviors::rebuildKinFollowRoleTables();
         Behaviors::rebuildSeasonHerdRoleTables();
+        Behaviors::rebuildBreedingSpeciesTables();
 
         AI_INFO("AIManager initialized successfully");
         return true;

@@ -8,6 +8,7 @@
 
 #include "ai/BehaviorConfig.hpp"
 #include "ai/BehaviorExecutors.hpp"
+#include "ai/Breeding.hpp"
 #include "ai/FactionStance.hpp"
 #include "controllers/social/SocialController.hpp"
 #include "core/ThreadSystem.hpp"
@@ -39,7 +40,9 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace VoidLight;
@@ -140,6 +143,7 @@ struct WorldPopulationFixture {
             std::filesystem::remove("tests/test_data/game_saves/slice28_stock.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice29_wolf.dat");
             std::filesystem::remove("tests/test_data/game_saves/slice29_older.dat");
+            std::filesystem::remove("tests/test_data/game_saves/slice34_anon.dat");
         } catch (...) {}
         WorldManager::Instance().clean();
         WorldResourceManager::Instance().clean();
@@ -2924,6 +2928,373 @@ BOOST_AUTO_TEST_CASE(TestRestorePlayerHealthWritesSavedValue) {
     health.playerHealth = 50.0f;
     restorePlayerHealth(health, player.getHandle());
     BOOST_CHECK_CLOSE(player.getHealth(), 50.0f, 0.001f);
+}
+
+namespace {
+
+void loadEmptyPopulatedWorld(int seed) {
+    auto& worldMgr = WorldManager::Instance();
+    if (worldMgr.hasActiveWorld()) {
+        worldMgr.unloadWorld();
+        EntityDataManager::Instance().processDestructionQueue();
+    }
+    WorldGenerationConfig config = makePopulatedWorldConfig(seed);
+    config.populate = false;
+    BOOST_REQUIRE(worldMgr.loadNewWorld(config));
+}
+
+void registerHandles(std::span<const EntityHandle> handles) {
+    WorldManager::Instance().populateWorldEntities(handles, true);
+}
+
+[[nodiscard]] size_t countLiveSpecies(std::string_view speciesName) {
+    auto& edm = EntityDataManager::Instance();
+    size_t count = 0;
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category != CreatureCategory::Animal) {
+            continue;
+        }
+        const SpeciesInfo* species = edm.getSpeciesInfoById(npc.typeId);
+        if (species != nullptr && species->name == speciesName) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+[[nodiscard]] EntityHandle findLivePup(std::string_view speciesName) {
+    auto& edm = EntityDataManager::Instance();
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category != CreatureCategory::Animal) {
+            continue;
+        }
+        const size_t idx = edm.getIndex(npc.handle);
+        if (idx == SIZE_MAX) {
+            continue;
+        }
+        const CharacterData& character = edm.getCharacterDataByIndex(idx);
+        const SpeciesInfo* species = edm.getSpeciesInfoById(character.typeId);
+        if (species != nullptr && species->name == speciesName &&
+            edm.getAnimalRoleName(character.subtypeId) == "Pup") {
+            return npc.handle;
+        }
+    }
+    return {};
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(TestFedAdultPairBirthsPupAndBinds) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    loadEmptyPopulatedWorld(34001);
+
+    const EntityHandle adultA = edm.createAnimal(Vector2D(400.0f, 400.0f), "Deer", "Adult");
+    const EntityHandle adultB = edm.createAnimal(Vector2D(460.0f, 400.0f), "Deer", "Adult");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    const EntityHandle seed[] = {adultA, adultB};
+    registerHandles(seed);
+
+    const size_t before = countLiveSpecies("Deer");
+    tickBreeding(worldMgr.getCurrentWorldId(), 1.0f);
+    BOOST_CHECK_EQUAL(countLiveSpecies("Deer"), before + 1);
+
+    const EntityHandle pup = findLivePup("Deer");
+    BOOST_REQUIRE(pup.isValid());
+    const size_t pupIdx = edm.getIndex(pup);
+    BOOST_REQUIRE_NE(pupIdx, SIZE_MAX);
+    BOOST_CHECK_EQUAL(edm.getAnimalRoleName(edm.getCharacterDataByIndex(pupIdx).subtypeId), "Pup");
+    BOOST_CHECK_EQUAL(edm.getCharacterDataByIndex(pupIdx).homeRole,
+        static_cast<uint8_t>(BehaviorType::Follow));
+    const EntityHandle leader = edm.getMemoryData(pupIdx).lastTarget;
+    BOOST_CHECK(leader == adultA || leader == adultB);
+    BOOST_CHECK_CLOSE(Behaviors::breedingCooldownRemaining(edm.getIndex(adultA)), 180.0f, 0.001f);
+    BOOST_CHECK_CLOSE(Behaviors::breedingCooldownRemaining(edm.getIndex(adultB)), 180.0f, 0.001f);
+
+    worldMgr.unloadWorld();
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestSpeciesWithNoBreedingRowDoesNotBirth) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    loadEmptyPopulatedWorld(34002);
+
+    const EntityHandle adultA = edm.createAnimal(Vector2D(400.0f, 400.0f), "Rabbit", "Adult");
+    const EntityHandle adultB = edm.createAnimal(Vector2D(460.0f, 400.0f), "Rabbit", "Adult");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    const EntityHandle seed[] = {adultA, adultB};
+    registerHandles(seed);
+
+    const size_t before = countLiveSpecies("Rabbit");
+    tickBreeding(worldMgr.getCurrentWorldId(), 1.0f);
+    BOOST_CHECK_EQUAL(countLiveSpecies("Rabbit"), before);
+    BOOST_CHECK(!findLivePup("Rabbit").isValid());
+
+    worldMgr.unloadWorld();
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestCapRefusesBirth) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    loadEmptyPopulatedWorld(34003);
+
+    std::vector<EntityHandle> handles;
+    handles.reserve(WorldPopulation::MAX_POPULATED_NPCS_PER_WORLD);
+    for (uint32_t i = 0; i < WorldPopulation::MAX_POPULATED_NPCS_PER_WORLD - 2; ++i) {
+        const EntityHandle rabbit = edm.createAnimal(
+            Vector2D(200.0f + static_cast<float>(i), 200.0f), "Rabbit", "Adult");
+        BOOST_REQUIRE(rabbit.isValid());
+        handles.push_back(rabbit);
+    }
+    const EntityHandle adultA = edm.createAnimal(Vector2D(400.0f, 400.0f), "Deer", "Adult");
+    const EntityHandle adultB = edm.createAnimal(Vector2D(460.0f, 400.0f), "Deer", "Adult");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    handles.push_back(adultA);
+    handles.push_back(adultB);
+    registerHandles(handles);
+
+    BOOST_REQUIRE_EQUAL(worldMgr.getPopulatedNpcCount(worldMgr.getCurrentWorldId()),
+        WorldPopulation::MAX_POPULATED_NPCS_PER_WORLD);
+    tickBreeding(worldMgr.getCurrentWorldId(), 1.0f);
+    BOOST_CHECK_EQUAL(worldMgr.getPopulatedNpcCount(worldMgr.getCurrentWorldId()),
+        WorldPopulation::MAX_POPULATED_NPCS_PER_WORLD);
+    BOOST_CHECK(!findLivePup("Deer").isValid());
+
+    worldMgr.unloadWorld();
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestHungryPredatorDoesNotBirth) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    loadEmptyPopulatedWorld(34004);
+
+    const EntityHandle adultA = VoidLight::spawnAnimal(Vector2D(400.0f, 400.0f), "Wolf", "Adult");
+    const EntityHandle adultB = VoidLight::spawnAnimal(Vector2D(460.0f, 400.0f), "Wolf", "Adult");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    const size_t idxA = edm.getIndex(adultA);
+    const size_t idxB = edm.getIndex(adultB);
+    BOOST_REQUIRE(edm.hasNpcNeed(idxA));
+    BOOST_REQUIRE(edm.hasNpcNeed(idxB));
+    edm.setNpcNeedPressure(idxA, 0.7f);
+    edm.setNpcNeedPressure(idxB, 0.7f);
+    const EntityHandle seed[] = {adultA, adultB};
+    registerHandles(seed);
+
+    tickBreeding(worldMgr.getCurrentWorldId(), 1.0f);
+    BOOST_CHECK(!findLivePup("Wolf").isValid());
+
+    edm.setNpcNeedPressure(idxA, 0.69f);
+    edm.setNpcNeedPressure(idxB, 0.69f);
+    tickBreeding(worldMgr.getCurrentWorldId(), 1.0f);
+    const EntityHandle pup = findLivePup("Wolf");
+    BOOST_REQUIRE(pup.isValid());
+    BOOST_CHECK(edm.isTrackedActor(edm.getIndex(pup)));
+
+    worldMgr.unloadWorld();
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestAnonymousDeerPupStaysAnonymousAndCapturesOnHerd) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    auto& saves = SaveGameManager::Instance();
+    loadEmptyPopulatedWorld(34005);
+
+    const EntityHandle adultA = edm.createAnimal(Vector2D(400.0f, 400.0f), "Deer", "Adult");
+    const EntityHandle adultB = edm.createAnimal(Vector2D(460.0f, 400.0f), "Deer", "Adult");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    const EntityHandle seed[] = {adultA, adultB};
+    registerHandles(seed);
+
+    tickBreeding(worldMgr.getCurrentWorldId(), 1.0f);
+    const EntityHandle pup = findLivePup("Deer");
+    BOOST_REQUIRE(pup.isValid());
+    BOOST_CHECK(!edm.hasActorIdentity(edm.getIndex(pup)));
+
+    WorldSaveBlob captured;
+    captureAnonymousHerds(worldMgr.getCurrentWorldId(), captured);
+    bool sawPupRow = false;
+    uint8_t pupSubtype = 0;
+    for (uint32_t id = 0; id < 256; ++id) {
+        if (edm.getAnimalRoleName(id) == "Pup") {
+            pupSubtype = static_cast<uint8_t>(id);
+            break;
+        }
+    }
+    for (const AnonymousHerdSaveRecord& record : captured.herds) {
+        if (record.subtypeId == pupSubtype) {
+            sawPupRow = true;
+        }
+    }
+    BOOST_REQUIRE(sawPupRow);
+
+    Player player;
+    DiscoverySaveBlob discovery;
+    fillDiscoveryBlob(discovery);
+    PlayerStandingSaveBlob standing;
+    fillStandingBlob(standing, player.getHandle());
+    TrackedActorSaveBlob actors;
+    captureTrackedActors(worldMgr.getCurrentWorldId(), actors);
+    WorldSaveBlob world;
+    fillWorldSaveBlob(world);
+    BOOST_REQUIRE(saves.save("slice34_anon.dat", player, discovery, standing, actors, world));
+
+    worldMgr.unloadWorld();
+    edm.processDestructionQueue();
+
+    WorldGenerationConfig savedConfig = world.config;
+    BOOST_REQUIRE(worldMgr.loadWorld(savedConfig));
+
+    Player loaded;
+    DiscoverySaveBlob loadedDiscovery;
+    PlayerStandingSaveBlob loadedStanding;
+    TrackedActorSaveBlob loadedActors;
+    WorldSaveBlob loadedWorld;
+    BOOST_REQUIRE(saves.load("slice34_anon.dat", loaded, loadedDiscovery, loadedStanding,
+        loadedActors, loadedWorld));
+    std::vector<EntityHandle> handles;
+    matchingWorldRestore(loadedWorld, loadedActors, InventorySaveBlob{}, handles);
+
+    const EntityHandle restoredPup = findLivePup("Deer");
+    BOOST_REQUIRE(restoredPup.isValid());
+    BOOST_CHECK(!edm.hasActorIdentity(edm.getIndex(restoredPup)));
+    BOOST_CHECK_EQUAL(countLiveSpecies("Deer"), 3u);
+
+    bool coolingParent = false;
+    for (const auto& npc : collectNpcs()) {
+        if (npc.category != CreatureCategory::Animal) {
+            continue;
+        }
+        const size_t idx = edm.getIndex(npc.handle);
+        if (edm.getAnimalRoleName(edm.getCharacterDataByIndex(idx).subtypeId) != "Adult") {
+            continue;
+        }
+        if (Behaviors::breedingCooldownRemaining(idx) > 0.0f) {
+            coolingParent = true;
+            BOOST_CHECK_CLOSE(Behaviors::breedingCooldownRemaining(idx), 180.0f, 0.001f);
+        }
+    }
+    BOOST_CHECK(coolingParent);
+
+    worldMgr.unloadWorld();
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestTrackedWolfBirthWritesTrackedPup) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    loadEmptyPopulatedWorld(34006);
+
+    const EntityHandle adultA = VoidLight::spawnAnimal(Vector2D(400.0f, 400.0f), "Wolf", "Adult");
+    const EntityHandle adultB = VoidLight::spawnAnimal(Vector2D(460.0f, 400.0f), "Wolf", "Adult");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    BOOST_REQUIRE(edm.isTrackedActor(edm.getIndex(adultA)));
+    BOOST_REQUIRE(edm.isTrackedActor(edm.getIndex(adultB)));
+    const uint32_t idA = edm.getActorIdentity(edm.getIndex(adultA))->id;
+    const uint32_t idB = edm.getActorIdentity(edm.getIndex(adultB))->id;
+    const EntityHandle seed[] = {adultA, adultB};
+    registerHandles(seed);
+
+    tickBreeding(worldMgr.getCurrentWorldId(), 1.0f);
+    const EntityHandle pup = findLivePup("Wolf");
+    BOOST_REQUIRE(pup.isValid());
+    const size_t pupIdx = edm.getIndex(pup);
+    BOOST_REQUIRE(edm.hasActorIdentity(pupIdx));
+    const ActorIdentity* identity = edm.getActorIdentity(pupIdx);
+    BOOST_REQUIRE(identity != nullptr);
+    BOOST_CHECK_EQUAL(identity->significance, ActorIdentity::SIGNIFICANCE_TRACKED);
+    BOOST_CHECK_NE(identity->id, 0u);
+    BOOST_CHECK_NE(identity->id, idA);
+    BOOST_CHECK_NE(identity->id, idB);
+
+    worldMgr.unloadWorld();
+    edm.processDestructionQueue();
+    BOOST_CHECK_EQUAL(edm.getIndex(pup), SIZE_MAX);
+}
+
+BOOST_AUTO_TEST_CASE(TestBirthAppendsPopulateRegistry) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    loadEmptyPopulatedWorld(34007);
+
+    const EntityHandle adultA = edm.createAnimal(Vector2D(400.0f, 400.0f), "Deer", "Adult");
+    const EntityHandle adultB = edm.createAnimal(Vector2D(460.0f, 400.0f), "Deer", "Adult");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    const EntityHandle seed[] = {adultA, adultB};
+    registerHandles(seed);
+
+    const std::string worldId = worldMgr.getCurrentWorldId();
+    const size_t before = worldMgr.getPopulatedNpcCount(worldId);
+    tickBreeding(worldId, 1.0f);
+    BOOST_CHECK_EQUAL(worldMgr.getPopulatedNpcCount(worldId), before + 1);
+    const EntityHandle pup = findLivePup("Deer");
+    BOOST_REQUIRE(pup.isValid());
+
+    worldMgr.clearPopulatedNpcs(worldId);
+    edm.processDestructionQueue();
+    BOOST_CHECK_EQUAL(edm.getIndex(pup), SIZE_MAX);
+
+    worldMgr.unloadWorld();
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestCoolingParentDoesNotPair) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    loadEmptyPopulatedWorld(34008);
+
+    const EntityHandle adultA = edm.createAnimal(Vector2D(400.0f, 400.0f), "Deer", "Adult");
+    const EntityHandle adultB = edm.createAnimal(Vector2D(460.0f, 400.0f), "Deer", "Adult");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    const EntityHandle seed[] = {adultA, adultB};
+    registerHandles(seed);
+
+    tickBreeding(worldMgr.getCurrentWorldId(), 1.0f);
+    BOOST_REQUIRE(findLivePup("Deer").isValid());
+    const size_t afterFirst = countLiveSpecies("Deer");
+    tickBreeding(worldMgr.getCurrentWorldId(), 1.0f);
+    BOOST_CHECK_EQUAL(countLiveSpecies("Deer"), afterFirst);
+
+    worldMgr.unloadWorld();
+    edm.processDestructionQueue();
+}
+
+BOOST_AUTO_TEST_CASE(TestZeroHzAnonymousHerdBirthDoesNotWake) {
+    auto& worldMgr = WorldManager::Instance();
+    auto& edm = EntityDataManager::Instance();
+    loadEmptyPopulatedWorld(34009);
+
+    const EntityHandle adultA = edm.createAnimal(Vector2D(2400.0f, 2400.0f), "Deer", "Adult");
+    const EntityHandle adultB = edm.createAnimal(Vector2D(2460.0f, 2400.0f), "Deer", "Adult");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    BOOST_REQUIRE(!edm.hasActorIdentity(edm.getIndex(adultA)));
+    BOOST_REQUIRE(!edm.hasActorIdentity(edm.getIndex(adultB)));
+    edm.setSimulationTier(adultA, SimulationTier::Hibernated);
+    edm.setSimulationTier(adultB, SimulationTier::Hibernated);
+    const EntityHandle seed[] = {adultA, adultB};
+    registerHandles(seed);
+
+    tickBreeding(worldMgr.getCurrentWorldId(), 1.0f);
+    const EntityHandle pup = findLivePup("Deer");
+    BOOST_REQUIRE(pup.isValid());
+    BOOST_CHECK(!edm.hasActorIdentity(edm.getIndex(pup)));
+    BOOST_CHECK(edm.getHotDataByIndex(edm.getIndex(adultA)).tier == SimulationTier::Hibernated);
+    BOOST_CHECK(edm.getHotDataByIndex(edm.getIndex(adultB)).tier == SimulationTier::Hibernated);
+
+    worldMgr.unloadWorld();
+    edm.processDestructionQueue();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

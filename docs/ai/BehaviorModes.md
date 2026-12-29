@@ -155,6 +155,7 @@ EDM stores `NpcNeedData` in a `SparseSidecar` (pressure, retry cooldown, leash h
 - **Active Follow:** after the combat/fear preamble, `executeFollow` calls `bindKinFollow` when `lastTarget` is missing or dead, before the Follow `updateInterval` throttle. The near band then uses the existing Follow executor.
 - **Coarse Follow:** `tryCoarseKinFollowGoal` repairs the leader, then writes `leaderPos - normalize(leaderPos - pupPos) * followDistance` (Follow default 100). Inside `followDistance`, the goal is the pup’s current position. `BackgroundSimulationManager` `integrateToward` that point and does not request a path. No leader: velocity zero. A non-eligible Follow on the coarse step also returns false and holds velocity at zero.
 - **Save:** `lastTarget` is runtime memory. Capture omits Follow targets. Restore recreates the animal; factory `suggestedBehavior` Follow; spawn bind recomputes the leader. Populate still spawns Adult only.
+- **Birth:** each pup created by `VoidLight::tickBreeding` uses that same `createAnimal` → `assignBehavior` → `bindKinFollow(..., true)` path. Breeding does not copy bind radius, leader test, or Wander fallback ([Breeding](Breeding.md)). Anonymous Hibernated pups stay unbound until a KinFollow clock.
 
 ## Seasonal herds
 

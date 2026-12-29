@@ -109,6 +109,95 @@ void loadClassSchedule(const JsonValue& classJson, ClassInfo& info) {
     readWeather("Custom", 7);
 }
 
+[[nodiscard]] uint8_t breedingSeasonBit(std::string_view seasonName) {
+    if (seasonName == "Spring") {
+        return 1;
+    }
+    if (seasonName == "Summer") {
+        return 2;
+    }
+    if (seasonName == "Fall") {
+        return 4;
+    }
+    if (seasonName == "Winter") {
+        return 8;
+    }
+    return 0;
+}
+
+void loadSpeciesBreedingRow(const JsonValue& speciesJson, SpeciesInfo& info) {
+    if (!speciesJson.hasKey("breeding") || !speciesJson["breeding"].isObject()) {
+        return;
+    }
+    const JsonValue& breeding = speciesJson["breeding"];
+    info.hasBreedingRow = true;
+    info.breedingPupRole = "Pup";
+    info.breedingPairRadius = 512.0f;
+    info.breedingCooldownSeconds = 180.0f;
+    info.breedingPupsPerBirth = 1;
+    info.breedingParentRoles = {"Adult", "Alpha"};
+
+    if (breeding.hasKey("parentRoles") && breeding["parentRoles"].isArray()) {
+        info.breedingParentRoles.clear();
+        const JsonValue& roles = breeding["parentRoles"];
+        for (size_t i = 0; i < roles.size(); ++i) {
+            if (roles[i].isString()) {
+                info.breedingParentRoles.push_back(roles[i].asString());
+            }
+        }
+    }
+    if (breeding.hasKey("pupRole") && breeding["pupRole"].isString()) {
+        info.breedingPupRole = breeding["pupRole"].asString();
+    }
+    if (breeding.hasKey("pairRadius") && breeding["pairRadius"].isNumber()) {
+        const double authored = breeding["pairRadius"].asNumber();
+        const float radius = static_cast<float>(authored);
+        if (VoidLight::isFiniteFloat(authored) && VoidLight::isFiniteFloat(radius) &&
+            radius > 0.0f) {
+            info.breedingPairRadius = radius;
+        }
+    }
+    if (breeding.hasKey("cooldownSeconds") && breeding["cooldownSeconds"].isNumber()) {
+        const double authored = breeding["cooldownSeconds"].asNumber();
+        const float cooldown = static_cast<float>(authored);
+        if (VoidLight::isFiniteFloat(authored) && VoidLight::isFiniteFloat(cooldown) &&
+            cooldown >= 0.0f) {
+            info.breedingCooldownSeconds = cooldown;
+        }
+    }
+    if (breeding.hasKey("pupsPerBirth") && breeding["pupsPerBirth"].isNumber()) {
+        const double authored = breeding["pupsPerBirth"].asNumber();
+        if (VoidLight::isFiniteFloat(authored) && authored >= 1.0 && authored <= 255.0) {
+            info.breedingPupsPerBirth = static_cast<uint8_t>(authored);
+        }
+    }
+    if (breeding.hasKey("seasons") && breeding["seasons"].isArray()) {
+        info.hasBreedingSeasonMask = true;
+        info.breedingSeasonMask = 0;
+        const JsonValue& seasons = breeding["seasons"];
+        for (size_t i = 0; i < seasons.size(); ++i) {
+            if (seasons[i].isString()) {
+                info.breedingSeasonMask = static_cast<uint8_t>(
+                    info.breedingSeasonMask | breedingSeasonBit(seasons[i].asString()));
+            }
+        }
+    }
+    if (breeding.hasKey("fedPressureMax") && breeding["fedPressureMax"].isNumber()) {
+        const double authored = breeding["fedPressureMax"].asNumber();
+        const float fedMax = static_cast<float>(authored);
+        if (VoidLight::isFiniteFloat(authored) && VoidLight::isFiniteFloat(fedMax)) {
+            info.hasBreedingFedMax = true;
+            if (fedMax < 0.0f) {
+                info.breedingFedMax = 0.0f;
+            } else if (fedMax > 1.0f) {
+                info.breedingFedMax = 1.0f;
+            } else {
+                info.breedingFedMax = fedMax;
+            }
+        }
+    }
+}
+
 void loadAnimalRoleSeasonHome(const JsonValue& roleJson, AnimalRoleInfo& info) {
     if (!roleJson.hasKey("seasonHome") || !roleJson["seasonHome"].isObject()) {
         return;
@@ -390,6 +479,13 @@ bool EntityDataManager::init() {
             [this](uint32_t i) { m_npcNeed.removeAllFor(i); });
         m_sidecarResetHooks.emplace_back(
             [this]() { m_npcNeed = SparseSidecar<NpcNeedData>{}; });
+
+        m_sidecarGrowHooks.emplace_back(
+            [this](size_t n) { m_breedingCooldown.resizeSparse(n); });
+        m_sidecarPerEntityHooks.emplace_back(
+            [this](uint32_t i) { m_breedingCooldown.removeAllFor(i); });
+        m_sidecarResetHooks.emplace_back(
+            [this]() { m_breedingCooldown = SparseSidecar<BreedingCooldownData>{}; });
 
         m_sidecarGrowHooks.emplace_back(
             [this](size_t n) { m_memoryOverflow.resizeSparse(n); });
@@ -3868,6 +3964,35 @@ const SparseSidecar<NpcNeedData>& EntityDataManager::npcNeedSidecar() const noex
 }
 
 // ============================================================================
+// BREEDING COOLDOWN SIDECAR ACCESS
+// ============================================================================
+
+BreedingCooldownData& EntityDataManager::ensureBreedingCooldown(size_t edmIndex) {
+    return m_breedingCooldown.apply(static_cast<uint32_t>(edmIndex));
+}
+
+void EntityDataManager::removeBreedingCooldown(size_t edmIndex) {
+    m_breedingCooldown.remove(static_cast<uint32_t>(edmIndex));
+}
+
+bool EntityDataManager::hasBreedingCooldown(size_t edmIndex) const noexcept {
+    return m_breedingCooldown.has(static_cast<uint32_t>(edmIndex));
+}
+
+float EntityDataManager::getBreedingCooldownRemaining(size_t edmIndex) const noexcept {
+    const BreedingCooldownData* cooldown = m_breedingCooldown.get(static_cast<uint32_t>(edmIndex));
+    return cooldown ? cooldown->remaining : 0.0f;
+}
+
+SparseSidecar<BreedingCooldownData>& EntityDataManager::breedingCooldownSidecar() noexcept {
+    return m_breedingCooldown;
+}
+
+const SparseSidecar<BreedingCooldownData>& EntityDataManager::breedingCooldownSidecar() const noexcept {
+    return m_breedingCooldown;
+}
+
+// ============================================================================
 // ACTOR IDENTITY SIDECAR ACCESS
 // ============================================================================
 
@@ -5536,6 +5661,7 @@ void EntityDataManager::initializeSpeciesRegistry() {
                 info.moveAnim = {0, 2, 100};
                 info.sizeMultiplier = s.hasKey("sizeMultiplier") ? static_cast<float>(s["sizeMultiplier"].asNumber()) : 1.0f;
                 info.predator = s.hasKey("predator") ? s["predator"].asBool() : false;
+                loadSpeciesBreedingRow(s, info);
 
                 uint8_t speciesId = static_cast<uint8_t>(m_speciesIdToName.size());
                 m_speciesRegistry[id] = info;

@@ -4,6 +4,7 @@
  */
 
 #include "world/WorldPopulation.hpp"
+#include "ai/Breeding.hpp"
 #include "ai/CreatureNeed.hpp"
 #include "core/Logger.hpp"
 #include "entities/Resource.hpp"
@@ -17,7 +18,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <format>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -455,6 +458,7 @@ void captureTrackedActors(const std::string& worldId, TrackedActorSaveBlob& out)
             record.relationScore = ai.getPlayerStanding(player, character.faction);
         }
         record.dead = edm.getHotDataByIndex(edmIndex).isAlive() ? 0 : 1;
+        record.breedingCooldown = Behaviors::breedingCooldownRemaining(edmIndex);
         out.records.push_back(record);
     }
 
@@ -590,6 +594,7 @@ void restoreTrackedActors(const TrackedActorSaveBlob& blob,
         if (record.hasNeed == 1) {
             Behaviors::restoreNeedPressure(edmIndex, record.needPressure);
         }
+        Behaviors::restoreBreedingCooldown(edmIndex, record.breedingCooldown);
         outHandles.push_back(handle);
     }
 }
@@ -627,6 +632,8 @@ void captureAnonymousHerds(const std::string& worldId, WorldSaveBlob& out) {
         record.posX = position.getX();
         record.posY = position.getY();
         record.relationScore = ai.getPlayerCreatureScore(idx);
+        Behaviors::writeAnonymousBreedingCooldown(
+            record.reserved, Behaviors::breedingCooldownRemaining(idx));
         out.herds.push_back(record);
     }
 }
@@ -685,7 +692,56 @@ void restoreAnonymousHerds(const WorldSaveBlob& blob,
             continue;
         }
         ai.restorePlayerCreatureScore(edmIndex, record.relationScore);
+        Behaviors::restoreBreedingCooldown(
+            edmIndex, Behaviors::readAnonymousBreedingCooldown(record.reserved));
         inOutHandles.push_back(handle);
+    }
+}
+
+void tickBreeding(const std::string& worldId, float deltaSeconds) {
+    Behaviors::tickBreedingCooldowns(deltaSeconds);
+
+    auto& worldMgr = WorldManager::Instance();
+    if (!worldMgr.isWorldPopulated(worldId)) {
+        return;
+    }
+
+    Behaviors::BirthRequest request{};
+    if (!Behaviors::tryCommitBirth(request)) {
+        return;
+    }
+    if (worldMgr.getPopulatedNpcCount(worldId) +
+            static_cast<size_t>(request.pupsPerBirth) >
+        WorldPopulation::MAX_POPULATED_NPCS_PER_WORLD) {
+        return;
+    }
+
+    auto& edm = EntityDataManager::Instance();
+    std::optional<ActorIdentitySpec> identity;
+    if (request.tracked) {
+        ActorIdentitySpec spec{};
+        spec.id = 0;
+        spec.significance = ActorIdentity::SIGNIFICANCE_TRACKED;
+        identity = spec;
+    }
+
+    size_t kept = 0;
+    for (uint8_t i = 0; i < request.pupsPerBirth; ++i) {
+        EntityHandle pup = edm.createAnimal(
+            request.pose, request.species, request.pupRole, Sex::Unknown, 0xFF, identity);
+        if (!pup.isValid()) {
+            break;
+        }
+        if (!worldMgr.appendPopulatedNpc(worldId, pup)) {
+            edm.destroyEntity(pup);
+            break;
+        }
+        ++kept;
+    }
+
+    if (kept > 0) {
+        Behaviors::restoreBreedingCooldown(request.parentA, request.cooldownSeconds);
+        Behaviors::restoreBreedingCooldown(request.parentB, request.cooldownSeconds);
     }
 }
 

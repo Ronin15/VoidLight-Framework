@@ -20,6 +20,7 @@
 #include "ai/BehaviorExecutors.hpp"
 #include "ai/EnvironmentModifiers.hpp"
 #include "ai/KinFollow.hpp"
+#include "ai/Breeding.hpp"
 #include "ai/CreatureNeed.hpp"
 #include "ai/RoleSchedule.hpp"
 #include "ai/SeasonHerd.hpp"
@@ -38,6 +39,7 @@
 #include "world/HarvestRespawn.hpp"
 #include "world/NpcSpawn.hpp"
 #include "world/WorldData.hpp"
+#include "world/WorldPopulation.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -8746,6 +8748,92 @@ BOOST_AUTO_TEST_CASE(SeasonHerdSpringReturnRestoresSpawnHome) {
     BOOST_CHECK_CLOSE(wanderHomeAnchor(adult).getY(), adultSpawn.getY(), 0.01f);
     BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getX(), alphaSpawn.getX(), 0.01f);
     BOOST_CHECK_CLOSE(guardAssignedPosition(alpha).getY(), alphaSpawn.getY(), 0.01f);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// Slice 34: breeding season mask. Missing mask means any season.
+struct BreedingFixture : SeasonHerdFixture {
+    BreedingFixture() {
+        auto& worldMgr = WorldManager::Instance();
+        if (worldMgr.isWorldPopulated(worldMgr.getCurrentWorldId())) {
+            worldMgr.clearPopulatedNpcs(worldMgr.getCurrentWorldId());
+            EntityDataManager::Instance().processDestructionQueue();
+        }
+    }
+
+    static void registerPair(EntityHandle a, EntityHandle b) {
+        auto& worldMgr = WorldManager::Instance();
+        const EntityHandle seed[] = {a, b};
+        worldMgr.populateWorldEntities(seed, true);
+    }
+};
+
+BOOST_FIXTURE_TEST_SUITE(BreedingTests, BreedingFixture)
+
+BOOST_AUTO_TEST_CASE(BreedingDeerSeasonMaskBlocksWinter) {
+    auto& edm = EntityDataManager::Instance();
+    auto& worldMgr = WorldManager::Instance();
+    const EntityHandle adultA = edm.createAnimal(Vector2D(600.0f, 600.0f), "Deer", "Adult");
+    const EntityHandle adultB = edm.createAnimal(Vector2D(660.0f, 600.0f), "Deer", "Adult");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    registerPair(adultA, adultB);
+
+    setDayAndPublish(91);
+    BOOST_REQUIRE(AIManager::Instance().getPublishedSeason() == Season::Winter);
+    VoidLight::tickBreeding(worldMgr.getCurrentWorldId(), 1.0f);
+
+    size_t pupCount = 0;
+    for (size_t idx : edm.getIndicesByKind(EntityKind::NPC)) {
+        const CharacterData& character = edm.getCharacterDataByIndex(idx);
+        if (character.category == CreatureCategory::Animal &&
+            edm.getAnimalRoleName(character.subtypeId) == "Pup") {
+            ++pupCount;
+        }
+    }
+    BOOST_CHECK_EQUAL(pupCount, 0u);
+
+    setDayAndPublish(1);
+    BOOST_REQUIRE(AIManager::Instance().getPublishedSeason() == Season::Spring);
+    VoidLight::tickBreeding(worldMgr.getCurrentWorldId(), 1.0f);
+    pupCount = 0;
+    for (size_t idx : edm.getIndicesByKind(EntityKind::NPC)) {
+        const CharacterData& character = edm.getCharacterDataByIndex(idx);
+        if (character.category == CreatureCategory::Animal &&
+            edm.getAnimalRoleName(character.subtypeId) == "Pup") {
+            ++pupCount;
+        }
+    }
+    BOOST_CHECK_EQUAL(pupCount, 1u);
+}
+
+BOOST_AUTO_TEST_CASE(BreedingWolfAnySeasonBirthsInWinter) {
+    auto& edm = EntityDataManager::Instance();
+    auto& worldMgr = WorldManager::Instance();
+    const EntityHandle adultA = VoidLight::spawnAnimal(Vector2D(600.0f, 600.0f), "Wolf", "Adult");
+    const EntityHandle adultB = VoidLight::spawnAnimal(Vector2D(660.0f, 600.0f), "Wolf", "Adult");
+    BOOST_REQUIRE(adultA.isValid());
+    BOOST_REQUIRE(adultB.isValid());
+    BOOST_REQUIRE(edm.hasNpcNeed(indexOf(adultA)));
+    BOOST_REQUIRE(edm.hasNpcNeed(indexOf(adultB)));
+    edm.setNpcNeedPressure(indexOf(adultA), 0.0f);
+    edm.setNpcNeedPressure(indexOf(adultB), 0.0f);
+    registerPair(adultA, adultB);
+
+    setDayAndPublish(91);
+    BOOST_REQUIRE(AIManager::Instance().getPublishedSeason() == Season::Winter);
+    VoidLight::tickBreeding(worldMgr.getCurrentWorldId(), 1.0f);
+
+    size_t pupCount = 0;
+    for (size_t idx : edm.getIndicesByKind(EntityKind::NPC)) {
+        const CharacterData& character = edm.getCharacterDataByIndex(idx);
+        if (character.category == CreatureCategory::Animal &&
+            edm.getAnimalRoleName(character.subtypeId) == "Pup") {
+            ++pupCount;
+        }
+    }
+    BOOST_CHECK_EQUAL(pupCount, 1u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -26,6 +26,11 @@ struct WorldPopulation {
         bool matchingWorldRestore = false);
 };
 
+// Main thread. Ticks breeding cooldowns, asks Breeding for one birth, refuses
+// when populated count plus pupsPerBirth exceeds the 256 cap, then calls
+// createAnimal for each pup on the request.
+void tickBreeding(const std::string& worldId, float deltaSeconds);
+
 // Main thread. Walks live tracked ActorIdentity owners and destroyed tracked
 // dead-id snapshots. Clears records and keeps capacity.
 void captureTrackedActors(const std::string& worldId, TrackedActorSaveBlob& out);

@@ -148,6 +148,8 @@ private:
     std::string m_savedPlayerStateName{};
     bool m_savedLoadRequested{false};
     bool m_savedLoadReady{false};
+    float m_breedingCadenceAccum{0.0f};
+    std::string m_breedingWorldId{};
 };
 
 #endif // GAME_PLAY_STATE_HPP

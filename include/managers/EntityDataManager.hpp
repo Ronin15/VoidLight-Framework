@@ -941,6 +941,18 @@ public:
     [[nodiscard]] const SparseSidecar<NpcNeedData>& npcNeedSidecar() const noexcept;
 
     // ========================================================================
+    // BREEDING COOLDOWN SIDECAR ACCESS (SparseSidecar<BreedingCooldownData>)
+    // Storage only. Eligibility, duration, and restore policy are Behaviors::.
+    // ========================================================================
+
+    BreedingCooldownData& ensureBreedingCooldown(size_t edmIndex);
+    void removeBreedingCooldown(size_t edmIndex);
+    [[nodiscard]] bool hasBreedingCooldown(size_t edmIndex) const noexcept;
+    [[nodiscard]] float getBreedingCooldownRemaining(size_t edmIndex) const noexcept;
+    [[nodiscard]] SparseSidecar<BreedingCooldownData>& breedingCooldownSidecar() noexcept;
+    [[nodiscard]] const SparseSidecar<BreedingCooldownData>& breedingCooldownSidecar() const noexcept;
+
+    // ========================================================================
     // ACTOR IDENTITY SIDECAR ACCESS (SparseSidecar<ActorIdentity>)
     // Storage only. Spawn policy decides who is tracked.
     // ========================================================================
@@ -1584,6 +1596,7 @@ private:
     SparseSidecar<PlayerFactionStanding> m_playerFactionStanding;
     // Civilian survival need — entries created by AIManager role assignment / Forage init.
     SparseSidecar<NpcNeedData> m_npcNeed;
+    SparseSidecar<BreedingCooldownData> m_breedingCooldown;
     SparseSidecar<ActorIdentity> m_actorIdentity;
     uint32_t m_nextActorId{1};
     uint64_t m_actorIdentityEpoch{0};

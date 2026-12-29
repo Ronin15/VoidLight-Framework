@@ -120,6 +120,15 @@ static_assert(sizeof(PlayerFactionStanding) == 16);
  * scarcityGoalActive, and scarcityGoalHeld are runtime only: not saved,
  * written by the need module.
  */
+/**
+ * @brief Sparse breeding cooldown. Absent means clear.
+ *
+ * Remaining game seconds. Breeding writes it. Capture/restore read it.
+ */
+struct BreedingCooldownData {
+    float remaining{0.0f};
+};
+
 struct NpcNeedData {
     float pressure{0.0f}; // 4 bytes: need pressure in [0, 1]
     float retryCooldown{0.0f}; // 4 bytes: seconds before the next forage attempt
@@ -860,6 +869,19 @@ struct SpeciesInfo {
 
     // Behavior hint
     bool predator{false};
+
+    // Authored breeding row. Missing "breeding" leaves hasBreedingRow false.
+    // EDM stores the row only. Breeding copies it at AI init.
+    bool hasBreedingRow{false};
+    std::vector<std::string> breedingParentRoles;
+    std::string breedingPupRole;
+    float breedingPairRadius{512.0f};
+    float breedingCooldownSeconds{180.0f};
+    uint8_t breedingPupsPerBirth{1};
+    bool hasBreedingSeasonMask{false};
+    uint8_t breedingSeasonMask{0};
+    bool hasBreedingFedMax{false};
+    float breedingFedMax{0.7f};
 };
 
 /**

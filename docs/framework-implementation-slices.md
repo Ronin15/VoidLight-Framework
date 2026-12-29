@@ -1972,23 +1972,26 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: `Breeding`, breeding row, cadence, and tracked versus anonymous pup
-- [ ] A fed eligible pair can produce a pup
-- [ ] A species with no row does not breed
-- [ ] The cap refuses a birth
-- [ ] Owning docs updated (`docs/ai/Breeding.md`, `docs/world/WorldPopulation.md`, `docs/ai/BehaviorModes.md`)
-- [ ] Tests updated in the same change
+- [x] Design: `Breeding`, breeding row, cadence, and tracked versus anonymous pup
+- [x] A fed eligible pair can produce a pup
+- [x] A species with no row does not breed
+- [x] The cap refuses a birth
+- [x] Owning docs updated (`docs/ai/Breeding.md`, `docs/world/WorldPopulation.md`, `docs/ai/BehaviorModes.md`)
+- [x] Tests updated in the same change
+- [x] Birth creates the authored `pupsPerBirth` count
+- [x] Species loader rejects or clamps a non-finite or out-of-range breeding number
+- [x] World population fixture deletes only Slice 34 files a test writes
 
 Acceptance checks:
 
-- [ ] A pup appears and binds to a nearby Adult or Alpha
-- [ ] Save and load keep that pup, and an anonymous pup stays on the herd record
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `world_population_tests`, `behavior_functionality_tests`, `save_manager_tests`
-- [ ] Debug benches meet the hot-path bar
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] A pup appears and binds to a nearby Adult or Alpha
+- [x] Save and load keep that pup, and an anonymous pup stays on the herd record
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `world_population_tests`, `behavior_functionality_tests`, `save_manager_tests`
+- [x] Debug benches meet the hot-path bar
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Docs updated from live code after Low fixes. Not committed.
 
 ## Slice 35: Merchant restock
 

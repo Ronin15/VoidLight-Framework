@@ -103,6 +103,10 @@ slot uses `populateWorldEntities(restoredHandles)` with the default
   inside the shared 256. Wilderness monsters are loaded types except Dragon
   and Boss. Details: [World Population](../world/WorldPopulation.md).
 - Total populated NPCs are capped at 256 per `worldId`.
+- `appendPopulatedNpc(worldId, handle)` is the main-thread birth append.
+  It returns false when the `worldId` is missing, the handle is invalid, or
+  the registry is already 256; otherwise it pushes the handle
+  (`src/managers/WorldManager.cpp:664-677`).
 - Default simulation tier is Active; `BackgroundSimulationManager` retier
   after the player exists. Populate does not assign tiers from camera/player.
 - Registry is keyed by `worldId`. If that id is already populated, skip
