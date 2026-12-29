@@ -1991,7 +1991,7 @@ Acceptance checks:
 - [x] Debug benches meet the hot-path bar
 - [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Docs updated from live code after Low fixes. Not committed.
+Status: Complete. Breeding owns the birth row; WorldPopulation ticks birth on the main thread; KinFollow binds the pup. Committed as `ec798ac0`.
 
 ## Slice 35: Merchant restock
 
