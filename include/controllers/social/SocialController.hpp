@@ -241,6 +241,7 @@ private:
     void ensurePaneSelection();
     void refreshMerchantItems();
     void refreshPlayerItems();
+    [[nodiscard]] bool merchantStockChanged(uint32_t invIdx);
     void updatePriceDisplay();
     void updateSelectionHighlight();
     void setActivePaneToMerchant();
@@ -266,6 +267,9 @@ private:
 
     // Reusable buffer for spatial queries (avoids per-call allocation)
     std::vector<size_t> m_nearbyGuardBuffer;
+
+    // Reusable merchant slot copy for open-session stock compare
+    std::vector<InventorySlotData> m_merchantSlotScratch;
 
     // Trade session state
     EntityHandle m_merchantHandle;

@@ -2145,6 +2145,89 @@ BOOST_AUTO_TEST_CASE(TestAdvanceCoarseForageEnqueuesHarvestWithoutPath) {
     BOOST_CHECK(isDepleted(target));
 }
 
+BOOST_AUTO_TEST_CASE(ForageVillagerHarvestQueuesRestock) {
+    clearGeneratedHarvestables();
+    EntityDataManager::Instance().setRestockRecordingEnabled(true);
+    const Vector2D start(600.0f, 600.0f);
+    const EntityHandle target = createNode(start + Vector2D(96.0f, 0.0f));
+    createNode(start + Vector2D(-300.0f, 0.0f));
+
+    const EntityHandle villager = createCivilian(start, "Villager");
+    const int oreBefore = oreQuantity(villager);
+    seedNeedBelowThreshold(villager);
+
+    step();
+    BOOST_REQUIRE(behaviorOf(villager) == BehaviorType::Forage);
+
+    for (int i = 0; i < 200 && !isDepleted(target); ++i) {
+        step();
+    }
+
+    BOOST_REQUIRE(isDepleted(target));
+    const int landed = oreQuantity(villager) - oreBefore;
+    BOOST_REQUIRE_GT(landed, 0);
+
+    std::vector<RestockPending> pending;
+    EntityDataManager::Instance().copyRestockPending(pending);
+    BOOST_REQUIRE_EQUAL(pending.size(), 1u);
+    BOOST_CHECK(pending[0].forager == villager);
+    BOOST_CHECK(pending[0].resource == oreHandle);
+    BOOST_CHECK_EQUAL(pending[0].quantity, landed);
+    BOOST_CHECK_EQUAL(oreQuantity(villager), oreBefore + landed);
+}
+
+BOOST_AUTO_TEST_CASE(ForageFarFullPackHarvestQueuesRestock) {
+    clearGeneratedHarvestables();
+    EntityDataManager::Instance().setRestockRecordingEnabled(true);
+    auto& bgsm = BackgroundSimulationManager::Instance();
+    bgsm.setActiveRadius(150.0f);
+    bgsm.setBackgroundRadius(280.0f);
+    bgsm.invalidateTiers();
+    struct RestoreDefaultRadii {
+        BackgroundSimulationManager& bgsm;
+        ~RestoreDefaultRadii() {
+            bgsm.setActiveRadius(1650.0f);
+            bgsm.setBackgroundRadius(2200.0f);
+            bgsm.invalidateTiers();
+        }
+    } restoreDefaultRadii{bgsm};
+
+    const Vector2D ref(500.0f, 500.0f);
+    const Vector2D start(840.0f, 500.0f);
+    const EntityHandle target = createNode(start + Vector2D(96.0f, 0.0f));
+    createNode(start + Vector2D(-300.0f, 0.0f));
+    createNode(start + Vector2D(-300.0f, 300.0f));
+
+    const EntityHandle villager = VoidLight::spawnNpc(start, "Human", "Villager");
+    BOOST_REQUIRE(villager.isValid());
+    BOOST_REQUIRE(EntityDataManager::Instance().isTrackedActor(indexOf(villager)));
+    BOOST_REQUIRE(EntityDataManager::Instance().hasNpcNeed(indexOf(villager)));
+    fillInventoryWithOre(villager, oreHandle);
+    const int oreBefore = oreQuantity(villager);
+    const int goldBefore = itemQuantity(villager, goldHandle);
+    EntityDataManager::Instance().getMemoryData(indexOf(villager)).personality.loyalty = 0.5f;
+    EntityDataManager::Instance().setNpcNeedPressure(indexOf(villager), 1.0f);
+
+    step(ref);
+    BOOST_REQUIRE_EQUAL(static_cast<int>(EntityDataManager::Instance().getHotData(villager).tier),
+        static_cast<int>(SimulationTier::Hibernated));
+
+    for (int i = 0; i < 300 && !isDepleted(target); ++i) {
+        step(ref);
+    }
+
+    BOOST_REQUIRE(isDepleted(target));
+    BOOST_CHECK_EQUAL(oreQuantity(villager), oreBefore);
+    BOOST_CHECK_EQUAL(itemQuantity(villager, goldHandle), goldBefore);
+
+    std::vector<RestockPending> pending;
+    EntityDataManager::Instance().copyRestockPending(pending);
+    BOOST_REQUIRE_EQUAL(pending.size(), 1u);
+    BOOST_CHECK(pending[0].forager == villager);
+    BOOST_CHECK(pending[0].resource == oreHandle);
+    BOOST_CHECK_EQUAL(pending[0].quantity, 1);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // Test Suite 2: Idle Behavior Testing

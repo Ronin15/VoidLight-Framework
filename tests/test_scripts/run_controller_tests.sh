@@ -23,6 +23,7 @@ RUN_HUD=false
 RUN_RESOURCERENDER=false
 RUN_PROJECTILERENDER=false
 RUN_SOCIAL=false
+RUN_RESTOCK=false
 
 for arg in "$@"; do
   case $arg in
@@ -46,6 +47,7 @@ for arg in "$@"; do
       echo -e "  --resourcerender  Run only ResourceRenderController tests"
       echo -e "  --projectilerender Run only ProjectileRenderController tests"
       echo -e "  --social          Run only SocialController tests"
+      echo -e "  --restock         Run only RestockController tests"
       echo -e "  --help            Show this help message"
       exit 0
       ;;
@@ -104,6 +106,11 @@ for arg in "$@"; do
       RUN_SOCIAL=true
       shift
       ;;
+    --restock)
+      RUN_ALL=false
+      RUN_RESTOCK=true
+      shift
+      ;;
   esac
 done
 
@@ -154,6 +161,10 @@ fi
 
 if [ "$RUN_ALL" = true ] || [ "$RUN_SOCIAL" = true ]; then
   EXECUTABLES+=("social_controller_tests")
+fi
+
+if [ "$RUN_ALL" = true ] || [ "$RUN_RESTOCK" = true ]; then
+  EXECUTABLES+=("restock_controller_tests")
 fi
 
 # Get the directory where this script is located and find project root

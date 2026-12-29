@@ -13,7 +13,9 @@
 #define BOOST_TEST_MODULE SocialControllerTests
 #include <boost/test/unit_test.hpp>
 
+#include "controllers/social/RestockController.hpp"
 #include "controllers/social/SocialController.hpp"
+#include "core/ThreadSystem.hpp"
 #include "entities/Player.hpp"
 #include "managers/AIManager.hpp"
 #include "managers/CollisionManager.hpp"
@@ -26,9 +28,14 @@
 #include "managers/PathfinderManager.hpp"
 #include "managers/ResourceTemplateManager.hpp"
 #include "managers/UIManager.hpp"
+#include "managers/WorldManager.hpp"
+#include "managers/WorldResourceManager.hpp"
+#include "world/WorldData.hpp"
 #include "../events/EventManagerTestAccess.hpp"
+#include <chrono>
 #include <cmath>
 #include <memory>
+#include <thread>
 #include <vector>
 
 // ============================================================================
@@ -43,7 +50,10 @@ public:
         BOOST_REQUIRE(EventManager::Instance().init());
 
         // Initialize managers
+        BOOST_REQUIRE(VoidLight::ThreadSystem::Instance().init());
         BOOST_REQUIRE(ResourceTemplateManager::Instance().init());
+        BOOST_REQUIRE(WorldResourceManager::Instance().init());
+        BOOST_REQUIRE(WorldManager::Instance().init());
         BOOST_REQUIRE(EntityDataManager::Instance().init());
         BOOST_REQUIRE(CollisionManager::Instance().init());
         BOOST_REQUIRE(PathfinderManager::Instance().init());
@@ -67,6 +77,8 @@ public:
         PathfinderManager::Instance().clean();
         CollisionManager::Instance().clean();
         EntityDataManager::Instance().clean();
+        WorldManager::Instance().clean();
+        WorldResourceManager::Instance().clean();
         ResourceTemplateManager::Instance().clean();
         EventManager::Instance().clean();
     }
@@ -107,6 +119,37 @@ protected:
             }
         }
         return total;
+    }
+
+    void loadRestockWorld() {
+        VoidLight::WorldGenerationConfig cfg{};
+        cfg.width = 30;
+        cfg.height = 30;
+        cfg.seed = 12345;
+        cfg.elevationFrequency = 0.05f;
+        cfg.humidityFrequency = 0.05f;
+        cfg.waterLevel = 0.3f;
+        cfg.mountainLevel = 0.7f;
+        cfg.populate = false;
+        BOOST_REQUIRE(WorldManager::Instance().loadNewWorld(cfg));
+        EventManager::Instance().update();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline &&
+            !PathfinderManager::Instance().isGridReady()) {
+            PathfinderManager::Instance().update();
+            EventManager::Instance().update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        BOOST_REQUIRE(PathfinderManager::Instance().isGridReady());
+    }
+
+    static Vector2D settlementCenter() {
+        const auto settlements = WorldManager::Instance().getSettlements();
+        BOOST_REQUIRE(!settlements.empty());
+        const auto& settlement = settlements.front();
+        return Vector2D(
+            (static_cast<float>(settlement.centerTileX) + 0.5f) * VoidLight::TILE_SIZE,
+            (static_cast<float>(settlement.centerTileY) + 0.5f) * VoidLight::TILE_SIZE);
     }
 
     std::shared_ptr<Player> player;
@@ -898,6 +941,75 @@ BOOST_AUTO_TEST_CASE(TestGetPriceModifierWhenNotTrading) {
 
     float modifier = controller.getCurrentTradePriceModifier();
     BOOST_CHECK_EQUAL(modifier, 1.0f);
+}
+
+BOOST_AUTO_TEST_CASE(TestBuyReadsRestockedMerchantInventory) {
+    loadRestockWorld();
+    SocialController controller(player);
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D center = settlementCenter();
+    EntityHandle merchant = spawnMerchant(center);
+    EntityHandle villager = spawnNPC("Villager", center + Vector2D(32.0f, 0.0f));
+    const auto oreHandle = ResourceTemplateManager::Instance().getHandleById("iron_ore");
+    BOOST_REQUIRE(oreHandle.isValid());
+
+    const uint32_t merchantInvIdx = edm.getNPCInventoryIndex(merchant);
+    BOOST_REQUIRE(merchantInvIdx != INVALID_INVENTORY_INDEX);
+    BOOST_REQUIRE_EQUAL(edm.getInventoryQuantity(merchantInvIdx, oreHandle), 0);
+
+    const uint32_t villagerInvIdx = edm.getNPCInventoryIndex(villager);
+    BOOST_REQUIRE(villagerInvIdx != INVALID_INVENTORY_INDEX);
+    BOOST_REQUIRE(edm.addToInventory(villagerInvIdx, oreHandle, 2));
+    edm.setRestockRecordingEnabled(true);
+    edm.appendRestockPending(villager, oreHandle, 2);
+
+    RestockController restock;
+    restock.subscribe();
+    restock.update(0.016f);
+    BOOST_REQUIRE_EQUAL(edm.getInventoryQuantity(merchantInvIdx, oreHandle), 2);
+
+    BOOST_REQUIRE(player->addGold(250));
+    BOOST_CHECK(controller.tryBuy(merchant, oreHandle, 1) == TradeResult::Success);
+    BOOST_CHECK_EQUAL(edm.getInventoryQuantity(merchantInvIdx, oreHandle), 1);
+}
+
+BOOST_AUTO_TEST_CASE(TestOpenTradeSessionSeesRestockedQuantity) {
+    loadRestockWorld();
+    SocialController controller(player);
+    auto& edm = EntityDataManager::Instance();
+    const Vector2D center = settlementCenter();
+    EntityHandle merchant = spawnMerchant(center);
+    EntityHandle villager = spawnNPC("Villager", center + Vector2D(32.0f, 0.0f));
+    const auto oreHandle = ResourceTemplateManager::Instance().getHandleById("iron_ore");
+    BOOST_REQUIRE(oreHandle.isValid());
+
+    BOOST_REQUIRE(controller.openTrade(merchant));
+    bool sawOreBefore = false;
+    for (const auto& item : controller.getMerchantItems()) {
+        if (item.handle == oreHandle) {
+            sawOreBefore = true;
+        }
+    }
+    BOOST_CHECK(!sawOreBefore);
+
+    const uint32_t villagerInvIdx = edm.getNPCInventoryIndex(villager);
+    BOOST_REQUIRE(villagerInvIdx != INVALID_INVENTORY_INDEX);
+    BOOST_REQUIRE(edm.addToInventory(villagerInvIdx, oreHandle, 3));
+    edm.setRestockRecordingEnabled(true);
+    edm.appendRestockPending(villager, oreHandle, 3);
+
+    RestockController restock;
+    restock.subscribe();
+    restock.update(0.016f);
+    controller.update(0.016f);
+
+    int listedOre = 0;
+    for (const auto& item : controller.getMerchantItems()) {
+        if (item.handle == oreHandle) {
+            listedOre = item.quantity;
+        }
+    }
+    BOOST_CHECK_EQUAL(listedOre, 3);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

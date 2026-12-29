@@ -8,6 +8,7 @@
 #include "controllers/combat/CombatController.hpp"
 #include "controllers/ui/HudController.hpp"
 #include "controllers/ui/InventoryController.hpp"
+#include "controllers/social/RestockController.hpp"
 #include "controllers/social/SocialController.hpp"
 #include "controllers/world/DayNightController.hpp"
 #include "controllers/world/HarvestController.hpp"
@@ -210,8 +211,10 @@ bool GamePlayState::enter() {
         m_controllers.add<HarvestController>(mp_Player);
         m_controllers.add<ResourceRenderController>();
 
-        // Social controller (handles both relationship management and trade UI)
+        // Restock then trade: the same updateAll restocks, then Social refreshes an open list.
+        m_controllers.add<RestockController>();
         m_controllers.add<SocialController>(mp_Player);
+        EntityDataManager::Instance().setRestockRecordingEnabled(true);
 
         // Enable automatic weather changes
         gameTimeMgr.enableAutoWeather(true);
@@ -640,6 +643,8 @@ bool GamePlayState::exit() {
         // LoadingState::enter() rebuilds the loading screen.
 
         // Destroy all controllers so re-entry creates fresh instances with valid refs
+        edm.setRestockRecordingEnabled(false);
+        edm.clearRestockPending();
         m_controllers.clear();
 
         // Reset player
@@ -718,6 +723,8 @@ bool GamePlayState::exit() {
     mp_Player = nullptr;
 
     // Destroy all controllers so re-entry creates fresh instances with valid refs
+    edm.setRestockRecordingEnabled(false);
+    edm.clearRestockPending();
     m_controllers.clear();
     gameTimeMgr.enableAutoWeather(false);
 

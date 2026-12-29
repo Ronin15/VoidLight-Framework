@@ -288,9 +288,15 @@ main-thread snapshot of the active world's harvestables:
   with a non-empty shed calls `Behaviors::restoreHarvestShed`; `"consumed"`
   is dispatched only for units that stayed removed, and need is left at the
   pre-shed values. On a yield it dispatches `"consumed"` for the shed, adds
-  to the NPC inventory, dispatches `"harvested"`, calls
-  `Behaviors::satisfyNeed`, then `Behaviors::restoreHomeRole` (scheduled
-  home config for the published period; `returnBehavior` is
+  to the forager inventory, dispatches `"harvested"`, and, after a
+  successful add, calls `edm.appendRestockPending` with the forager handle,
+  yielded handle, and landed quantity. A failed add does not queue. The
+  append is a no-op when play restock recording is off. `AIManager` does
+  not include `RestockController` and does not move restock inventory.
+  Drain is `RestockController` on the next `GamePlayState::update`
+  ([RestockController](../controllers/RestockController.md)). The commit
+  then calls `Behaviors::satisfyNeed`, then `Behaviors::restoreHomeRole`
+  (scheduled home config for the published period; `returnBehavior` is
   diagnostics/fallback only when `homeRole` is None). A failed
   `addToInventory` during restore is logged inside `restoreHarvestShed`; the
   buffer then holds one change per handle for the units that stayed removed,
@@ -302,7 +308,8 @@ main-thread snapshot of the active world's harvestables:
   `commitQueuedBehaviorTransitions()` at the end of its update. Drain-once:
   the next `AIManager::update` sees empty queues.
 - `prepareForStateTransition()` and `clean()` clear the snapshot, scratch,
-  pending harvests, and `m_consumptionChanges`, and reset the cached version;
+  pending harvests, and `m_consumptionChanges`, call
+  `EntityDataManager::clearRestockPending()`, and reset the cached version;
   `AICommandBus::clearAll()` clears queued harvests. Commit-time generation
   checks cover leftovers.
 

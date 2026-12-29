@@ -2012,24 +2012,24 @@ Architecture notes:
 
 Checklist:
 
-- [ ] Design: `RestockController` in `controllers/social/`, restock row, and the commit that moves the yield
-- [ ] A merchant below the ceiling receives village forage of an accepted handle
-- [ ] A merchant with no row does not restock
-- [ ] Trade still reads the live inventory
-- [ ] `GamePlayState` adds `RestockController` in `enter()`
-- [ ] Owning docs updated (`docs/controllers/RestockController.md`, `docs/controllers/SocialController.md`, `docs/ai/BehaviorModes.md`, `docs/gameStates/GamePlayState.md`)
-- [ ] Tests updated in the same change
+- [x] Design: `RestockController` in `controllers/social/`, restock row, and the commit that moves the yield
+- [x] A merchant below the ceiling receives village forage of an accepted handle
+- [x] A merchant with no row does not restock
+- [x] Trade still reads the live inventory
+- [x] `GamePlayState` adds `RestockController` in `enter()`
+- [x] Owning docs updated (`docs/controllers/RestockController.md`, `docs/controllers/SocialController.md`, `docs/ai/BehaviorModes.md`, `docs/gameStates/GamePlayState.md`)
+- [x] Tests updated in the same change
 
 Acceptance checks:
 
-- [ ] After a villager forages an accepted good, the merchant stock rises
-- [ ] A far villager whose pack was full still restocks after the Slice 39 shed
-- [ ] `ninja -C build` passes
-- [ ] Targeted Boost.Test: `behavior_functionality_tests`, restock controller tests, `social_controller_tests`
-- [ ] Debug benches meet the hot-path bar
-- [ ] Slice reviewed (`game-systems-architect`) before commit
+- [x] After a villager forages an accepted good, the merchant stock rises
+- [x] A far villager whose pack was full still restocks after the Slice 39 shed
+- [x] `ninja -C build` passes
+- [x] Targeted Boost.Test: `behavior_functionality_tests`, restock controller tests, `social_controller_tests`
+- [x] Debug benches meet the hot-path bar
+- [x] Slice reviewed (`game-systems-architect`) before commit
 
-Status: Not started
+Status: Docs written from landed code. Slice-complete gate passed. Commit remains.
 
 ## Slice 36: Tracked memory
 

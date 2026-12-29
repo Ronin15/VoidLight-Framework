@@ -349,6 +349,7 @@ void AIManager::clean() {
     m_pendingRangedAttacks.clear();
     m_pendingHarvests.clear();
     m_consumptionChanges.clear();
+    EntityDataManager::Instance().clearRestockPending();
     clearHarvestableSnapshot();
     m_harvestableSnapshotRebuilds = 0;
 
@@ -417,6 +418,7 @@ void AIManager::prepareForStateTransition() {
     m_pendingRangedAttacks.clear();
     m_pendingHarvests.clear();
     m_consumptionChanges.clear();
+    EntityDataManager::Instance().clearRestockPending();
     clearHarvestableSnapshot();
 
     // Batches always complete within update() — no pending futures to wait for.
@@ -2706,6 +2708,7 @@ void AIManager::commitQueuedHarvests() {
         if (edm.addToInventory(inventoryIndex, yield->resource, yield->quantity)) {
             dispatchResourceChange(cmd.harvesterHandle,
                 {yield->resource, oldQuantity, oldQuantity + yield->quantity}, "harvested");
+            edm.appendRestockPending(cmd.harvesterHandle, yield->resource, yield->quantity);
         }
 
         if (auto* need = needSidecar.get(static_cast<uint32_t>(harvesterIdx))) {

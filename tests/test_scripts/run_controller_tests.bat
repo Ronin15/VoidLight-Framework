@@ -26,6 +26,7 @@ set RUN_COMBAT=false
 set RUN_RESOURCERENDER=false
 set RUN_PROJECTILERENDER=false
 set RUN_SOCIAL=false
+set RUN_RESTOCK=false
 
 :parse_args
 if "%~1"=="" goto done_parsing
@@ -94,6 +95,12 @@ if /i "%~1"=="--social" (
     shift
     goto parse_args
 )
+if /i "%~1"=="--restock" (
+    set RUN_ALL=false
+    set RUN_RESTOCK=true
+    shift
+    goto parse_args
+)
 if /i "%~1"=="--help" (
     echo !BLUE!Controller Test Runner!NC!
     echo Usage: run_controller_tests.bat [options]
@@ -110,6 +117,7 @@ if /i "%~1"=="--help" (
     echo   --resourcerender Run only ResourceRenderController tests
     echo   --projectilerender Run only ProjectileRenderController tests
     echo   --social       Run only SocialController tests
+    echo   --restock      Run only RestockController tests
     echo   --help         Show this help message
     exit /b 0
 )
@@ -135,6 +143,7 @@ if "%RUN_ALL%"=="true" (
     call :run_single_test resource_render_controller_tests
     call :run_single_test projectile_render_controller_tests
     call :run_single_test social_controller_tests
+    call :run_single_test restock_controller_tests
 ) else (
     if "%RUN_REGISTRY%"=="true" call :run_single_test controller_registry_tests
     if "%RUN_WEATHER%"=="true" call :run_single_test weather_controller_tests
@@ -146,6 +155,7 @@ if "%RUN_ALL%"=="true" (
     if "%RUN_RESOURCERENDER%"=="true" call :run_single_test resource_render_controller_tests
     if "%RUN_PROJECTILERENDER%"=="true" call :run_single_test projectile_render_controller_tests
     if "%RUN_SOCIAL%"=="true" call :run_single_test social_controller_tests
+    if "%RUN_RESTOCK%"=="true" call :run_single_test restock_controller_tests
 )
 
 goto show_summary

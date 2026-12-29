@@ -32,7 +32,7 @@ Feature paths are in `AGENTS.md`. Game state is the persistent play runtime in E
 
 A controller is a named gameplay domain. It owns that domain's logic and the named items registered to that domain. `ControllerRegistry` is the state's list of those domains. A state adds the controllers it needs in `enter()` and clears them in `exit()`.
 
-Live domains already work this way: `HarvestController`, `CombatController`, `InventoryController`, `SocialController`, `HudController`, `WeatherController`, and `DayNightController`. `GamePlayState::enter()` picks that set with `m_controllers.add<T>()`.
+Live domains already work this way: `HarvestController`, `CombatController`, `InventoryController`, `RestockController`, `SocialController`, `HudController`, `WeatherController`, and `DayNightController`. `GamePlayState::enter()` picks that set with `m_controllers.add<T>()`.
 
 A new domain gets a named controller: crafting, farming, harvesting, fishing, building, survival, quests, and the same for later domains. A new crop, recipe, catch, building, quest, or other named item is a row on that domain's registry. Hundreds of named items stay findable because each name belongs to one domain.
 

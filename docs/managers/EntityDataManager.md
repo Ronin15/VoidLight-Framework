@@ -470,6 +470,46 @@ reset in `clearAllEntityStorage` (`m_nextActorId = 1`) and in `clean()`.
 `populate = false` and keep the set. EDM does not drop hunger, skip restore,
 or spawn loot.
 
+### Restock facts
+
+EDM stores short-lived restock pending records and the play-session
+recording gate. It does not match a merchant, read restock rows, or move
+inventory. `RestockController` drains and applies that policy
+([RestockController](../controllers/RestockController.md)).
+
+```cpp
+struct RestockPending {
+    EntityHandle forager{};
+    VoidLight::ResourceHandle resource{};
+    int quantity{0};
+};
+```
+
+```cpp
+void setRestockRecordingEnabled(bool enabled);
+[[nodiscard]] bool restockRecordingEnabled() const noexcept;
+void appendRestockPending(EntityHandle forager,
+    VoidLight::ResourceHandle resource,
+    int quantity);
+void copyRestockPending(std::vector<RestockPending>& out) const;
+void clearRestockPending();
+```
+
+`init()` `reserve(64)`s `m_restockPending` and leaves recording disabled.
+`appendRestockPending` is a no-op when recording is off, the forager handle
+is invalid, or quantity is not positive. Otherwise it `push_back`s one
+record. `copyRestockPending` clears `out` and copies. `clearRestockPending`
+`clear()`s and keeps capacity. All of these APIs are main thread.
+
+`AIManager::commitQueuedHarvests` appends after a successful `addToInventory`
+([AIManager](../ai/AIManager.md)). `GamePlayState::enter` enables recording;
+both `exit` paths disable it and clear leftovers
+([GamePlayState](../gameStates/GamePlayState.md)). `clearAllEntityStorage`
+clears the queue and disables recording, so `prepareForStateTransition()`
+and `clean()` drop leftover facts with entity storage.
+`AIManager::prepareForStateTransition()` and `clean()` also call
+`clearRestockPending()`.
+
 ### Creature composition registries
 
 `init()` loads the race, class, monster type, monster variant, species, and animal-role registries. Each `initialize*` clears that registry and its name/id maps before it loads JSON or writes fallbacks. `clean()` clears the same registries and maps. `prepareForStateTransition()` clears entity storage and keeps the registries, so populate and restore still resolve type names after a state change. Re-init without that clear would append names and wrap `uint8_t` ids.
@@ -517,7 +557,7 @@ PlayerCreatureRelation& applyPlayerCreatureRelation(size_t edmIndex);
 SparseSidecar<PlayerCreatureRelation>& playerCreatureRelationSidecar() noexcept;
 ```
 
-Storage only. `PlayerCreatureRelation` is one `int8_t score` (`include/managers/EntityDataTypes.hpp:215-217`). Present means this Monster or Animal has a live player score. Humanoids have no entry. Named and anonymous wildlife use the same sidecar, keyed by the creature EDM index. Seed, clamp, thresholds, and incident deltas are `AIManager` policy. The sidecar grows with `m_hotData`, `removeAllFor` on slot free, and resets on `prepareForStateTransition()` / `clean()` (`src/managers/EntityDataManager.cpp:371-375`, `:497`, `:536`). Slot reuse starts with no entry until the next seed.
+Storage only. `PlayerCreatureRelation` is one `int8_t score` (`include/managers/EntityDataTypes.hpp:237-239`). Present means this Monster or Animal has a live player score. Humanoids have no entry. Named and anonymous wildlife use the same sidecar, keyed by the creature EDM index. Seed, clamp, thresholds, and incident deltas are `AIManager` policy. The sidecar grows with `m_hotData`, `removeAllFor` on slot free, and resets on `prepareForStateTransition()` / `clean()` (`src/managers/EntityDataManager.cpp:371-375`, `:497`, `:536`). Slot reuse starts with no entry until the next seed.
 
 ### Behavior Role Fields (Slice 7)
 

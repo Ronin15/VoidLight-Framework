@@ -30,7 +30,7 @@ world sets `m_needsMainMenu` in `enter()` and `update()` then
 When the world is ready, `enter()`:
 
 - resets the breeding cadence accumulator and caches the live `worldId`
-  on `m_breedingWorldId` (`src/gameStates/GamePlayState.cpp:101-104`)
+  on `m_breedingWorldId` (`src/gameStates/GamePlayState.cpp:102-105`)
 - resumes global managers
 - on a saved load, restores discovery, harvest, tracked actors, tracked
   health, tracked inventories, and herds, then
@@ -54,7 +54,9 @@ When the world is ready, `enter()`:
 - caches the player handle in `AIManager`
 - on a saved load, restores player health and faction standing
 - initializes the camera and `GPUSceneRecorder`
-- registers controllers through `ControllerRegistry`
+- registers controllers through `ControllerRegistry`, including
+  `RestockController` immediately before `SocialController`, then enables
+  EDM restock recording (`src/gameStates/GamePlayState.cpp:214-217`)
 - creates event log, time label, and FPS label (session chrome)
 - initializes inventory UI, then `HudController::initializeActionHUD()` and `initializeHotbarUI()`
 - subscribes controllers, then `registerEventHandlers()`
@@ -88,17 +90,22 @@ into `HudController::setHarvestProgress()`.
 ## Update cadence
 
 `GamePlayState::update` advances `GameTimeManager` first
-(`src/gameStates/GamePlayState.cpp:420`). After UI, when WorldManager is
-initialized, a world is active, the cached breeding `worldId` is non-empty,
-and that world is populated, it accumulates unscaled `deltaTime`. Every
-`1.0` of that accumulator it subtracts `1.0` and calls
-`VoidLight::tickBreeding` with the cached id (`:496-503`). The play frame
-does not call `getCurrentWorldId()`. Pause stacks `PauseState`, and
-`GameStateManager::update` runs only the top state, so the accumulator
+(`src/gameStates/GamePlayState.cpp:423`). After the player update it calls
+`m_controllers.updateAll` (`:439`). `RestockController` drains EDM restock
+records on that seat, then `SocialController` refreshes an open merchant
+list ([RestockController](../controllers/RestockController.md)). After UI,
+when WorldManager is initialized, a world is active, the cached breeding
+`worldId` is non-empty, and that world is populated, it accumulates
+unscaled `deltaTime`. Every `1.0` of that accumulator it subtracts `1.0`
+and calls `VoidLight::tickBreeding` with the cached id (`:499-506`). The
+play frame does not call `getCurrentWorldId()`. Pause stacks `PauseState`,
+and `GameStateManager::update` runs only the top state, so the accumulator
 does not advance while paused. `pause()` and `resume()` leave the cache
-and accumulator alone. `exit()` clears both (`:558-559`). Birth stays on
+and accumulator alone. `exit()` clears both (`:561-562`). Birth stays on
 this main-thread seat. It does not run in the AI worker batch or the BSM
-coarse batch.
+coarse batch. Play `update` runs before `AIManager::update` and
+`BackgroundSimulationManager::update`, so a harvest queued this frame
+drains on the next play update.
 
 ## Controller Ownership
 
@@ -111,14 +118,16 @@ coarse batch.
 - `InventoryController`
 - `HarvestController`
 - `ResourceRenderController`
+- `RestockController`
 - `SocialController`
 
 `NPCRenderController` and `ProjectileRenderController` are direct state
 members (render helpers), not registry entries.
 
-The state stores controllers in `ControllerRegistry` and calls
-`m_controllers.clear()` during exit so re-entry creates fresh instances with
-valid player/UI references.
+The state stores controllers in `ControllerRegistry`. Both exit paths
+disable EDM restock recording and `clearRestockPending` (`:646-647`,
+`:726-727`), then call `m_controllers.clear()` so re-entry creates fresh
+instances with valid player/UI references.
 
 ## Input Routing
 
@@ -169,6 +178,8 @@ the world-ready `enter()` does not loop back into Loading.
 - [ControllerRegistry](../controllers/ControllerRegistry.md)
 - [InventoryController](../controllers/InventoryController.md)
 - [HudController](../controllers/HudController.md)
+- [RestockController](../controllers/RestockController.md)
+- [SocialController](../controllers/SocialController.md)
 - [GPU Rendering](../gpu/GPURendering.md)
 - [Breeding](../ai/Breeding.md)
 - [World Population](../world/WorldPopulation.md)

@@ -1,0 +1,11 @@
+{
+  "rows": [
+    {
+      "id": "village_merchant",
+      "ceiling": [
+        {"id": "wood", "quantity": 25},
+        {"id": "iron_ore", "quantity": 20}
+      ]
+    }
+  ]
+}

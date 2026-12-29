@@ -196,6 +196,18 @@ struct DeathRecord {
 };
 
 /**
+ * @brief Short-lived restock fact for a landed forage yield.
+ *
+ * Written on the main thread after the yield is added to the forager pack.
+ * Drain reads the forager handle, yielded handle, and landed quantity.
+ */
+struct RestockPending {
+    EntityHandle forager{};
+    VoidLight::ResourceHandle resource{};
+    int quantity{0};
+};
+
+/**
  * @brief Session skip fact for a tracked id that died.
  *
  * Snapshot taken at death so capture can still write a save record after the

@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <span>
 
 namespace {
 constexpr const char* EVENT_LOG = "event_log";
@@ -61,10 +62,18 @@ void SocialController::update(float) {
         return;
     }
 
-    if (!m_merchantHandle.isValid() ||
-        EntityDataManager::Instance().getIndex(m_merchantHandle) == SIZE_MAX) {
+    auto& edm = EntityDataManager::Instance();
+    if (!m_merchantHandle.isValid() || edm.getIndex(m_merchantHandle) == SIZE_MAX) {
         closeTrade();
         return;
+    }
+
+    const uint32_t invIdx = getNPCInventoryIndex(m_merchantHandle);
+    if (invIdx != INVALID_INVENTORY_INDEX && merchantStockChanged(invIdx)) {
+        refreshMerchantItems();
+        rebuildTradeListsUI();
+        normalizeTradeSelections();
+        ensurePaneSelection();
     }
 
     updatePriceDisplay();
@@ -129,6 +138,7 @@ void SocialController::closeTrade() {
     m_merchantHandle = EntityHandle{};
     m_merchantItems.clear();
     m_playerItems.clear();
+    m_merchantSlotScratch.clear();
     m_selectedMerchantIndex = -1;
     m_selectedPlayerIndex = -1;
     m_quantity = 1;
@@ -990,6 +1000,62 @@ void SocialController::ensurePaneSelection() {
             m_selectedMerchantIndex = -1;
         }
     }
+}
+
+bool SocialController::merchantStockChanged(uint32_t invIdx) {
+    auto& edm = EntityDataManager::Instance();
+    const size_t maxSlots = edm.getInventoryData(invIdx).maxSlots;
+    if (m_merchantSlotScratch.size() != maxSlots) {
+        m_merchantSlotScratch.resize(maxSlots);
+    }
+
+    const size_t copied = edm.getInventorySlots(
+        invIdx, std::span<InventorySlotData>(m_merchantSlotScratch.data(), maxSlots));
+
+    size_t liveCount = 0;
+    for (size_t i = 0; i < copied; ++i) {
+        const InventorySlotData& slot = m_merchantSlotScratch[i];
+        if (slot.isEmpty()) {
+            continue;
+        }
+
+        bool seenEarlier = false;
+        for (size_t j = 0; j < i; ++j) {
+            const InventorySlotData& earlier = m_merchantSlotScratch[j];
+            if (!earlier.isEmpty() && earlier.resourceHandle == slot.resourceHandle) {
+                seenEarlier = true;
+                break;
+            }
+        }
+        if (seenEarlier) {
+            continue;
+        }
+
+        ++liveCount;
+        int liveQty = slot.quantity;
+        for (size_t j = i + 1; j < copied; ++j) {
+            const InventorySlotData& later = m_merchantSlotScratch[j];
+            if (!later.isEmpty() && later.resourceHandle == slot.resourceHandle) {
+                liveQty += later.quantity;
+            }
+        }
+
+        bool found = false;
+        for (const auto& item : m_merchantItems) {
+            if (item.handle == slot.resourceHandle) {
+                found = true;
+                if (item.quantity != liveQty) {
+                    return true;
+                }
+                break;
+            }
+        }
+        if (!found) {
+            return true;
+        }
+    }
+
+    return liveCount != m_merchantItems.size();
 }
 
 void SocialController::refreshMerchantItems() {

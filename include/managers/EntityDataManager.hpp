@@ -1006,6 +1006,20 @@ public:
     void clearDeadTrackedActors();
 
     // ========================================================================
+    // RESTOCK FACTS
+    // Storage only. RestockController drains and applies domain policy.
+    // Recording is a play-session gate. Main thread only.
+    // ========================================================================
+
+    void setRestockRecordingEnabled(bool enabled);
+    [[nodiscard]] bool restockRecordingEnabled() const noexcept;
+    void appendRestockPending(EntityHandle forager,
+        VoidLight::ResourceHandle resource,
+        int quantity);
+    void copyRestockPending(std::vector<RestockPending>& out) const;
+    void clearRestockPending();
+
+    // ========================================================================
     // PLAYER CREATURE RELATION SIDECAR ACCESS (SparseSidecar<PlayerCreatureRelation>)
     // Storage only. Seed, clamp, thresholds, and incident deltas are AIManager.
     // ========================================================================
@@ -1602,6 +1616,8 @@ private:
     uint64_t m_actorIdentityEpoch{0};
     std::vector<DeathRecord> m_deathRecords;
     std::vector<DeadTrackedActor> m_deadTrackedActors;
+    std::vector<RestockPending> m_restockPending;
+    bool m_restockRecordingEnabled{false};
     // Per-creature player score. Entries created by AIManager seed on assign.
     SparseSidecar<PlayerCreatureRelation> m_playerCreatureRelation;
 

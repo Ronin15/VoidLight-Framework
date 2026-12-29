@@ -93,6 +93,7 @@ set(ALL_TESTS
     combat_controller_tests
     hud_controller_tests
     social_controller_tests
+    restock_controller_tests
     resource_render_controller_tests
     ai_manager_edm_integration_tests
     pathfinder_manager_edm_integration_tests
@@ -288,6 +289,8 @@ foreach(test_name ${ALL_TESTS})
         set(test_source "controllers/HudControllerTests.cpp")
     elseif(${test_name} STREQUAL "social_controller_tests")
         set(test_source "controllers/SocialControllerTests.cpp")
+    elseif(${test_name} STREQUAL "restock_controller_tests")
+        set(test_source "controllers/RestockControllerTests.cpp")
     elseif(${test_name} STREQUAL "ai_manager_edm_integration_tests")
         set(test_source "managers/AIManagerEDMIntegrationTests.cpp")
     elseif(${test_name} STREQUAL "pathfinder_manager_edm_integration_tests")
@@ -326,6 +329,7 @@ set(EVENT_ACCESS_TESTS
     inventory_controller_tests
     hud_controller_tests
     social_controller_tests
+    restock_controller_tests
     resource_render_controller_tests
     weather_controller_tests
     day_night_controller_tests

@@ -50,6 +50,7 @@ the SDL3_GPU rendering path.
 - [HudController](controllers/HudController.md)
 - [InventoryController](controllers/InventoryController.md)
 - [HarvestController](controllers/HarvestController.md)
+- [RestockController](controllers/RestockController.md)
 - [SocialController](controllers/SocialController.md)
 - [DayNightController](controllers/DayNightController.md)
 - [WeatherController](controllers/WeatherController.md)

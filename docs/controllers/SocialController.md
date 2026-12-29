@@ -9,7 +9,7 @@
 - merchant trading
 - relationship, memory, and crime reporting flows
 
-It is state-scoped and updateable because trade UI pricing can refresh while a session is open.
+It is state-scoped and updateable because trade UI pricing and the open merchant list refresh while a session is open. Restock of that merchant pack is `RestockController` ([RestockController](RestockController.md)). This controller stays player merchant trade.
 
 ## Trading API
 
@@ -61,7 +61,8 @@ void alertNearbyGuards(const Vector2D& location, EntityHandle criminal);
 - `openTrade()` validates that the NPC exists, is a merchant, and is willing to trade.
 - Merchant and player inventories are read from EDM-backed inventory indices.
 - Trade UI is created through `UIManager`; price display and selection highlights are controller-managed.
-- Buying and selling update inventory, gold, and relationship/memory state.
+- Buying and selling update inventory, gold, and relationship/memory state. `tryBuy` / `trySell` read and write the live merchant pack.
+- While a trade session is open, `update` closes the session if the merchant handle is stale. With a live merchant inventory it copies merchant slots into reusable `m_merchantSlotScratch` (`getInventorySlots`) and compares summed live quantities to `m_merchantItems`. Unchanged stock skips the rebuild. A restock that changes that merchant pack rebuilds `m_merchantItems`, the trade list UI, and the current selection. `closeTrade` `clear()`s the scratch and keeps capacity.
 - Theft reporting records negative interaction state, fires event traffic, and alerts nearby guards.
 - After the existing memory write, `reportTheft` routes by thief kind. A player thief calls `AIManager::recordPlayerIncident(Theft, thief, victim)` (humanoid standing with the victim's faction, or that Monster/Animal's creature score, drops by `PLAYER_STANDING_THEFT_DELTA`; the stance table is untouched). A valid NPC thief of a different faction calls `AIManager::worsenStance(victimFaction, thiefFaction)` only (directed; does not write the reverse cell). A same-faction NPC thief or an invalid thief writes neither.
 - `recordGift` calls `AIManager::recordPlayerIncident(Gift, player, npc)` (humanoid standing or that creature's score `+PLAYER_STANDING_GIFT_DELTA`); it never writes the stance table.
@@ -87,7 +88,7 @@ While a trade session is open, trade input is modal:
 ## Data Dependencies
 
 - merchant capability comes from NPC character data loaded from `classes.json`
-- trade inventory is an EDM inventory
+- trade inventory is an EDM inventory. Restock writes that same merchant pack; this controller does not own restock policy
 - relationship and emotional changes are backed by NPC memory data
 - nearby guard queries reuse an internal buffer and route through AI/EDM helpers
 

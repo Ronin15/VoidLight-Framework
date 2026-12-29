@@ -22,7 +22,8 @@ Current controller families:
 | [WeatherController](WeatherController.md) | Weather state tracking | Event-driven |
 | [DayNightController](DayNightController.md) | Time-of-day visuals and GPU lighting | Requires `update(dt)` each frame |
 | [HarvestController](HarvestController.md) | Progress-based harvesting of WRM/EDM harvestables | Cancels on movement, emits resource/harvest events |
-| [SocialController](SocialController.md) | Merchant trading, gifts, theft, relationship/memory updates | Builds trade UI through `UIManager` |
+| [RestockController](RestockController.md) | Village merchant restock after a landed forage yield | Owns the restock registry; drains EDM pending facts on the main thread |
+| [SocialController](SocialController.md) | Merchant trading, gifts, theft, relationship/memory updates | Builds trade UI through `UIManager`; reads live merchant inventory |
 | `ResourceRenderController`, `NPCRenderController`, `ProjectileRenderController` (`controllers/render/`) | GPU vertex recording for resources, NPCs, and projectiles | No dedicated doc; `ResourceRenderController` is registry-managed, NPC/Projectile render controllers are state members |
 
 ## Ownership Pattern
@@ -33,6 +34,7 @@ bool GamePlayState::enter() {
     m_controllers.add<HudController>(mp_player);
     m_controllers.add<InventoryController>(mp_player);
     m_controllers.add<HarvestController>(mp_player);
+    m_controllers.add<RestockController>();
     m_controllers.add<SocialController>(mp_player);
     m_controllers.add<WeatherController>();
     m_controllers.add<DayNightController>();

@@ -434,6 +434,8 @@ bool EntityDataManager::init() {
         m_destructionQueue.reserve(100);
         m_destroyBuffer.reserve(100); // Match destruction queue capacity
         m_freeSlots.reserve(1000);
+        m_restockPending.reserve(64);
+        m_restockRecordingEnabled = false;
 
         // Inventory storage
         constexpr size_t INVENTORY_CAPACITY = 500;
@@ -589,6 +591,8 @@ void EntityDataManager::clearAllEntityStorage() {
     m_nextActorId = 1;
     m_deathRecords.clear();
     m_deadTrackedActors.clear();
+    m_restockPending.clear();
+    m_restockRecordingEnabled = false;
 
     // Type-specific free-lists
     m_freeCharacterSlots.clear();
@@ -4146,6 +4150,32 @@ void EntityDataManager::consumeDeathRecord(size_t recordIndex) {
 
 std::span<const DeathRecord> EntityDataManager::deathRecords() const noexcept {
     return m_deathRecords;
+}
+
+void EntityDataManager::setRestockRecordingEnabled(bool enabled) {
+    m_restockRecordingEnabled = enabled;
+}
+
+bool EntityDataManager::restockRecordingEnabled() const noexcept {
+    return m_restockRecordingEnabled;
+}
+
+void EntityDataManager::appendRestockPending(EntityHandle forager,
+    VoidLight::ResourceHandle resource,
+    int quantity) {
+    if (!m_restockRecordingEnabled || !forager.isValid() || quantity <= 0) {
+        return;
+    }
+    m_restockPending.push_back(RestockPending{forager, resource, quantity});
+}
+
+void EntityDataManager::copyRestockPending(std::vector<RestockPending>& out) const {
+    out.clear();
+    out.insert(out.end(), m_restockPending.begin(), m_restockPending.end());
+}
+
+void EntityDataManager::clearRestockPending() {
+    m_restockPending.clear();
 }
 
 bool EntityDataManager::isTrackedActorDead(uint32_t id) const noexcept {
