@@ -27,9 +27,9 @@ When a rule and the live code disagree, or two valid shapes compete: correctness
 
 ## Routing
 
-Core loop: design → implement → review → docs → commit. Full protocol: `docs/framework-implementation-slices.md` ("Implementing a slice"). Agents: `.cursor/agents/`. Skills: `.cursor/skills/`.
+Core loop: map if needed → design if open → implement → review → docs → commit. Full protocol: `docs/dev-loop.md`. Slice records: `docs/framework-implementation-slices.md`. Agents: `.cursor/agents/`. Skills: `.cursor/skills/`.
 
-Work inline for one or two files with no ownership, lifecycle, or EDM-AI contract change, unless a specialist was asked for. Stop at the requested phase. One commit per unit. Status does not include the commit hash. The owner pushes.
+Work inline for one or two files with no ownership, lifecycle, or EDM-AI contract change, unless a specialist was asked for. Stop at the requested phase. One commit per unit. Each agent stays in its lane. Status does not include the commit hash. The owner pushes.
 
 On-request skills stay unused unless asked. A hot-path slice-complete still runs that slice's owning Debug bench. Branch/PR before main still runs Release benches.
 
@@ -46,7 +46,7 @@ ninja -C build app
 
 CMake chooses Debug or Release. Configure and build first, then run the matching binary. Scripts do not take `--release` or `--debug`, invoke cmake or ninja, or read `build/CMakeCache.txt`.
 
-Gates and sanitizer builds: `docs/framework-implementation-slices.md`. Boost.Test names are the `BOOST_AUTO_TEST_CASE` name (`--list_content`). Docs: `tests/TESTING.md`.
+Gates and sanitizer builds: `docs/dev-loop.md`. Boost.Test names are the `BOOST_AUTO_TEST_CASE` name (`--list_content`). Docs: `tests/TESTING.md`.
 
 ## Map
 
@@ -66,7 +66,7 @@ Logs use `std::format`. Conditional logs use `AI_INFO_IF`. Debug-only code uses 
 
 No per-frame allocations. Reuse member buffers: `reserve()` when size is known, `clear()` keeps capacity, never `swap()` it away. Worker scratch is `thread_local`.
 
-Hot-path slices prove Debug frame time: production-frame average ≤ 10 ms and max ≤ 20 ms at every scale count that bench already runs. Which slices run a bench, and what a miss does: `docs/framework-implementation-slices.md`.
+Hot-path slices prove Debug frame time: production-frame average ≤ 10 ms and max ≤ 20 ms at every scale count that bench already runs. Which slices run a bench, and what a miss does: `docs/dev-loop.md`.
 
 The main thread owns SDL events and rendering. Workers process batches through `ThreadSystem`. `WorkerBudget` chooses threading and batch size. A manager's batches join before its update returns. Detached cross-slot work is limited to `docs/ARCHITECTURE.md`. No non-`thread_local` statics on workers. `alignas(64)` on contended hot atomics. SIMD goes through `include/utils/SIMDMath.hpp`.
 

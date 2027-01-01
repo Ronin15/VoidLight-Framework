@@ -57,7 +57,7 @@ debug symbols — environment issue, not a test failure.
 
 ## Mode 2 — AddressSanitizer
 
-Build with the ASan command from `docs/framework-implementation-slices.md` ("Sanitizer builds"). Remove
+Build with the ASan command from `docs/dev-loop.md` ("Sanitizer builds"). Remove
 `build/CMakeCache.txt` first when switching sanitizer/build options (no need
 to delete `build/`). The ASan build overwrites `bin/debug/`; rebuild plain
 Debug afterwards before running valgrind.
@@ -73,7 +73,7 @@ project frame.
 
 ## Mode 2b — ThreadSanitizer
 
-Build with the TSan command from `docs/framework-implementation-slices.md` (mutually exclusive with ASan; clear
+Build with the TSan command from `docs/dev-loop.md` (mutually exclusive with ASan; clear
 `build/CMakeCache.txt` first) and export its suppressions:
 ```bash
 export TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan_suppressions.txt"

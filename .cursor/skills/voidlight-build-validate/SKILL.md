@@ -6,7 +6,7 @@ description: Branch/PR-level validation for VoidLight-Framework - full Debug bui
 # VoidLight-Framework Build Validation
 
 Runs the core-only suite, so it is the **Branch / PR** gate from
-`docs/framework-implementation-slices.md` (or an explicit user request). Gate summary:
+`docs/dev-loop.md` (or an explicit user request). Gate summary:
 
 | Gate | What to run | This Skill? |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ Runs the core-only suite, so it is the **Branch / PR** gate from
 
 For "does it build?" during implementation, run the per-change gate instead and stop.
 Static analysis is `voidlight-quality-check`; sanitizer builds are separate (mutually
-exclusive, see `docs/framework-implementation-slices.md`). Run everything from the project root. Never commit or edit sources.
+exclusive, see `docs/dev-loop.md`). Run everything from the project root. Never commit or edit sources.
 
 ## Step 1 — Debug build
 
@@ -92,7 +92,7 @@ Remind the user the rest of the Branch/PR gate (cppcheck, clang-tidy, ASan, TSan
 
 - **Linker/stale build errors:** `rm build/CMakeCache.txt` and reconfigure (required when
   switching sanitizers or major options).
-- **Smoke crash / memory errors:** rebuild with the ASan command in `docs/framework-implementation-slices.md`.
+- **Smoke crash / memory errors:** rebuild with the ASan command in `docs/dev-loop.md`.
 - **Hangs:** `timeout 120s ./bin/debug/<test>`; check recent ThreadSystem/future changes; use a
   TSan build with `TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan_suppressions.txt"`.
 - **High warning count:** check against `AGENTS.md` standards; run `voidlight-quality-check`.

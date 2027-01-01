@@ -115,7 +115,8 @@ the SDL3_GPU rendering path.
 - [Spatial Query Optimization Plan](architecture/SpatialQueryOptimizationPlan.md) (plan, not live architecture)
 - [Emergent Gameplay Analysis](EMERGENT_GAMEPLAY_ANALYSIS.md) (analysis, not a runtime contract)
 - [Review Non-Issues](review-non-issues.md) (adjudicated review findings)
-- [Implementation slices (workflow and gates)](framework-implementation-slices.md)
+- [Dev loop and gates](dev-loop.md)
+- [Implementation slices](framework-implementation-slices.md)
 
 ## Performance & Development
 

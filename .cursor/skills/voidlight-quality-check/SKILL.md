@@ -14,7 +14,7 @@ Load references only when needed:
 
 ## Gate Positioning
 
-Gates are defined in `docs/framework-implementation-slices.md` — do not mix them:
+Gates are defined in `docs/dev-loop.md` — do not mix them:
 
 | Gate | What runs | This skill |
 |------|-----------|------------|

@@ -8,7 +8,7 @@ description: Runs the VoidLight-Framework benchmark scripts sequentially and com
 Benches are **not** mixed into correctness tests. A hot-path slice-complete
 runs that slice's owning Debug bench. The full suite in Release is the
 Branch/PR gate before main (see the gate table in
-`docs/framework-implementation-slices.md`). Also run them when the user asks.
+`docs/dev-loop.md`). Also run them when the user asks.
 Numbers are machine-local: compare against
 `test_results/baseline/` as percentage deltas, never as portable absolutes.
 Repo rules live in `AGENTS.md` plus `.cursor/rules/`.
