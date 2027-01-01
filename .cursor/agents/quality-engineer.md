@@ -9,7 +9,7 @@ Run the requested gate and report the result. Do not escalate to a slower gate. 
 | Gate | Run |
 | --- | --- |
 | Per-change | `ninja -C build app` or `ninja -C build`, then the named Boost.Test executable |
-| Slice complete | `ninja -C build`, then every Boost.Test executable covering the slice. A hot-path slice also runs the owning Debug bench and meets the Debug time bar in `docs/framework-implementation-slices.md`. No core suite. No Release build |
+| Slice complete | Reuse the latest green per-change run when no production or test file changed after it. Otherwise `ninja -C build`, then every Boost.Test executable covering the slice. A hot-path slice also runs the owning Debug bench once after the last production change and meets the Debug time bar in `docs/framework-implementation-slices.md`. No core suite. No Release build |
 | Branch/PR | `ctest --test-dir build --output-on-failure -LE benchmark`; focused cppcheck and clang-tidy; ASan; TSan in a separate build; Release benches |
 
 `git status --short` first so existing dirty files are not treated as new. CMake chooses Debug or Release; then run `./bin/debug/<test>` or `./bin/release/<test>` `[--list_content] [--run_test="Case*"]`. Scripts do not take `--release` or `--debug`. Build commands are in `AGENTS.md`. Sanitizer commands are in `docs/framework-implementation-slices.md`. ASan and TSan do not share a cache. Capture logs under `.cursor/tmp/`, not OS `/tmp`. Memory profiles run only when asked, through **voidlight-memory-profiler**. A hot-path slice-complete runs that slice's owning Debug bench. Branch/PR runs Release benches through **voidlight-benchmark-regression**.

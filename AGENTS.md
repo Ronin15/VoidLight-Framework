@@ -27,9 +27,9 @@ When a rule and the live code disagree, or two valid shapes compete: correctness
 
 ## Routing
 
-Core loop: design → implement → review → commit. Full protocol: `docs/framework-implementation-slices.md` ("Implementing a slice"). Agents: `.cursor/agents/`. Skills: `.cursor/skills/`.
+Core loop: design → implement → review → docs → commit. Full protocol: `docs/framework-implementation-slices.md` ("Implementing a slice"). Agents: `.cursor/agents/`. Skills: `.cursor/skills/`.
 
-Work inline for one or two files with no ownership, lifecycle, or EDM-AI contract change, unless a specialist was asked for. Stop at the requested phase. One commit per unit. The owner pushes.
+Work inline for one or two files with no ownership, lifecycle, or EDM-AI contract change, unless a specialist was asked for. Stop at the requested phase. One commit per unit. Status does not include the commit hash. The owner pushes.
 
 On-request skills stay unused unless asked. A hot-path slice-complete still runs that slice's owning Debug bench. Branch/PR before main still runs Release benches.
 

@@ -5,9 +5,10 @@ not a product roadmap. Add work as a `## Slice N` section when it is scheduled.
 
 A **numbered slice** has a **Goal**, **Checklist**, and **Acceptance checks**.
 The section holds intent and data, not the design. The design is a plan in
-`.cursor/reports/`. It is not done until every item in **that section** is
-`[x]`, owning docs and tests are updated, the slice-complete gate has passed,
-and **game-systems-architect** has reviewed each landing before its commit.
+`.cursor/reports/`. It is not done until every required item in **that
+section** is `[x]`, owning docs and tests are updated, the slice-complete
+gate has passed, **game-systems-architect** has reviewed each landing, and
+Status is one line in the same commit as the landing.
 
 Do not implement from chat notes. Add the section first. Implement from the
 plan file. **Code wins over stale slice prose.** Durable contracts live in
@@ -35,7 +36,7 @@ Canonical gate names used by agents and `AGENTS.md`:
 | Gate | When | What |
 | --- | --- | --- |
 | **Per-change** | Every edit while implementing | Targeted `ninja -C build` or `ninja -C build app` plus the named Boost.Test executable for the touched system. **Not** cppcheck, clang-tidy, ASan, TSan, or the core-only suite. |
-| **Slice complete** | Before marking the slice done | Every Checklist and Acceptance item `[x]`; owning docs and tests updated; `ninja -C build`; then the Boost.Test executables covering the slice's changed code (`--run_test` when a case is enough). A hot-path slice also runs the owning Debug bench and meets the Debug time bar below. No core suite. No Release build. |
+| **Slice complete** | Before the slice commit | Every required Checklist and Acceptance item `[x]`; owning docs and tests updated. Reuse the latest green per-change run when no production or test file changed after it. Otherwise `ninja -C build`, then the Boost.Test executables covering the slice's changed code (`--run_test` when a case is enough). A hot-path slice also runs the owning Debug bench once after the last production change and meets the Debug time bar below. No core suite. No Release build. |
 | **Landing review** | Before committing a landing | `game-systems-architect` on that landing. A second pass covers the fixed files only after a High or a contract-level Medium. Low findings do not start one. Fixes fold into the commit. Do not commit a landing unreviewed. |
 | **Branch / PR** | Before main, and once before the next feature/controller batch — not each commit or slice completion | `ctest --test-dir build --output-on-failure -LE benchmark`; cppcheck, clang-tidy, ASan, TSan (sanitizers are mutually exclusive); Release benches. Slice 6S thread-sanitizer acceptance is part of that run. Optional Valgrind. |
 
@@ -58,7 +59,7 @@ export TSAN_OPTIONS="suppressions=$(pwd)/tests/tsan_suppressions.txt"
 
 ## Implementing a slice
 
-This section owns Routing. Core loop for one unit: design → implement → review → commit. The main session coordinates. It does not design the change or walk the module. It rejects a hot-path plan that does not name the remaining cost with `file:line`. It rejects a plan that does not name the owning path for each new type, field, policy, and mutation, using Feature paths in `AGENTS.md`. The spawn prompt is the handoff: the slice item, the source paths, and any finding. Agents live in `.cursor/agents/`. Skills live in `.cursor/skills/`.
+This section owns Routing. Core loop for one unit: design → implement → review → docs → gate → commit. The main session coordinates. It does not design the change or walk the module. It rejects a hot-path plan that does not name the remaining cost with `file:line`. It rejects a plan that does not name the owning path for each new type, field, policy, and mutation, using Feature paths in `AGENTS.md`. The spawn prompt is the handoff: the slice item, the source paths, and any finding. Agents live in `.cursor/agents/`. Skills live in `.cursor/skills/`.
 
 The slice holds intent only: goal, foundation, constraints, checklist, acceptance. Design and review return their text. The main session saves it under `.cursor/reports/` (gitignored). Implement writes `<topic>-landing.md` there. Write `.cursor/reports/handoffs.md` only to resume a paused unit in a later session. Scratch logs, sanitizer captures, and gate stdout go in `.cursor/tmp/` (gitignored). Do not write those files to OS `/tmp`.
 
@@ -99,11 +100,20 @@ The slice holds intent only: goal, foundation, constraints, checklist, acceptanc
    write and do not share a contract. Each reviewer gets its file list. The
    main session merges the findings. A shared contract stays with one
    reviewer.
-6. **Slice-complete gate** when every checklist and acceptance item is `[x]`.
-   **docs-specialist** then writes the docs from the landed code. That pass
-   may overlap design of the next scheduled unit.
-7. When fully complete, set Status to one line: Complete, the landed
-   decision, and the commit. No review narrative and no source line numbers.
+6. **Docs** (`docs-specialist`) after the landing review is clean. It writes
+   the owning docs from the landed code and checks off each implementation
+   item the live code meets. Leave gate acceptance items open until the
+   slice-complete gate. That pass may overlap design of the next scheduled
+   unit. It does not run the build or the tests.
+7. **Slice-complete gate**, then Status, then one commit. Reuse the latest
+   green per-change run when no production or test file changed after it.
+   Otherwise run the slice-complete commands. A hot-path slice still runs
+   the owning Debug bench once after the last production change. After the
+   gate is green, the main session checks off the gate acceptance items and
+   sets Status to one line: `Complete. <landed decision>.` No commit hash,
+   no gate dump, no review narrative, and no source line numbers. The
+   commit holds production, tests, docs, checklist, and Status. Do not make
+   a follow-up commit to record the hash; the hash lives in `git log`.
    Leave the section in this file. Completed slices move to
    `docs/framework-implementation-slices-archive.md` only when the user decides
    this roadmap has become too large to use; do not create the archive or move
@@ -124,12 +134,13 @@ If implement is red, fix before review. Stop at the requested phase. One
 commit per unit. The owner pushes.
 
 **cpp-debug-specialist** takes the failing command and the first error
-block. **docs-specialist** runs after the slice's code has landed and may
+block. **docs-specialist** runs after the landing review is clean and may
 overlap the next unit's design. **systems-integrator** maps live contracts
 before the design that needs them. It is not a phase of every slice.
-**quality-engineer** for a requested gate, and for the owning Debug bench
-when slice-complete requires it. Run the Branch/PR gate once before main,
-and once before the next feature/controller batch.
+**quality-engineer** for a requested gate, for a slice-complete re-run when
+production or tests changed after the last green per-change run, and for
+the owning Debug bench when slice-complete requires it. Run the Branch/PR
+gate once before main, and once before the next feature/controller batch.
 
 ### Section shape
 
@@ -140,7 +151,7 @@ and once before the next feature/controller batch.
 | **Architecture notes** / **Problem** | Constraints and ownership |
 | **Checklist** | `[ ]` / `[x]` implementation steps |
 | **Acceptance checks** | `[ ]` / `[x]` verification gates — all required |
-| **Status** | Open/partial note, or, after commit, one line: Complete, the landed decision, the commit |
+| **Status** | Open/partial note, or one line before the slice commit: `Complete. <landed decision>.` The commit hash stays in `git log` |
 
 ### Template
 
